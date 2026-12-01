@@ -40,6 +40,12 @@ public final class ManufacturingText {
         msg("anvil.no_oil", "No quench oil next to the anvil", "Рядом с наковальней нет закалочного масла");
         msg("anvil.second_busy", "Clear the second slot to take the cut-off half", "Освободите второй слот под отрубленную половину");
         msg("anvil.weld_two", "Forge welding needs a piece in each slot", "Для сварки нужен кусок в каждом слоте");
+        msg("weld.refused.no_pieces", "Put a piece in each of the two slots", "Положите кусок в каждый из двух слотов");
+        msg("weld.refused.mismatch", "The pieces differ in steel or section", "Куски разной стали или сечения");
+        msg("weld.refused.no_electrode", "No electrodes in the post", "В посту нет электродов");
+        msg("weld.refused.no_gas", "No acetylene or oxygen: a generator next to the post, oxygen by pipe",
+                "Нет ацетилена или кислорода: генератор рядом с постом, кислород трубой");
+        msg("weld.refused.refused", "Hot work refused", "Огневые работы запрещены");
         msg("hot.burn", "The hot piece burns your hands: carry it with tongs", "Горячая поковка жжёт руки: носите её клещами");
         msg("draw.no_tongs", "You need tongs to pull the wire through the plate", "Чтобы тянуть проволоку через доску, нужны клещи");
         msg("draw.too_strong", "Too thick to pull by hand: %s N needed, the plate gives %s N",

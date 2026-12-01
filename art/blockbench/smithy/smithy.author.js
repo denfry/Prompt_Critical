@@ -285,6 +285,54 @@
     return m;
   }
 
+  // Welding (§18.6.10).
+  //  - acetylene_generator: a low-pressure "carbide into water" generator: an upright steel shell on a base ring,
+  //    a domed charging hatch with a screw clamp on top, a water seal pot on the east side with the hose nipple, a
+  //    gauge and a sludge drain cock at the front.
+  //  - welding_post: a steel welding table on four legs with a clamp vice holding two bars butt to butt, the
+  //    electrode holder lying on the top with its cable, and the welding transformer (green, louvres, terminals)
+  //    on the floor under the table.
+  function acetyleneGenerator() {
+    const m = mk('material/steel');
+    m.prismY('base_ring', [8, 8], 6.4, 0, 1.2, 'ci', { ends: ['up', 'down'] });
+    m.prismY('shell', [8, 8], 5.6, 1.2, 12.6, 'green', { ends: ['up', 'down'] });
+    m.prismY('shell_band', [8, 8], 5.8, 6.4, 7.2, 'st', { ends: ['up', 'down'] });
+    m.prismY('dome', [8, 8], 4.2, 12.6, 13.8, 'st', { ends: ['up', 'down'] });
+    m.prismY('hatch', [8, 8], 2.6, 13.8, 14.6, 'ci', { ends: ['up', 'down'] });
+    m.box('clamp_bar', [4.6, 14.6, 7.4], [11.4, 15.2, 8.6], 'st', { split: '' });
+    m.box('clamp_screw', [7.6, 15.2, 7.6], [8.4, 16, 8.4], 'bright', { split: '' });
+    m.box('clamp_handle', [6.2, 15.6, 7.8], [9.8, 15.9, 8.2], 'bright', { split: '' });
+    m.prismY('seal_pot', [14, 8], 1.6, 1.2, 9.5, 'red', { ends: ['up', 'down'] });
+    m.box('seal_pipe', [12.2, 9, 7.6], [14.4, 9.8, 8.4], 'st', { split: '' });
+    m.box('hose_nipple', [15.4, 6, 7.7], [16, 6.6, 8.3], 'br', { split: '' });
+    m.box('hose_pipe', [14.2, 6, 7.7], [15.4, 6.6, 8.3], 'st', { split: '' });
+    m.box('gauge_stem', [7.7, 10.2, 2.2], [8.3, 10.8, 2.8], 'br', { split: '' });
+    m.box('gauge', [7, 10, 1.6], [9, 12, 2.2], 'br', { split: '' });
+    m.box('drain_cock', [7.4, 1.6, 1.6], [8.6, 2.6, 2.6], 'br', { split: '' });
+    return m;
+  }
+
+  function weldingPost() {
+    const m = mk('material/steel');
+    for (const [x, z] of [[1.5, 1.5], [13.5, 1.5], [1.5, 13.5], [13.5, 13.5]]) m.box('leg', [x, 0, z], [x + 1, 11, z + 1], 'st', { split: '' });
+    m.box('top', [1, 11, 1], [15, 12, 15], 'chequer', { split: '' });
+    m.box('vice_jaw_w', [3, 12, 6.5], [4.5, 14, 9.5], 'ci', { split: '' });
+    m.box('vice_jaw_e', [11.5, 12, 6.5], [13, 14, 9.5], 'ci', { split: '' });
+    m.box('bar_w', [4.5, 12.4, 7.2], [8, 13.6, 8.8], 'anv', { split: '' });
+    m.box('bar_e', [8, 12.4, 7.2], [11.5, 13.6, 8.8], 'anv', { split: '' });
+    m.box('seam', [7.8, 12.3, 7.1], [8.2, 13.7, 8.9], 'soot', { split: '' });
+    m.box('holder', [3, 12, 11], [8, 12.8, 12], 'red', { split: '' });
+    m.box('electrode', [8, 12.2, 11.3], [11, 12.5, 11.7], 'face', { split: '' });
+    m.box('cable_top', [1, 11.6, 11.2], [3, 12.2, 11.8], 'soot', { split: '' });
+    m.box('transformer', [3, 0, 3], [12, 8, 12], 'green', { split: '' });
+    for (let y = 2; y < 7; y += 1.5) m.box('louvre', [3, y, 2.6], [12, y + 0.6, 3], 'st', { split: '' });
+    m.box('terminal_a', [5, 8, 4], [6, 9, 5], 'br', { split: '' });
+    m.box('terminal_b', [9, 8, 4], [10, 9, 5], 'br', { split: '' });
+    m.box('crank', [7.2, 8, 7.2], [8.8, 8.6, 8.8], 'ci', { split: '' });
+    m.box('cable_down', [1.3, 6, 11.2], [1.9, 11.6, 11.8], 'soot', { split: '' });
+    return m;
+  }
+
   // Panel boards 200xH in the style of the foundry boards: brass frame, dark plates under the bars and buttons.
   function board(seed, plates, H = 150) {
     const W = 200, im = img(W, H), r = rng(seed);
@@ -314,7 +362,9 @@
     out('sheet_mill', board(5291, [[6, 6, 194, 92], [6, 98, 194, 146]]));
     out('notching_press', board(5301, [[6, 6, 194, 92], [6, 98, 194, 146]]));
     out('winding_machine', board(5311, [[6, 6, 194, 92], [6, 98, 194, 146]]));
-    return 12;
+    out('acetylene_generator', board(5321, [[6, 6, 194, 96], [6, 98, 194, 146]]));
+    out('welding_post', board(5331, [[6, 6, 194, 94], [6, 96, 194, 144], [6, 158, 194, 186]], 190));
+    return 14;
   }
 
   // Item icons 16x16 and their item/generated models.
@@ -363,6 +413,22 @@
     }),
   };
 
+  Object.assign(ICONS, {
+    // a covered electrode: a bare grip end, a long grey-white flux coating, a dark arc tip
+    welding_electrode: icon((im) => {
+      for (let i = 1; i < 15; i++) {
+        const c = i < 4 ? [150, 150, 158] : i > 13 ? [60, 58, 56] : [214, 210, 196];
+        put(im, i, 15 - i, c); put(im, i, 14 - i, i < 4 ? [110, 110, 118] : i > 13 ? [40, 38, 36] : [176, 170, 156]);
+      }
+    }),
+    // calcium carbide: grey-brown lumps with a dull crystalline sheen
+    calcium_carbide: icon((im) => {
+      const r = rng(5341);
+      for (const [cx, cy, rr] of [[5, 9, 3.6], [10.5, 10, 3.2], [8, 5, 3]]) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++)
+        if (Math.abs(x - cx) + Math.abs(y - cy) * 1.2 < rr * 1.3) put(im, x, y, add(y < cy ? [128, 124, 120] : [88, 84, 82], (r() - 0.5) * 22));
+    }),
+  });
+
   function paintItems(root) {
     for (const [n, im] of Object.entries(ICONS)) {
       writePng(im, path.join(root, PCART.ASSETS, 'textures/item/' + n + '.png'));
@@ -380,6 +446,7 @@
     crank_press: { model: crankPress }, 'crank_press/ram': { model: pressSlide, java: 'crank_press/partial/ram' },
     wire_mill: { model: wireMill },
     sheet_mill: { model: sheetMill }, notching_press: { model: notchingPress }, winding_machine: { model: windingMachine },
+    acetylene_generator: { model: acetyleneGenerator }, welding_post: { model: weldingPost },
     heating_furnace: { model: () => chamber(false, false) }, heating_furnace_lit: { model: () => chamber(true, false) },
     hardening_furnace: { model: () => chamber(false, true) }, hardening_furnace_lit: { model: () => chamber(true, true) },
   };

@@ -92,6 +92,8 @@ public final class PcLanguageProvider extends LanguageProvider {
         b("forge_hearth", "Forge Hearth", "Кузнечный горн");
         b("smithing_anvil", "Smithing Anvil", "Кузнечная наковальня");
         b("draw_plate", "Draw Plate", "Волочильная доска");
+        b("acetylene_generator", "Acetylene Generator", "Ацетиленовый генератор");
+        b("welding_post", "Welding Post", "Сварочный пост");
         b("power_hammer", "Power Hammer", "Механический молот");
         b("crank_press", "Crank Press", "Кривошипный пресс");
         b("wire_mill", "Wire Drawing Mill", "Волочильный стан");
@@ -319,6 +321,8 @@ public final class PcLanguageProvider extends LanguageProvider {
         i("tongs", "Smith's Tongs", "Кузнечные клещи");
         i("file", "Machinist's File", "Слесарный напильник");
         i("caliper", "Vernier Caliper", "Штангенциркуль");
+        i("welding_electrode", "Covered Welding Electrode", "Покрытый сварочный электрод");
+        i("calcium_carbide", "Calcium Carbide", "Карбид кальция");
         i("micrometer", "Micrometer", "Микрометр");
         i("hardness_tester", "Portable Hardness Tester", "Переносной твердомер");
         i("wire", "Wire", "Проволока");
@@ -910,6 +914,7 @@ public final class PcLanguageProvider extends LanguageProvider {
         FLUIDS.put("crude_benzol", new String[] {"Crude Benzol", "Сырой бензол"});
         FLUIDS.put("converter_gas", new String[] {"Converter Gas", "Конвертерный газ"});
         FLUIDS.put("oxygen", new String[] {"Oxygen", "Кислород"});
+        FLUIDS.put("acetylene", new String[] {"Acetylene", "Ацетилен"});
         FLUIDS.put("nitrogen", new String[] {"Nitrogen", "Азот"});
         FLUIDS.put("argon", new String[] {"Argon", "Аргон"});
         FLUIDS.put("liquid_oxygen", new String[] {"Liquid Oxygen", "Жидкий кислород"});

@@ -219,6 +219,8 @@ public final class MachineLoads {
         put(Load.ACTIVE_LV, CastHouseMachineBlockEntity.class);
         put(Load.ACTIVE_LV, HydrotestBenchBlockEntity.class);
         put(Load.ACTIVE_LV, OxygenLanceBlockEntity.class);
+        // сварочный пост: трансформатор дуги от щита 0,4 кВ (пламя своего тепла не просит)
+        put(Load.ACTIVE_LV, dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity.class);
         put(Load.ACTIVE_LV, PoweredRoofSupportBlockEntity.class);
         // семейство установок: номинал в ratedPowerW()
         put(Load.ACTIVE_LV, UraniumProcessBlockEntity.class);
@@ -348,6 +350,8 @@ public final class MachineLoads {
         put(Load.PASSIVE, DeaeratorBlockEntity.class);
         put(Load.PASSIVE, DocumentLecternBlockEntity.class);
         put(Load.PASSIVE, DrawPlateBlockEntity.class);
+        // ацетиленовый генератор: вода и карбид, без электричества
+        put(Load.PASSIVE, dev.denfry.promptcritical.mod.manufacturing.AcetyleneGeneratorBlockEntity.class);
         put(Load.PASSIVE, DustCatcherBlockEntity.class);
         put(Load.PASSIVE, FlareKnockoutDrumBlockEntity.class);
         put(Load.PASSIVE, FlareSealDrumBlockEntity.class);

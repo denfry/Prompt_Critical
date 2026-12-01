@@ -358,6 +358,7 @@ public final class SmithyPanels {
                 HEATING_FURNACE, HARDENING_FURNACE));
         out.addAll(ElectricalPanels.all());
         out.addAll(AssemblyPanels.all());
+        out.addAll(WeldingPanels.all());
         return List.copyOf(out);
     }
 

@@ -70,6 +70,11 @@ public final class GasBuffer {
         return tank.getFluid();
     }
 
+    /** Точное содержимое с дробным остатком, мБ. */
+    public double exact() {
+        return tank.getFluidAmount() + carry;
+    }
+
     /** Взять до {@code amount} (дробно), вернуть взятое. */
     public double draw(double amount) {
         if (!(amount > 0)) return 0;

@@ -1425,6 +1425,11 @@ public final class PcBlocks {
             dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.manufacturing.SmithingAnvilBlockEntity::new));
     public static final DeferredBlock<PcDeviceBlock> DRAW_PLATE = device("draw_plate", machine(), Spec.facing(),
             dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.manufacturing.DrawPlateBlockEntity::new));
+    // сварка (18 §18.6.10): ацетиленовый генератор и сварочный пост (дуга от сети 0,4 кВ или пламя ацетилена)
+    public static final DeferredBlock<PcDeviceBlock> ACETYLENE_GENERATOR = device("acetylene_generator", machine(), Spec.facing(),
+            dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.manufacturing.AcetyleneGeneratorBlockEntity::new));
+    public static final DeferredBlock<PcDeviceBlock> WELDING_POST = device("welding_post", machine(), Spec.facing(),
+            dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity::new));
     // механизированная ступень (18 §18.7): молот и пресс на валу Create, волочильный стан, камерные печи
     public static final DeferredBlock<PcDeviceBlock> POWER_HAMMER = device("power_hammer", machine(), Spec.facing(PcProperties.RUNNING),
             KineticMachineBlock.with(ShaftSide.BACK, dev.denfry.promptcritical.mod.manufacturing.PowerHammerBlockEntity::hammer));

@@ -51,8 +51,95 @@ public final class Welding {
 
     /** Шов газовой или дуговой сварки по погонной энергии и толщине. */
     public static Joint bead(double thicknessM, double heatInputJm) {
-        double ratio = heatInputJm / requiredHeatInput(thicknessM);
+        return beadRatio(heatInputJm / requiredHeatInput(thicknessM));
+    }
+
+    /** Шов по доле нужной погонной энергии: недогрев — непровар, перегрев — пористость. */
+    private static Joint beadRatio(double ratio) {
         return new Joint(clamp01((1 - ratio) / 0.4), clamp01((ratio - OVERHEAT_RATIO) / 0.8));
+    }
+
+    // --- дуговая сварка покрытым электродом (18 §18.6.10, ток от сети 07) ---
+
+    /** Диаметр покрытого электрода, мм: один типоразмер поста (Э42, 4 мм). */
+    public static final double ELECTRODE_MM = 4;
+    /** КПД сварочного трансформатора [сверить: паспорт ТД-306, ≈ 0,8]. */
+    public static final double TRANSFORMER_EFFICIENCY = 0.8;
+    /** Без разделки кромок одним проходом проваривают до 4 мм; толще — проход за проходом [сверить: ГОСТ 5264, C2]. */
+    public static final double ARC_PASS_M = 0.004;
+    /** Ниже этой доли рекомендуемого тока дуга рвётся и электрод залипает [BALANCE]. */
+    public static final double ARC_MIN_CURRENT = 0.6;
+    /** Выше этой доли рекомендуемого тока покрытие перегревается: брызги и поры [BALANCE]. */
+    public static final double ARC_MAX_CURRENT = 1.3;
+    /** Коэффициент расплавления электрода, г/(А·ч) [сверить: Э42, 8–11 г/(А·ч)]. */
+    public static final double MELT_G_PER_AH = 10;
+    /** Металл, который даёт один электрод 4 мм: стержень 450 мм без огарка 50 мм, г. */
+    public static final double ELECTRODE_ROD_G = 7850 * Math.PI * 0.002 * 0.002 * 0.4 * 1000;
+
+    /** Рекомендуемый ток покрытого электрода диаметром d мм: I = (20 + 6d)·d, А (справочная формула). */
+    public static double electrodeAmps(double dMm) {
+        return (20 + 6 * dMm) * dMm;
+    }
+
+    /** Напряжение дуги при условной нагрузке ручной сварки U = 20 + 0,04·I, В (IEC 60974-1). */
+    public static double arcVolts(double amps) {
+        return 20 + 0.04 * amps;
+    }
+
+    /** Мощность, которую пост берёт из сети при токе I, Вт. */
+    public static double arcSupplyW(double amps) {
+        return arcVolts(amps) * amps / TRANSFORMER_EFFICIENCY;
+    }
+
+    /** Число проходов по толщине стыка. */
+    public static int arcPasses(double thicknessM) {
+        return Math.max(1, (int) Math.ceil(thicknessM / ARC_PASS_M - 1e-9));
+    }
+
+    /** Электродов на столько секунд горения дуги током I. */
+    public static double electrodesBurnt(double arcSeconds, double amps) {
+        return MELT_G_PER_AH * amps * arcSeconds / 3600 / ELECTRODE_ROD_G;
+    }
+
+    /**
+     * Шов дуговой сварки стыка толщиной {@code thicknessM} и длиной {@code lengthM}: энергия дуги делится на проходы,
+     * каждый проход проваривает свою долю толщины. Ток выше {@link #ARC_MAX_CURRENT} рекомендуемого даёт поры.
+     */
+    public static Joint arcWeld(double thicknessM, double lengthM, double arcEnergyJ, double ampsOverRated) {
+        int n = arcPasses(thicknessM);
+        Joint j = bead(thicknessM / n, ARC_EFFICIENCY * arcEnergyJ / (n * lengthM));
+        double spatter = clamp01((ampsOverRated - ARC_MAX_CURRENT) / 0.3);
+        return new Joint(j.lackOfFusion(), Math.max(j.porosity(), spatter));
+    }
+
+    // --- газовая сварка ацетиленом (18 §18.6.10) ---
+
+    /** Нормальное пламя: кислорода на объём ацетилена [сверить: Глизманенко, Евсеев «Газовая сварка и резка», 1961, 1,1–1,2]. */
+    public static final double NEUTRAL_O2_MIN = 1.05, NEUTRAL_O2_MAX = 1.25;
+    /** Время газовой сварки на метр шва и миллиметр толщины, с: v ≈ 12 / s м/ч левым способом [сверить: там же]. */
+    public static final double GAS_S_PER_M_MM = 300;
+    /**
+     * Нужная для провара газом погонная энергия, Дж/м на квадрат миллиметра толщины. Медленное пламя греет и
+     * околошовную зону, поэтому требование растёт как s², а не как у дуги: при v = 12/s м/ч и расходе 110 л/ч на
+     * миллиметр погонная энергия тоже растёт как s², и правило даёт здоровый шов при любой толщине [BALANCE].
+     */
+    public static final double GAS_HEAT_INPUT_PER_MM2 = 130e3;
+
+    /** Время газовой сварки стыка толщиной {@code thicknessM} и длиной {@code lengthM}, с. */
+    public static double gasSeconds(double thicknessM, double lengthM) {
+        return GAS_S_PER_M_MM * lengthM * thicknessM * 1000;
+    }
+
+    /**
+     * Шов газовой сварки: тепло пламени из сожжённого ацетилена, один проход. Науглероживающее пламя ({@code β} ниже
+     * {@link #NEUTRAL_O2_MIN}) и окислительное (выше {@link #NEUTRAL_O2_MAX}) оставляют поры в шве.
+     */
+    public static Joint gasWeld(double thicknessM, double lengthM, double acetyleneNm3, double oxygenRatio) {
+        double mm = thicknessM * 1000;
+        Joint j = beadRatio(GAS_EFFICIENCY * acetyleneNm3 * Acetylene.LHV_J_PER_NM3 / lengthM / (GAS_HEAT_INPUT_PER_MM2 * mm * mm));
+        double off = oxygenRatio < NEUTRAL_O2_MIN ? (NEUTRAL_O2_MIN - oxygenRatio) / 0.3
+                : (oxygenRatio - NEUTRAL_O2_MAX) / 0.4;
+        return new Joint(j.lackOfFusion(), Math.max(j.porosity(), clamp01(off)));
     }
 
     /** Шов кузнечной сварки по температуре стыка и флюсу. Холоднее порога — null: куски не схватились. */

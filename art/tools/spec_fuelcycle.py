@@ -634,6 +634,7 @@ for _id, col, kind in (
     ("fluorine", "#e3e89a", "gas"),                   # бледно-жёлто-зелёный
     ("hydrogen", "#f0f2f8", "gas"),
     ("oxygen", "#bcd6f0", "gas"),
+    ("acetylene", "#ece8d4", "gas"),                  # бесцветный; бледный, чтобы видеть в трубе
     ("nitrogen", "#e4e6ec", "gas"),
     ("helium", "#f2eef6", "gas"),
     ("chlorine", "#c8d84a", "gas"),                   # жёлто-зелёный

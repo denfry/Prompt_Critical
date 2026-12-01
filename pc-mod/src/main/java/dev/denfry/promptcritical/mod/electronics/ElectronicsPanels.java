@@ -44,8 +44,10 @@ public final class ElectronicsPanels {
             PROGRESS = PanelText.tr("si.progress", "Batch", "Партия"),
             SAF_NOTE = PanelText.tr("si.saf_note", "SiO₂ + 2C → Si + 2CO at 2000 °C · %s kWh per kg Si · electrode %s %%",
                     "SiO₂ + 2C → Si + 2CO при 2000 °C · %s кВт·ч на кг Si · электрод %s %%"),
-            QUARTZ = PanelText.tr("si.quartz", "Quartz (4 per batch)", "Кварц (4 на партию)"),
-            COKE = PanelText.tr("si.coke", "Coke (2 per batch)", "Кокс (2 на партию)"),
+            CARBIDE_NOTE = PanelText.tr("si.carbide_note", "CaO + 3C → CaC₂ + CO at 2000 °C · %s kWh per kg carbide · electrode %s %%",
+                    "CaO + 3C → CaC₂ + CO при 2000 °C · %s кВт·ч на кг карбида · электрод %s %%"),
+            QUARTZ = PanelText.tr("si.quartz_or_lime", "Quartz (4) or burnt lime (2 per batch)", "Кварц (4) или обожжённая известь (2 на партию)"),
+            COKE = PanelText.tr("si.coke_or_carbide", "Coke (2 per batch, 1 for carbide)", "Кокс (2 на партию, 1 на карбид)"),
             ELECTRODE = PanelText.tr("si.electrode", "Graphite electrode", "Графитовый электрод"),
             OUT = PanelText.tr("si.out", "Product", "Продукт"),
             TCS_NOTE = PanelText.tr("si.tcs_note", "Si + 3HCl → SiHCl₃ + H₂ at 300 °C · HCl %s Nm³ · SiHCl₃ %s L · H₂ %s Nm³",
@@ -120,8 +122,8 @@ public final class ElectronicsPanels {
     }
 
     public static final PanelLayout SAF = furnace("submerged_arc_furnace", 4000)
-            .readout(8, 92, 204, v -> SAF_NOTE.get(v.num(E_A, 10, 1), v.raw(E_B)), null)
-            .slot(16, 112, 0, s -> s.is(Items.QUARTZ), QUARTZ.get())
+            .readout(8, 92, 204, v -> (v.raw(E_C) == 1 ? CARBIDE_NOTE : SAF_NOTE).get(v.num(E_A, 10, 1), v.raw(E_B)), null)
+            .slot(16, 112, 0, s -> s.is(Items.QUARTZ) || s.is(PcItems.BURNT_LIME.get()), QUARTZ.get())
             .slot(38, 112, 1, s -> s.is(PcItems.COKE.get()), COKE.get())
             .slot(60, 112, 2, s -> s.is(PcItems.GRAPHITE_ELECTRODE.get()), ELECTRODE.get())
             .output(100, 112, 3, OUT.get())

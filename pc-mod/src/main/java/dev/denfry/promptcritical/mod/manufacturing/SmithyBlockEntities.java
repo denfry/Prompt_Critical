@@ -46,6 +46,12 @@ public final class SmithyBlockEntities {
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<WindingMachineBlockEntity>> WINDING_MACHINE =
             type("winding_machine", WindingMachineBlockEntity::new, PcBlocks.WINDING_MACHINE, PcBlocks.WINDING_MACHINE_REAL);
 
+    /** Сварка (18 §18.6.10). */
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<AcetyleneGeneratorBlockEntity>> ACETYLENE_GENERATOR =
+            type("acetylene_generator", AcetyleneGeneratorBlockEntity::new, PcBlocks.ACETYLENE_GENERATOR);
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<WeldingPostBlockEntity>> WELDING_POST =
+            type("welding_post", WeldingPostBlockEntity::new, PcBlocks.WELDING_POST);
+
     private SmithyBlockEntities() {
     }
 
@@ -53,11 +59,15 @@ public final class SmithyBlockEntities {
     static void capabilities(RegisterCapabilitiesEvent event) {
         for (var t : java.util.List.<BlockEntityType<?>>of(BLOOMERY.get(), FORGE_HEARTH.get(), SMITHING_ANVIL.get(), DRAW_PLATE.get(),
                 POWER_HAMMER.get(), CRANK_PRESS.get(), WIRE_MILL.get(), HEATING_FURNACE.get(), HARDENING_FURNACE.get(),
-                SHEET_MILL.get(), NOTCHING_PRESS.get(), WINDING_MACHINE.get(), ASSEMBLY_STAND.get()))
+                SHEET_MILL.get(), NOTCHING_PRESS.get(), WINDING_MACHINE.get(), ASSEMBLY_STAND.get(), ACETYLENE_GENERATOR.get(),
+                WELDING_POST.get()))
             event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, cast(t),
                     (be, side) -> ((dev.denfry.promptcritical.mod.foundry.FoundryDevice) be).items(side));
         // бак закалочной печи: вода или масло трубами Create и вёдрами
         event.registerBlockEntity(Capabilities.FluidHandler.BLOCK, HARDENING_FURNACE.get(), (be, side) -> be.fluids(side));
+        // генератор: вода внутрь, ацетилен наружу; пост: ацетилен и кислород трубами Create
+        event.registerBlockEntity(Capabilities.FluidHandler.BLOCK, ACETYLENE_GENERATOR.get(), (be, side) -> be.fluids(side));
+        event.registerBlockEntity(Capabilities.FluidHandler.BLOCK, WELDING_POST.get(), (be, side) -> be.fluids(side));
     }
 
     @SuppressWarnings("unchecked")

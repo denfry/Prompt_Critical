@@ -9,6 +9,7 @@ import net.minecraft.data.recipes.RecipeCategory;
 import net.minecraft.data.recipes.RecipeOutput;
 import net.minecraft.data.recipes.RecipeProvider;
 import net.minecraft.data.recipes.ShapedRecipeBuilder;
+import net.minecraft.data.recipes.ShapelessRecipeBuilder;
 import net.minecraft.world.item.Items;
 
 /**
@@ -59,6 +60,19 @@ public final class SmithyRecipes extends RecipeProvider {
         ShapedRecipeBuilder.shaped(RecipeCategory.TOOLS, ManufacturingItems.TONGS.get())
                 .pattern("I I").pattern(" I ").pattern("S S").define('I', Items.IRON_INGOT).define('S', Items.STICK)
                 .unlockedBy("has_iron", has(Items.IRON_INGOT)).save(out, id("tongs"));
+        // сварка (18 §18.6.10): электрод — стальной пруток в меловой обмазке на глине, генератор — стальной бак с
+        // корзиной и водяным затвором, пост — стол со сварочным трансформатором (сердечник и медные обмотки)
+        ShapelessRecipeBuilder.shapeless(RecipeCategory.MISC, ManufacturingItems.WELDING_ELECTRODE.get(), 8)
+                .requires(dev.denfry.promptcritical.mod.registry.PcItems.STEEL_INGOT.get()).requires(Items.CALCITE).requires(Items.CLAY_BALL)
+                .unlockedBy("has_steel", has(dev.denfry.promptcritical.mod.registry.PcItems.STEEL_INGOT.get())).save(out, id("welding_electrode"));
+        ShapedRecipeBuilder.shaped(RecipeCategory.MISC, PcBlocks.ACETYLENE_GENERATOR.get())
+                .pattern("PPP").pattern("PCP").pattern("PBP").define('P', dev.denfry.promptcritical.mod.registry.PcItems.STEEL_PLATE.get())
+                .define('C', Items.CHAIN).define('B', Items.BUCKET)
+                .unlockedBy("has_plate", has(dev.denfry.promptcritical.mod.registry.PcItems.STEEL_PLATE.get())).save(out, id("acetylene_generator"));
+        ShapedRecipeBuilder.shaped(RecipeCategory.MISC, PcBlocks.WELDING_POST.get())
+                .pattern("PPP").pattern("CIC").pattern("S S").define('P', dev.denfry.promptcritical.mod.registry.PcItems.STEEL_PLATE.get())
+                .define('C', Items.COPPER_INGOT).define('I', Items.IRON_BLOCK).define('S', dev.denfry.promptcritical.mod.registry.PcItems.STEEL_INGOT.get())
+                .unlockedBy("has_plate", has(dev.denfry.promptcritical.mod.registry.PcItems.STEEL_PLATE.get())).save(out, id("welding_post"));
         // напильник: насечённая закалённая полоса инструментальной стали на деревянной ручке (18 §18.7)
         ShapedRecipeBuilder.shaped(RecipeCategory.TOOLS, ManufacturingItems.FILE.get())
                 .pattern("  S").pattern(" S ").pattern("W  ").define('S', dev.denfry.promptcritical.mod.registry.PcItems.STEEL_INGOT.get())

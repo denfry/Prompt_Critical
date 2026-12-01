@@ -39,6 +39,8 @@ public final class PcFluids {
     public static final Entry OXYGEN = gas("oxygen", 293, -1);
     public static final Entry NITROGEN = gas("nitrogen", 293, -1);
     public static final Entry ARGON = gas("argon", 293, -1);
+    /** Ацетилен газовой сварки (18 §18.6.10): из карбида кальция в ацетиленовом генераторе. */
+    public static final Entry ACETYLENE = gas("acetylene", 293, -1);
     public static final Entry LIQUID_OXYGEN = liquid("liquid_oxygen", 1141, 200, 90);
     public static final Entry LIQUID_NITROGEN = liquid("liquid_nitrogen", 807, 160, 77);
     // водоподготовка (08 §8.12, этап 11 M3): сорт воды — номинальное качество WaterGrade
