@@ -15,9 +15,13 @@ public sealed interface RouteCondition permits RouteCondition.Obtain, RouteCondi
 
     /**
      * Установка поставлена игроком {@code count} раз (статистика «использовано»): крупные установки M2 ставятся целиком,
-     * поэтому постановка и есть сборка.
+     * поэтому постановка и есть сборка. {@code assembled} — машина должна быть ещё и собрана этим игроком на
+     * сборочном стенде столько же раз (18 §18.10): скрафченная не засчитывается.
      */
-    record Build(ResourceLocation block, int count) implements RouteCondition {
+    record Build(ResourceLocation block, int count, boolean assembled) implements RouteCondition {
+        public Build(ResourceLocation block, int count) {
+            this(block, count, false);
+        }
     }
 
     /** Найден признак месторождения: игрок добыл блок {@code id} (или любой из тега). */

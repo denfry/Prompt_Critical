@@ -138,6 +138,9 @@ public final class AssemblyStandBlockEntity extends SmithyDevice {
         for (int i = 0; i < spec.requirements().size(); i++) inv.extractItem(i, spec.requirements().get(i).count(), false);
         ItemStack result = new ItemStack(out);
         result.set(ManufacturingComponents.MACHINE_PASSPORT.get(), p);
+        // маршрут (18 §18.10): задание «построить собранную» ждёт машину со стенда, а не с верстака
+        if (player != null && !player.level().isClientSide)
+            dev.denfry.promptcritical.mod.content.ContentAttachments.creditAssembled(player, BuiltInRegistries.ITEM.getKey(out));
         pending = result;
         runTicks = spec.runIn() ? 0 : RUN_IN_TICKS;
         if (level != null) level.playSound(null, worldPosition, SoundEvents.ANVIL_USE, SoundSource.BLOCKS, 0.6f, 0.8f);

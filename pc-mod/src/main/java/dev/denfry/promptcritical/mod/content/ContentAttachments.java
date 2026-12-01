@@ -20,6 +20,22 @@ public final class ContentAttachments {
             () -> AttachmentType.<Set<ResourceLocation>>builder(() -> Set.of())
                     .serialize(ResourceLocation.CODEC.listOf().xmap(Set::copyOf, java.util.List::copyOf)).copyOnDeath().build());
 
+    /**
+     * Машины, собранные игроком на сборочном стенде (18 §18.10): id предмета → сколько собрано. Задание «построить»
+     * с флагом {@code assembled} засчитывает только их, скрафченная машина не идёт.
+     */
+    public static final Supplier<AttachmentType<java.util.Map<ResourceLocation, Integer>>> ASSEMBLED = TYPES.register("assembled",
+            () -> AttachmentType.<java.util.Map<ResourceLocation, Integer>>builder(() -> java.util.Map.of())
+                    .serialize(Codec.unboundedMap(ResourceLocation.CODEC, Codec.INT).xmap(java.util.Map::copyOf, m -> m))
+                    .copyOnDeath().build());
+
+    /** Отметить машину {@code item}, собранную игроком на стенде. */
+    public static void creditAssembled(net.minecraft.world.entity.player.Player player, ResourceLocation item) {
+        var m = new java.util.HashMap<>(player.getData(ASSEMBLED));
+        m.merge(item, 1, Integer::sum);
+        player.setData(ASSEMBLED, java.util.Map.copyOf(m));
+    }
+
     private ContentAttachments() {
     }
 }

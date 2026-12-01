@@ -104,6 +104,11 @@ public final class RouteService {
         HOLDS.remove(p.getUUID());
     }
 
+    /** Условие задания выполнено у игрока сейчас (без отметки и награды). */
+    public static boolean meets(ServerPlayer p, RouteTask t) {
+        return met(p, p.getData(ContentAttachments.ROUTE_DONE), t.condition());
+    }
+
     private static boolean met(ServerPlayer p, Set<ResourceLocation> done, RouteCondition c) {
         return switch (c) {
             case RouteCondition.Obtain o -> {
@@ -114,7 +119,8 @@ public final class RouteService {
             }
             case RouteCondition.Build b -> {
                 Item item = BuiltInRegistries.BLOCK.get(b.block()).asItem();
-                yield item != Items.AIR && p.getStats().getValue(Stats.ITEM_USED.get(item)) >= b.count();
+                yield item != Items.AIR && p.getStats().getValue(Stats.ITEM_USED.get(item)) >= b.count()
+                        && (!b.assembled() || p.getData(ContentAttachments.ASSEMBLED).getOrDefault(BuiltInRegistries.ITEM.getKey(item), 0) >= b.count());
             }
             case RouteCondition.Discover d -> {
                 if (!d.tag()) yield p.getStats().getValue(Stats.BLOCK_MINED.get(BuiltInRegistries.BLOCK.get(d.id()))) > 0;
@@ -217,6 +223,7 @@ public final class RouteService {
             case RouteCondition.Build c -> {
                 o.addProperty("target", BuiltInRegistries.BLOCK.get(c.block()).asItem() == Items.AIR ? "" : c.block().toString());
                 o.addProperty("count", c.count());
+                if (c.assembled()) o.addProperty("assembled", true);
             }
             case RouteCondition.Discover c -> o.addProperty(c.tag() ? "target_tag" : "target", c.id().toString());
             case RouteCondition.Event c -> {

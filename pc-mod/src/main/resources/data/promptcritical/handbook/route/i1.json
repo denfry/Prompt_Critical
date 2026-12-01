@@ -26,9 +26,71 @@
     {
       "id": "pile",
       "title": "handbook.promptcritical.route.i1.branch.pile"
+    },
+    {
+      "id": "machines",
+      "title": "handbook.promptcritical.route.i1.branch.machines"
     }
   ],
   "tasks": [
+    {
+      "id": "promptcritical:i1/power_hammer",
+      "branch": "machines",
+      "requires": [
+        "promptcritical:i0/assembly_stand"
+      ],
+      "type": "build",
+      "condition": {
+        "block": "promptcritical:power_hammer"
+      },
+      "entry": "promptcritical:i1/powered_smithy",
+      "icon": "promptcritical:power_hammer",
+      "title": "handbook.promptcritical.task.i1.power_hammer.title",
+      "text": "handbook.promptcritical.task.i1.power_hammer.text",
+      "hint": "handbook.promptcritical.task.i1.power_hammer.hint",
+      "reward": {
+        "xp": 15
+      }
+    },
+    {
+      "id": "promptcritical:i1/winding_machine",
+      "branch": "machines",
+      "requires": [
+        "promptcritical:i1/power_hammer",
+        "promptcritical:i1/copper_wire"
+      ],
+      "type": "build",
+      "condition": {
+        "block": "promptcritical:winding_machine"
+      },
+      "entry": "promptcritical:i1/electrical_parts",
+      "icon": "promptcritical:winding_machine",
+      "title": "handbook.promptcritical.task.i1.winding_machine.title",
+      "text": "handbook.promptcritical.task.i1.winding_machine.text",
+      "hint": "handbook.promptcritical.task.i1.winding_machine.hint",
+      "reward": {
+        "xp": 20
+      }
+    },
+    {
+      "id": "promptcritical:i1/welding_post",
+      "branch": "machines",
+      "requires": [
+        "promptcritical:i1/power_hammer"
+      ],
+      "type": "build",
+      "condition": {
+        "block": "promptcritical:welding_post"
+      },
+      "entry": "promptcritical:i1/welding",
+      "icon": "promptcritical:welding_post",
+      "title": "handbook.promptcritical.task.i1.welding_post.title",
+      "text": "handbook.promptcritical.task.i1.welding_post.text",
+      "hint": "handbook.promptcritical.task.i1.welding_post.hint",
+      "reward": {
+        "xp": 15
+      }
+    },
     {
       "id": "promptcritical:i1/copper_ore",
       "branch": "grid",
@@ -510,7 +572,8 @@
       ],
       "type": "build",
       "condition": {
-        "block": "promptcritical:shaft_generator"
+        "block": "promptcritical:shaft_generator",
+        "assembled": true
       },
       "entry": "promptcritical:i1/generator_sync",
       "icon": "promptcritical:shaft_generator",
@@ -667,11 +730,13 @@
       "id": "promptcritical:i1/electric_motor",
       "branch": "grid",
       "requires": [
-        "promptcritical:i1/first_sync"
+        "promptcritical:i1/first_sync",
+        "promptcritical:i1/winding_machine"
       ],
       "type": "build",
       "condition": {
-        "block": "promptcritical:electric_motor"
+        "block": "promptcritical:electric_motor",
+        "assembled": true
       },
       "entry": "promptcritical:i1/grid_and_ufls",
       "icon": "promptcritical:electric_motor",

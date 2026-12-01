@@ -272,7 +272,8 @@ public final class HandbookManager extends SimplePreparableReloadListener<Handbo
             case OBTAIN -> c.has("tag")
                     ? new RouteCondition.Obtain(ResourceLocation.parse(GsonHelper.getAsString(c, "tag")), true, GsonHelper.getAsInt(c, "count", 1))
                     : new RouteCondition.Obtain(ResourceLocation.parse(GsonHelper.getAsString(c, "item")), false, GsonHelper.getAsInt(c, "count", 1));
-            case BUILD -> new RouteCondition.Build(ResourceLocation.parse(GsonHelper.getAsString(c, "block")), GsonHelper.getAsInt(c, "count", 1));
+            case BUILD -> new RouteCondition.Build(ResourceLocation.parse(GsonHelper.getAsString(c, "block")), GsonHelper.getAsInt(c, "count", 1),
+                    GsonHelper.getAsBoolean(c, "assembled", false));
             case DISCOVER -> c.has("tag")
                     ? new RouteCondition.Discover(ResourceLocation.parse(GsonHelper.getAsString(c, "tag")), true)
                     : new RouteCondition.Discover(ResourceLocation.parse(GsonHelper.getAsString(c, "block")), false);

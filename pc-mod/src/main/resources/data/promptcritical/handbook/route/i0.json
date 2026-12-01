@@ -14,6 +14,10 @@
     {
       "id": "foundry",
       "title": "handbook.promptcritical.route.i0.branch.foundry"
+    },
+    {
+      "id": "machines",
+      "title": "handbook.promptcritical.route.i0.branch.machines"
     }
   ],
   "tasks": [
@@ -31,6 +35,63 @@
       "hint": "handbook.promptcritical.task.i0.handbook.hint",
       "reward": {
         "xp": 5
+      }
+    },
+    {
+      "id": "promptcritical:i0/bloomery",
+      "branch": "machines",
+      "requires": [
+        "promptcritical:i0/handbook"
+      ],
+      "type": "build",
+      "condition": {
+        "block": "promptcritical:bloomery"
+      },
+      "entry": "promptcritical:i0/smithy",
+      "icon": "promptcritical:bloomery",
+      "title": "handbook.promptcritical.task.i0.bloomery.title",
+      "text": "handbook.promptcritical.task.i0.bloomery.text",
+      "hint": "handbook.promptcritical.task.i0.bloomery.hint",
+      "reward": {
+        "xp": 10
+      }
+    },
+    {
+      "id": "promptcritical:i0/forged_shaft",
+      "branch": "machines",
+      "requires": [
+        "promptcritical:i0/bloomery"
+      ],
+      "type": "obtain",
+      "condition": {
+        "item": "promptcritical:shaft"
+      },
+      "entry": "promptcritical:i0/smithy",
+      "icon": "promptcritical:shaft",
+      "title": "handbook.promptcritical.task.i0.forged_shaft.title",
+      "text": "handbook.promptcritical.task.i0.forged_shaft.text",
+      "hint": "handbook.promptcritical.task.i0.forged_shaft.hint",
+      "reward": {
+        "xp": 15
+      }
+    },
+    {
+      "id": "promptcritical:i0/assembly_stand",
+      "branch": "machines",
+      "requires": [
+        "promptcritical:i0/forged_shaft"
+      ],
+      "type": "build",
+      "condition": {
+        "block": "promptcritical:assembly_stand"
+      },
+      "entry": "promptcritical:i0/assembly",
+      "icon": "promptcritical:assembly_stand",
+      "title": "handbook.promptcritical.task.i0.assembly_stand.title",
+      "text": "handbook.promptcritical.task.i0.assembly_stand.text",
+      "hint": "handbook.promptcritical.task.i0.assembly_stand.hint",
+      "reward": {
+        "xp": 15
       }
     },
     {
@@ -191,11 +252,13 @@
       "id": "promptcritical:i0/main_fan",
       "branch": "mine",
       "requires": [
-        "promptcritical:i0/mine_support"
+        "promptcritical:i0/mine_support",
+        "promptcritical:i0/assembly_stand"
       ],
       "type": "build",
       "condition": {
-        "block": "promptcritical:main_mine_fan"
+        "block": "promptcritical:main_mine_fan",
+        "assembled": true
       },
       "entry": "promptcritical:i0/mine_ventilation",
       "icon": "promptcritical:main_mine_fan",
@@ -461,11 +524,13 @@
       "id": "promptcritical:i0/engine",
       "branch": "steam",
       "requires": [
-        "promptcritical:i0/boiler"
+        "promptcritical:i0/boiler",
+        "promptcritical:i0/assembly_stand"
       ],
       "type": "build",
       "condition": {
-        "block": "promptcritical:steam_engine_cylinder"
+        "block": "promptcritical:steam_engine_cylinder",
+        "assembled": true
       },
       "entry": "promptcritical:i0/steam_engine",
       "icon": "promptcritical:steam_engine_cylinder",
@@ -572,11 +637,13 @@
       "id": "promptcritical:i0/hoist",
       "branch": "steam",
       "requires": [
-        "promptcritical:i0/first_steam"
+        "promptcritical:i0/first_steam",
+        "promptcritical:i0/assembly_stand"
       ],
       "type": "build",
       "condition": {
-        "block": "promptcritical:mine_hoist"
+        "block": "promptcritical:mine_hoist",
+        "assembled": true
       },
       "entry": "promptcritical:i0/hoist_drainage",
       "icon": "promptcritical:mine_hoist",
@@ -650,11 +717,13 @@
       "id": "promptcritical:i0/drainage",
       "branch": "steam",
       "requires": [
-        "promptcritical:i0/first_steam"
+        "promptcritical:i0/first_steam",
+        "promptcritical:i0/assembly_stand"
       ],
       "type": "build",
       "condition": {
-        "block": "promptcritical:mine_drainage_pump"
+        "block": "promptcritical:mine_drainage_pump",
+        "assembled": true
       },
       "entry": "promptcritical:i0/hoist_drainage",
       "icon": "promptcritical:mine_drainage_pump",

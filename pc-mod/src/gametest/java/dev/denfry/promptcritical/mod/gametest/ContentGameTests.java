@@ -205,6 +205,12 @@ public final class ContentGameTests {
             if (!(t.condition() instanceof RouteCondition.Build b) || !PromptCritical.MOD_ID.equals(b.block().getNamespace())) continue;
             net.minecraft.world.level.block.Block block = BuiltInRegistries.BLOCK.get(b.block());
             String path = b.block().getPath();
+            boolean onStand = dev.denfry.promptcritical.mod.manufacturing.MachineSpecManager.data().byOutput(b.block().toString()) != null
+                    || dev.denfry.promptcritical.mod.manufacturing.MachineSpecManager.data().byOutput(path) != null;
+            if (b.assembled() && !onStand) {
+                stuck.add(t.id() + " -> " + b.block() + " must be assembled but has no machine spec");
+                continue;
+            }
             boolean ok = crafted.contains(block.asItem()) || dev.denfry.promptcritical.mod.site.SitePlans.get(path) != null
                     || dev.denfry.promptcritical.mod.site.SitePlans.isTwinTarget(block)
                     || dev.denfry.promptcritical.mod.manufacturing.MachineSpecManager.data().byOutput(b.block().toString()) != null
@@ -214,6 +220,22 @@ public final class ContentGameTests {
         for (var d : dev.denfry.promptcritical.mod.site.SiteRegistry.drawings())
             if (!crafted.contains(d.get())) stuck.add("drawing without a recipe: " + d.getId());
         h.assertTrue(stuck.isEmpty(), "not reachable in survival: " + stuck);
+        h.succeed();
+    }
+
+    /** 18 §18.10: задание «собранной» машины не засчитывает скрафченную, засчитывает собранную на стенде. */
+    @GameTest(template = SMALL)
+    public static void assembledTaskWantsAMachineFromTheStand(GameTestHelper h) {
+        var player = new net.minecraft.server.level.ServerPlayer(h.getLevel().getServer(), h.getLevel(),
+                new GameProfile(java.util.UUID.randomUUID(), "pc_assembler"), net.minecraft.server.level.ClientInformation.createDefault());
+        var task = HandbookManager.data().tasks().get(net.minecraft.resources.ResourceLocation.parse("promptcritical:i1/electric_motor"));
+        h.assertTrue(task.condition() instanceof RouteCondition.Build b && b.assembled(),
+                "the motor task asks for an assembled motor");
+        var motor = PcBlocks.ELECTRIC_MOTOR.get().asItem();
+        player.awardStat(net.minecraft.stats.Stats.ITEM_USED.get(motor));
+        h.assertFalse(dev.denfry.promptcritical.mod.content.RouteService.meets(player, task), "a crafted motor does not count");
+        dev.denfry.promptcritical.mod.content.ContentAttachments.creditAssembled(player, BuiltInRegistries.ITEM.getKey(motor));
+        h.assertTrue(dev.denfry.promptcritical.mod.content.RouteService.meets(player, task), "a motor from the stand counts");
         h.succeed();
     }
 
