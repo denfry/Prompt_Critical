@@ -1,32 +1,32 @@
 {
   "parent": "minecraft:recipes/root",
   "criteria": {
-    "has_the_recipe": {
-      "conditions": {
-        "recipe": "promptcritical:grid/electric_motor"
-      },
-      "trigger": "minecraft:recipe_unlocked"
-    },
-    "has_wire": {
+    "has_spring": {
       "conditions": {
         "items": [
           {
-            "items": "promptcritical:copper_wire"
+            "items": "promptcritical:spring"
           }
         ]
       },
       "trigger": "minecraft:inventory_changed"
+    },
+    "has_the_recipe": {
+      "conditions": {
+        "recipe": "promptcritical:smithy/hardness_tester"
+      },
+      "trigger": "minecraft:recipe_unlocked"
     }
   },
   "requirements": [
     [
       "has_the_recipe",
-      "has_wire"
+      "has_spring"
     ]
   ],
   "rewards": {
     "recipes": [
-      "promptcritical:grid/electric_motor"
+      "promptcritical:smithy/hardness_tester"
     ]
   }
 }

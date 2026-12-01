@@ -75,6 +75,58 @@ public final class ManufacturingGameTests {
         h.succeed();
     }
 
+    /** 18 §18.6.10: обточенная закалённая отливка проверена, когда измерены размер, твёрдость и сделан снимок. */
+    @GameTest(template = SMALL)
+    public static void measuringToolsInspectACastingStepByStep(GameTestHelper h) {
+        var stack = withSpec(PartSpec.of("pump_casing", "grey_iron", PartRoute.CAST, HeatTreatState.QUENCHED_TEMPERED, 30, 11,
+                3.2, Map.of(PartDefect.POROSITY, 0.4)));
+        var r = dev.denfry.promptcritical.mod.manufacturing.PartInspector.measure(stack,
+                dev.denfry.promptcritical.sim.manufacturing.PartInspection.Tool.CALIPER);
+        h.assertValueEqual(r.outcome(), dev.denfry.promptcritical.mod.manufacturing.PartInspector.Outcome.NOT_APPLICABLE,
+                "caliper cannot prove IT11");
+        r = dev.denfry.promptcritical.mod.manufacturing.PartInspector.measure(stack,
+                dev.denfry.promptcritical.sim.manufacturing.PartInspection.Tool.MICROMETER);
+        h.assertValueEqual(r.outcome(), dev.denfry.promptcritical.mod.manufacturing.PartInspector.Outcome.MEASURED, "micrometer");
+        r = dev.denfry.promptcritical.mod.manufacturing.PartInspector.measure(stack,
+                dev.denfry.promptcritical.sim.manufacturing.PartInspection.Tool.HARDNESS_TESTER);
+        h.assertValueEqual(r.outcome(), dev.denfry.promptcritical.mod.manufacturing.PartInspector.Outcome.MEASURED, "hardness");
+        h.assertFalse(stack.get(ManufacturingComponents.PART_SPEC.get()).inspected(), "not yet inspected without film");
+        r = dev.denfry.promptcritical.mod.manufacturing.PartInspector.measure(stack,
+                dev.denfry.promptcritical.sim.manufacturing.PartInspection.Tool.RADIOGRAPHY);
+        h.assertValueEqual(r.outcome(), dev.denfry.promptcritical.mod.manufacturing.PartInspector.Outcome.INSPECTED, "film");
+        h.assertTrue(stack.get(ManufacturingComponents.PART_SPEC.get()).inspected(), "inspected");
+        h.assertFalse(stack.has(ManufacturingComponents.INSPECTION_CHECKS.get()), "check mask removed");
+        h.succeed();
+    }
+
+    /** 18 §18.7: напильник доводит одну кованую деталь из стака до IT13, закалённую не берёт. */
+    @GameTest(template = SMALL)
+    public static void fileFinishesOneForgedShaftOfAStack(GameTestHelper h) {
+        var player = net.neoforged.neoforge.common.util.FakePlayerFactory.getMinecraft(h.getLevel());
+        player.getInventory().clearContent();
+        var forged = PartSpec.of("shaft", "medium_carbon", PartRoute.FORGED, HeatTreatState.NORMALIZED, 20, 0, 25, Map.of());
+        var shafts = withSpec(forged);
+        shafts.setCount(2);
+        player.setItemInHand(net.minecraft.world.InteractionHand.OFF_HAND, shafts);
+        player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND,
+                new ItemStack(dev.denfry.promptcritical.mod.manufacturing.ManufacturingItems.FILE.get()));
+        var file = player.getMainHandItem();
+        h.assertTrue(file.use(h.getLevel(), player, net.minecraft.world.InteractionHand.MAIN_HAND).getResult().consumesAction(), "file used");
+        h.assertValueEqual(player.getOffhandItem().getCount(), 1, "one shaft left unfiled in the hand");
+        h.assertValueEqual(player.getOffhandItem().get(ManufacturingComponents.PART_SPEC.get()), forged, "unfiled passport");
+        ItemStack filed = ItemStack.EMPTY;
+        for (ItemStack s : player.getInventory().items) if (s.has(ManufacturingComponents.PART_SPEC.get())) filed = s;
+        h.assertValueEqual(filed.get(ManufacturingComponents.PART_SPEC.get()).itGrade(), 13, "filed to IT13");
+        h.assertValueEqual(file.getDamageValue(), 1, "file wears");
+
+        player.setItemInHand(net.minecraft.world.InteractionHand.OFF_HAND, withSpec(PartSpec.of("shaft", "medium_carbon",
+                PartRoute.FORGED, HeatTreatState.QUENCHED, 55, 0, 25, Map.of())));
+        h.assertFalse(file.use(h.getLevel(), player, net.minecraft.world.InteractionHand.MAIN_HAND).getResult().consumesAction(),
+                "hardened shaft refused");
+        player.getInventory().clearContent();
+        h.succeed();
+    }
+
     @GameTest(template = SMALL)
     public static void unknownDefectIsSkippedNotFatal(GameTestHelper h) {
         var tag = new CompoundTag();
