@@ -37,6 +37,19 @@ class PoweredStageTest {
         assertThat(stub.first().lengthM()).isEqualTo(0.3);
     }
 
+    @Test void punchingPiercesAnUpsetDiscAndDropsTheSlug() {
+        var disc = Workpiece.bar(ManufacturingFixtures.grade45(), Workpiece.Section.ROUND, 0.09, 0.09, 0.03, 1373.15);
+        var p = Forging.punch(disc, 5, AMBIENT);
+        assertThat(p.done()).isTrue();
+        // выдра — девятая часть площади круга
+        assertThat(p.piece().volumeM3()).isCloseTo(disc.volumeM3() * (1 - 1.0 / 9), within(1e-12));
+        assertThat(p.piece().tempK()).isLessThan(1373.15);
+        assertThat(Forging.punch(disc.withTemp(AMBIENT), 5, AMBIENT).event()).isEqualTo(ForgeEvent.TOO_COLD);
+        assertThat(Forging.punch(bar45(0.04, 1373.15), 5, AMBIENT).event()).isEqualTo(ForgeEvent.NOT_UPSET);
+        var strip = Workpiece.bar(ManufacturingFixtures.grade45(), Workpiece.Section.FLAT, 0.01, 0.05, 0.005, 1373.15);
+        assertThat(Forging.punch(strip, 5, AMBIENT).event()).isEqualTo(ForgeEvent.NOT_UPSET);
+    }
+
     @Test void drawPlateTakesThinCopperButNotASteelRod() {
         var copper = new Wire(Wire.Metal.COPPER, 0.004, 1, 0);
         var p = Drawing.pass(copper, 0.0034, Drawing.MU_LUBRICATED, Drawing.HAND_FORCE_N);

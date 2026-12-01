@@ -65,9 +65,11 @@ public final class HeliumActivityGameTests {
         BlockPos rack = new BlockPos(6, 1, 6);
         h.setBlock(rack, PcBlocks.FUEL_RACK.get());
         Vec3 above = Vec3.atCenterOf(h.absolutePos(rack.above(5)));
-        double[] dry = new double[1];
+        double[] dry = new double[1], background = new double[1];
         h.startSequence()
                 .thenExecute(() -> {
+                    // фон от источников соседних стендов GameTest: вычитается из замера над мокрой стойкой
+                    background[0] = RadiationService.rateSvH(h.getLevel(), above);
                     FuelRackBlockEntity r = h.getBlockEntity(rack);
                     ItemStack fuel = new ItemStack(PcItems.URANIUM_SLUG.get());
                     // выдержанная год ТВС: выгрузка «год назад» по игровому времени
@@ -84,12 +86,13 @@ public final class HeliumActivityGameTests {
                     h.assertTrue(!r.submerged() && r.heatW() > 1000, "dry rack and kilowatts of decay heat: " + r.heatW());
                     for (int y = 2; y <= 5; y++) h.setBlock(new BlockPos(6, y, 6), Blocks.WATER);
                 })
-                .thenIdle(25)
-                .thenExecute(() -> {
+                // экран считается не сразу: ждём, пока вода над стойкой войдёт в расчёт, в пределах таймаута теста
+                .thenWaitUntil(() -> {
                     FuelRackBlockEntity r = h.getBlockEntity(rack);
                     double wet = RadiationService.rateSvH(h.getLevel(), above);
                     h.assertTrue(r.submerged(), "rack under water");
-                    h.assertTrue(wet < dry[0] * 1e-4, "four metres of water: " + wet + " vs " + dry[0] + " Sv/h");
+                    h.assertTrue(wet - background[0] < dry[0] * 1e-4,
+                            "four metres of water: " + wet + " (background " + background[0] + ") vs " + dry[0] + " Sv/h");
                 })
                 .thenSucceed();
     }

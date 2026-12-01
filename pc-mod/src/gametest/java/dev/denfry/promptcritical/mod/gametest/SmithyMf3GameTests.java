@@ -65,6 +65,43 @@ public final class SmithyMf3GameTests {
         h.succeed();
     }
 
+    /** 18 §18.6.3: прошивка осаженной шайбы даёт кованую заготовку шестерни, фреза делает из неё кованую шестерню. */
+    @GameTest(template = SMALL)
+    public static void punchedDiscBecomesAForgedGear(GameTestHelper h) {
+        h.setBlock(B, PcBlocks.SMITHING_ANVIL.get().defaultBlockState());
+        SmithingAnvilBlockEntity anvil = h.getBlockEntity(B);
+        long now = h.getLevel().getGameTime();
+        anvil.panelItems().setStackInSlot(0, Smithy.stack(Workpiece.bar(steel45(), Workpiece.Section.ROUND, 0.08, 0.08, 0.3, 1373.15), now));
+        h.assertTrue(anvil.punch(null) == ForgeEvent.NOT_UPSET, "a tall bar is upset first");
+        anvil.panelItems().setStackInSlot(0, Smithy.stack(Workpiece.bar(steel45(), Workpiece.Section.ROUND, 0.08, 0.08, 0.03, 1373.15), now));
+        h.assertTrue(anvil.punch(null) == ForgeEvent.OK, "a hot disc is punched");
+        ItemStack blank = anvil.panelItems().getStackInSlot(0);
+        var spec = blank.get(ManufacturingComponents.PART_SPEC.get());
+        h.assertTrue(blank.is(ManufacturingItems.GEAR_BLANK.get()) && spec != null
+                && spec.route() == dev.denfry.promptcritical.sim.manufacturing.PartRoute.FORGED, "a forged gear blank with a passport");
+        var w = dev.denfry.promptcritical.mod.foundry.ProductionToolBlockEntity.workpiece(blank);
+        h.assertTrue(w != null && w.part() == dev.denfry.promptcritical.sim.metallurgy.MachinedPart.SPUR_GEAR, "the milling machine takes it");
+        var r = new dev.denfry.promptcritical.sim.metallurgy.ProductionToolUnit.Result(dev.denfry.promptcritical.sim.metallurgy.MachinedPart.SPUR_GEAR,
+                dev.denfry.promptcritical.sim.metallurgy.Machining.WorkMaterial.STEEL_45, 1.6, 8,
+                dev.denfry.promptcritical.sim.metallurgy.ProductionToolUnit.Reject.NONE);
+        var gear = dev.denfry.promptcritical.mod.foundry.ProductionToolBlockEntity.product(r, blank);
+        var gs = gear.get(ManufacturingComponents.PART_SPEC.get());
+        h.assertTrue(gs != null && gs.route() == dev.denfry.promptcritical.sim.manufacturing.PartRoute.FORGED && gs.itGrade() == 8
+                && "spur_gear".equals(gs.kind()), "a forged spur gear keeps the forging's passport: " + gs);
+        h.succeed();
+    }
+
+    @GameTest(template = SMALL)
+    public static void coldBarIsHandedOverAsAnAxle(GameTestHelper h) {
+        h.setBlock(B, PcBlocks.SMITHING_ANVIL.get().defaultBlockState());
+        SmithingAnvilBlockEntity anvil = h.getBlockEntity(B);
+        anvil.panelItems().setStackInSlot(0, Smithy.stack(Workpiece.bar(steel45(), Workpiece.Section.ROUND, 0.03, 0.03, 0.3, 293.15),
+                h.getLevel().getGameTime()));
+        h.assertTrue(anvil.finishAxle(null), "a cold bar becomes an axle");
+        h.assertTrue(anvil.panelItems().getStackInSlot(0).is(ManufacturingItems.AXLE.get()), "axle item");
+        h.succeed();
+    }
+
     @GameTest(template = SMALL)
     public static void coldPiecesAreNeitherCutNorWelded(GameTestHelper h) {
         h.setBlock(B, PcBlocks.SMITHING_ANVIL.get().defaultBlockState());

@@ -32,7 +32,7 @@ public final class SmithyPanels {
             A_EVENT = 8, A_LOWER_C = 9, A_UPPER_C = 10, A_ROUND = 11, A_FUSION = 12, A_CHANNELS = 13;
     public static final int AF_PIECE = 0, AF_IN_RANGE = 1, AF_COLD = 2, AF_WATER = 3, AF_OIL = 4, AF_SECOND = 5;
     public static final int BUTTON_DRAW = 0, BUTTON_UPSET = 1, BUTTON_BEND = 2, BUTTON_STRIKE = 3, BUTTON_QUENCH = 4,
-            BUTTON_SHAFT = 5, BUTTON_CUT = 6, BUTTON_WELD = 7, BUTTON_QUENCH_OIL = 8;
+            BUTTON_SHAFT = 5, BUTTON_CUT = 6, BUTTON_WELD = 7, BUTTON_QUENCH_OIL = 8, BUTTON_PUNCH = 9, BUTTON_AXLE = 10;
 
     // волочильная доска
     public static final int D_DIE_UM = 1, D_OUTCOME = 2, D_FORCE_N = 3, D_LUBE = 4, D_WIRE_UM = 5, D_LENGTH_CM = 6,
@@ -99,6 +99,12 @@ public final class SmithyPanels {
             OIL = PanelText.tr("smithy.oil", "Oil", "Масло"),
             SECOND = PanelText.tr("smithy.second", "Second piece", "Второй кусок"),
             SHAFT = PanelText.tr("smithy.finish_shaft", "Finish as a shaft", "Готово: вал"),
+            PUNCH = PanelText.tr("smithy.punch", "Punch", "Прошить"),
+            PUNCH_TIP = PanelText.tr("smithy.punch_tip", "A drift through an upset disc at forging heat: a gear blank for the milling machine",
+                    "Прошивень через осаженную шайбу при ковочном жаре: заготовка шестерни под фрезу"),
+            AXLE = PanelText.tr("smithy.finish_axle", "Finish as an axle", "Готово: ось"),
+            AXLE_TIP = PanelText.tr("smithy.axle_tip", "Like a shaft, but it carries a wheel and no torque",
+                    "Как вал, но несёт колесо, а не крутящий момент"),
             STRIKE_TIP = PanelText.tr("smithy.strike_tip", "A series of blows with the hammer in your inventory",
                     "Серия ударов молотом из вашего инвентаря"),
             QUENCH_TIP = PanelText.tr("smithy.quench_tip", "Needs water next to the anvil", "Нужна вода рядом с наковальней"),
@@ -186,7 +192,8 @@ public final class SmithyPanels {
                 {"Too thin", "Слишком тонко"}, {"Burnt", "Пережог"}, {"Did not harden", "Не закалилась"},
                 {"Hardened only at the surface", "Закалилась только снаружи"}, {"Quench crack", "Закалочная трещина"},
                 {"Too cold for that", "Слишком холодно"}, {"Weld with lack of fusion", "Шов с непроваром"},
-                {"Pieces do not match", "Куски не подходят друг к другу"}};
+                {"Pieces do not match", "Куски не подходят друг к другу"},
+                {"Upset it into a disc first", "Сначала осадите в шайбу"}};
         for (ForgeEvent e : ForgeEvent.values())
             EVENTS[e.ordinal()] = PanelText.tr("smithy.event." + e.name().toLowerCase(Locale.ROOT), ev[e.ordinal()][0], ev[e.ordinal()][1]);
         EVENTS[ForgeEvent.values().length] = PanelText.tr("smithy.event.none", "—", "—");
@@ -229,7 +236,7 @@ public final class SmithyPanels {
             .build();
 
     /** Фон — smithy.author.js ({@code guiAnvil}). */
-    public static final PanelLayout ANVIL = PanelLayout.builder("smithing_anvil", 200, 190, A_CHANNELS)
+    public static final PanelLayout ANVIL = PanelLayout.builder("smithing_anvil", 200, 210, A_CHANNELS)
             .art(PromptCritical.id("textures/gui/panel/smithing_anvil.png"))
             .readout(8, 8, 184, SmithyPanels::anvilPiece, null)
             .readout(8, 22, 184, v -> v.bit(FLAGS, AF_PIECE) ? pieceLineRaw(v.raw(A_TEMP_C), false) : Component.empty(), null)
@@ -248,11 +255,13 @@ public final class SmithyPanels {
             .button(8, 136, 56, BUTTON_QUENCH, QUENCH.get(), QUENCH_TIP.get())
             .button(68, 136, 56, BUTTON_QUENCH_OIL, QUENCH_OIL.get(), QUENCH_OIL_TIP.get())
             .button(128, 136, 56, BUTTON_SHAFT, SHAFT.get(), SHAFT_TIP.get())
-            .lamp(8, 164, FLAGS, AF_WATER, LampColor.WHITE, WATER.get())
-            .lamp(48, 164, FLAGS, AF_OIL, LampColor.AMBER, OIL.get())
-            .lamp(88, 164, FLAGS, AF_SECOND, LampColor.GREEN, SECOND.get())
-            .slot(150, 166, 0, ForgeHearthBlockEntity::isForgeable, PIECE_SLOT.get())
-            .slot(170, 166, 1, ForgeHearthBlockEntity::isForgeable, SECOND.get())
+            .button(8, 156, 56, BUTTON_PUNCH, PUNCH.get(), PUNCH_TIP.get())
+            .button(128, 156, 56, BUTTON_AXLE, AXLE.get(), AXLE_TIP.get())
+            .lamp(8, 184, FLAGS, AF_WATER, LampColor.WHITE, WATER.get())
+            .lamp(48, 184, FLAGS, AF_OIL, LampColor.AMBER, OIL.get())
+            .lamp(88, 184, FLAGS, AF_SECOND, LampColor.GREEN, SECOND.get())
+            .slot(150, 186, 0, ForgeHearthBlockEntity::isForgeable, PIECE_SLOT.get())
+            .slot(170, 186, 1, ForgeHearthBlockEntity::isForgeable, SECOND.get())
             .build();
 
     /** Фон — smithy.author.js ({@code guiDrawPlate}). */

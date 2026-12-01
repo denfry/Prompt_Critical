@@ -185,8 +185,39 @@ public final class SmithingAnvilBlockEntity extends SmithyDevice {
         return false;
     }
 
+    /**
+     * Прошивка (18 §18.6.3): осаженная шайба при ковочном жаре пробивается насквозь, выдра уходит в отход, поковка
+     * сдаётся заготовкой шестерни с паспортом под фрезерный станок. Нужен молот, как для удара.
+     */
+    @Nullable
+    public ForgeEvent punch(@Nullable Player player) {
+        Workpiece w = piece();
+        if (w == null || inv.getStackInSlot(0).getCount() != 1) return null;
+        if (refuseWithoutHammer(player)) return null;
+        Forging.Punched p = Forging.punch(w, Forging.HAND_SERIES_S, WorkpieceData.AMBIENT_K);
+        lastEvent = p.event().ordinal();
+        if (p.done()) {
+            ItemStack blank = new ItemStack(ManufacturingItems.GEAR_BLANK.get());
+            blank.set(ManufacturingComponents.PART_SPEC.get(), ForgingSession.start(p.piece()).toPart("gear_blank"));
+            inv.setStackInSlot(0, blank);
+            if (player instanceof ServerPlayer sp && level instanceof ServerLevel sl) hammer(sp).hurtAndBreak(1, sl, sp, item -> { });
+            if (level instanceof ServerLevel sl) sl.playSound(null, worldPosition, SoundEvents.ANVIL_LAND, SoundSource.BLOCKS, 0.35f, 1.3f);
+        }
+        setChanged();
+        return p.event();
+    }
+
+    /** Сдать поковку осью: те же требования, что к валу. */
+    public boolean finishAxle(@Nullable Player player) {
+        return finish(player, "axle", ManufacturingItems.AXLE.get());
+    }
+
     /** Сдать поковку валом: холодная, круглая или квадратная, длиной от четырёх сторон сечения. */
     public boolean finishShaft(@Nullable Player player) {
+        return finish(player, "shaft", ManufacturingItems.SHAFT.get());
+    }
+
+    private boolean finish(@Nullable Player player, String kind, net.minecraft.world.item.Item item) {
         Workpiece w = piece();
         String refuse = w == null ? "anvil.no_piece"
                 : w.tempK() > FINISH_MAX_K ? "anvil.too_hot"
@@ -196,8 +227,8 @@ public final class SmithingAnvilBlockEntity extends SmithyDevice {
             if (player != null) player.displayClientMessage(ManufacturingText.msg(refuse), true);
             return false;
         }
-        PartSpec spec = ForgingSession.start(w).toPart("shaft");
-        ItemStack part = new ItemStack(ManufacturingItems.SHAFT.get());
+        PartSpec spec = ForgingSession.start(w).toPart(kind);
+        ItemStack part = new ItemStack(item);
         part.set(ManufacturingComponents.PART_SPEC.get(), spec);
         inv.setStackInSlot(0, part);
         setChanged();
@@ -222,6 +253,8 @@ public final class SmithingAnvilBlockEntity extends SmithyDevice {
             case SmithyPanels.BUTTON_CUT -> cut(player);
             case SmithyPanels.BUTTON_WELD -> forgeWeld(player);
             case SmithyPanels.BUTTON_SHAFT -> finishShaft(player);
+            case SmithyPanels.BUTTON_AXLE -> finishAxle(player);
+            case SmithyPanels.BUTTON_PUNCH -> punch(player);
             default -> { }
         }
         setChanged();

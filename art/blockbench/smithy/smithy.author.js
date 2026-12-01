@@ -352,7 +352,7 @@
     const out = (n, im) => writePng(im, path.join(root, PCART.ASSETS, 'textures/gui/panel/' + n + '.png'));
     out('bloomery', board(5201, [[80, 18, 194, 104], [6, 106, 194, 146]]));
     out('forge_hearth', board(5211, [[80, 18, 194, 84], [6, 88, 194, 120], [6, 122, 194, 146]]));
-    out('smithing_anvil', board(5221, [[6, 6, 194, 92], [6, 94, 194, 154], [6, 158, 194, 186]], 190));
+    out('smithing_anvil', board(5221, [[6, 6, 194, 92], [6, 94, 194, 174], [6, 178, 194, 206]], 210));
     out('draw_plate', board(5231, [[6, 6, 194, 94], [6, 96, 194, 120], [6, 122, 194, 146]]));
     out('power_hammer', board(5241, [[6, 6, 194, 92], [6, 96, 194, 146]]));
     out('crank_press', board(5251, [[6, 6, 194, 92], [6, 96, 194, 146]]));
@@ -414,6 +414,18 @@
   };
 
   Object.assign(ICONS, {
+    // forged axle: a darker, scale-grey bar with upset collars at both ends
+    axle: icon((im) => {
+      for (let i = 2; i < 14; i++) { put(im, i, 15 - i, [112, 108, 104]); put(im, i, 14 - i, [76, 72, 70]); }
+      for (const i of [2, 3, 12, 13]) { put(im, i, 13 - i, [140, 136, 130]); put(im, i + 1, 15 - i, [60, 58, 56]); }
+    }),
+    // gear blank: a forged disc with a punched hole, scale on the rim
+    gear_blank: icon((im) => {
+      for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+        const d = Math.hypot(x - 7.5, y - 7.5);
+        if (d <= 7 && d >= 2.4) put(im, x, y, d > 6.2 ? [70, 66, 62] : add([118, 112, 106], (x + y) % 5 === 0 ? -12 : 0));
+      }
+    }),
     // a covered electrode: a bare grip end, a long grey-white flux coating, a dark arc tip
     welding_electrode: icon((im) => {
       for (let i = 1; i < 15; i++) {

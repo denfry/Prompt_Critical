@@ -293,6 +293,8 @@ public final class PcLanguageProvider extends LanguageProvider {
         i("workpiece", "Workpiece", "Поковка");
         i("workpiece.bloom", "Bloom", "Крица");
         i("smith_hammer", "Smith's Hammer", "Кузнечный молот");
+        i("axle", "Forged Axle", "Кованая ось");
+        i("gear_blank", "Forged Gear Blank", "Кованая заготовка шестерни");
         i("shaft", "Shaft", "Вал");
         i("rolling_bearing", "Rolling Bearing", "Подшипник качения");
         i("coupling", "Shaft Coupling", "Муфта");

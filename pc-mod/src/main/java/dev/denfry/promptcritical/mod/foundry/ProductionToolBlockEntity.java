@@ -56,6 +56,8 @@ public final class ProductionToolBlockEntity extends PortKineticMachineBlockEnti
     private final MachineInventory inv = new MachineInventory(ROLES, this::valid, this::setChanged);
     /** Последняя снятая деталь — для щита (не сохраняется). */
     private int lastReject = -1, lastRa100 = -1, lastIt = -1;
+    /** Кованая заготовка шестерни на столе фрезерного станка: её паспорт перейдёт в шестерню (18 §18.6.3). */
+    private ItemStack loadedBlank = ItemStack.EMPTY;
 
     private ProductionToolBlockEntity(BlockEntityType<?> type, Kind kind, BlockPos pos, BlockState state) {
         super(type, pos, state);
@@ -105,12 +107,29 @@ public final class ProductionToolBlockEntity extends PortKineticMachineBlockEnti
             return p == null || a == null ? null : new Workpiece(p, WorkMaterial.of(a), c.defect() == CastingDefect.NONE);
         }
         if (s.is(PcItems.STEEL_ROD.get())) return new Workpiece(MachinedPart.KEYED_SHAFT, WorkMaterial.STEEL_45, true);
+        var forged = s.is(dev.denfry.promptcritical.mod.manufacturing.ManufacturingItems.GEAR_BLANK.get())
+                ? s.get(dev.denfry.promptcritical.mod.manufacturing.ManufacturingComponents.PART_SPEC.get()) : null;
+        if (forged != null) return new Workpiece(MachinedPart.SPUR_GEAR, WorkMaterial.STEEL_45, forged.passesGate());
         if (s.is(PcItems.STEEL_PLATE.get())) return new Workpiece(MachinedPart.PLANED_PLATE, WorkMaterial.STEEL_45, true);
         if (s.is(PcItems.PLANED_PLATE.get())) {
             FoundryComponents.Finish f = s.get(FoundryComponents.MACHINED_FINISH.get());
             return new Workpiece(MachinedPart.GROUND_PLATE, f == null ? WorkMaterial.CAST_IRON : f.workMaterial(), true);
         }
         return null;
+    }
+
+    /**
+     * Шестерня из кованой заготовки: паспорт поковки (сталь, термообработка, дефекты) с квалитетом и Ra фрезы, путь
+     * изготовления — ковка, а не литьё; без заготовки — как {@link #product(Result)}.
+     */
+    public static ItemStack product(Result r, ItemStack blank) {
+        ItemStack s = product(r);
+        var spec = blank.isEmpty() ? null : blank.get(dev.denfry.promptcritical.mod.manufacturing.ManufacturingComponents.PART_SPEC.get());
+        if (spec == null || !r.accepted() || r.part() != MachinedPart.SPUR_GEAR) return s;
+        s.set(dev.denfry.promptcritical.mod.manufacturing.ManufacturingComponents.PART_SPEC.get(),
+                new dev.denfry.promptcritical.sim.manufacturing.PartSpec("spur_gear", spec.material(), spec.route(), spec.heatTreat(),
+                        spec.hardnessHrc(), r.itGrade(), r.raUm(), spec.defects(), false));
+        return s;
     }
 
     /** Что выдаёт станок: годная деталь с Ra и квалитетом или лом. */
@@ -185,11 +204,15 @@ public final class ProductionToolBlockEntity extends PortKineticMachineBlockEnti
         syncTool(u);
         ItemStack in = inv.getStackInSlot(0);
         Workpiece w = in.isEmpty() ? null : workpiece(in);
-        if (u.work() == null && w != null && u.load(w)) in.shrink(1);
+        if (u.work() == null && w != null && u.load(w)) {
+            loadedBlank = in.is(dev.denfry.promptcritical.mod.manufacturing.ManufacturingItems.GEAR_BLANK.get()) ? in.copyWithCount(1) : ItemStack.EMPTY;
+            in.shrink(1);
+        }
         Result r = u.peek();
-        if (r != null && inv.outputFits(product(r))) {
+        if (r != null && inv.outputFits(product(r, loadedBlank))) {
             u.unload();
-            inv.output(product(r));
+            inv.output(product(r, loadedBlank));
+            loadedBlank = ItemStack.EMPTY;
             lastReject = r.reject().ordinal();
             lastRa100 = (int) Math.round(r.raUm() * 100);
             lastIt = r.itGrade();
@@ -332,11 +355,14 @@ public final class ProductionToolBlockEntity extends PortKineticMachineBlockEnti
     protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.write(tag, registries, clientPacket);
         if (!clientPacket) tag.put("inventory", inv.save(registries));
+        if (!clientPacket && !loadedBlank.isEmpty()) tag.put("loaded_blank", loadedBlank.save(registries));
     }
 
     @Override
     protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.read(tag, registries, clientPacket);
         if (!clientPacket && tag.contains("inventory")) inv.load(registries, tag.getCompound("inventory"));
+        if (!clientPacket) loadedBlank = tag.contains("loaded_blank")
+                ? ItemStack.parseOptional(registries, tag.getCompound("loaded_blank")) : ItemStack.EMPTY;
     }
 }

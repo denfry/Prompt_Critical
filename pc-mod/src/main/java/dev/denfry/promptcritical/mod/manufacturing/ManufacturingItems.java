@@ -15,6 +15,9 @@ public final class ManufacturingItems {
     public static final DeferredItem<Item> SMITH_HAMMER = ITEMS.registerSimpleItem("smith_hammer", new Item.Properties().durability(250));
     /** Вал (18 §18.5) — деталь с паспортом {@code part_spec}. */
     public static final DeferredItem<Item> SHAFT = ITEMS.registerSimpleItem("shaft", new Item.Properties().stacksTo(16));
+    /** Кованые детали (18 §18.6.3): ось — вал без передачи момента; заготовка шестерни — прошитая шайба под фрезу. */
+    public static final DeferredItem<Item> AXLE = ITEMS.registerSimpleItem("axle", new Item.Properties().stacksTo(16));
+    public static final DeferredItem<Item> GEAR_BLANK = ITEMS.registerSimpleItem("gear_blank", new Item.Properties().stacksTo(16));
 
     /** Кузнечные клещи: с ними горячая поковка в инвентаре не жжёт руки (18 §18.7). */
     /** Измерительный инструмент контроля деталей (18 §18.6.10) [BALANCE: износ — число замеров]. */

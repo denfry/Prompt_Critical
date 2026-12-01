@@ -207,6 +207,34 @@ public final class Forging {
         return new Split(rest.withSection(w.aM(), w.bM(), l1), rest.withSection(w.aM(), w.bM(), l2), ForgeEvent.OK);
     }
 
+    /** Отверстие пробойника — треть наружного размера: ступица шестерни под вал [моё]. */
+    public static final double PUNCH_HOLE_FRACTION = 1.0 / 3;
+    /**
+     * Прошивают осаженную шайбу: высота не больше наружного размера, на высокой заготовке пробойник уводит в сторону
+     * [сверить: Охрименко «Технология кузнечно-штамповочного производства», прошивка сплошным прошивнем, H ≤ D].
+     */
+    public static final double PUNCH_MAX_HEIGHT = 1.0;
+
+    /** Итог прошивки: заготовка с отверстием (выдра ушла) или прежняя и причина отказа. */
+    public record Punched(Workpiece piece, ForgeEvent event) {
+        public boolean done() {
+            return event == ForgeEvent.OK;
+        }
+    }
+
+    /**
+     * Прошивка (18 §18.6.3): сплошной прошивень пробивает осаженную круглую или квадратную шайбу насквозь, выдра
+     * диаметром {@link #PUNCH_HOLE_FRACTION} наружного размера уходит в отход. Только в ковочном интервале
+     * (TOO_COLD) и только по шайбе не выше своего размера (NOT_UPSET). Дефекты остаются, прошивка занимает одну серию.
+     */
+    public static Punched punch(Workpiece w, double seriesSeconds, double ambientK) {
+        if (w.tempK() < range(w.grade().family()).lowerK()) return new Punched(w, ForgeEvent.TOO_COLD);
+        if (w.section() == Workpiece.Section.FLAT || w.lengthM() > PUNCH_MAX_HEIGHT * w.aM()) return new Punched(w, ForgeEvent.NOT_UPSET);
+        double hole = Math.PI * Math.pow(PUNCH_HOLE_FRACTION * w.aM(), 2) / 4;
+        Workpiece rest = ForgeHeating.cool(w, ambientK, seriesSeconds);
+        return new Punched(rest.withSection(w.aM(), w.bM(), w.lengthM() * (1 - hole / w.areaM2())), ForgeEvent.OK);
+    }
+
     /** Диаметр, сторона или толщина сечения заданной площади; FLAT сохраняет отношение b/a заготовки. */
     private static double sideFor(Workpiece w, double area) {
         return switch (w.section()) {

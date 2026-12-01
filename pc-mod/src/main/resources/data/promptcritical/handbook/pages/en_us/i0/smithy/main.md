@@ -32,6 +32,12 @@ Temper at the edge of the forge hearth, which gets about a third of the fire's h
 
 A cold piece, round or square and at least four thicknesses long, is handed over by the anvil as a **shaft**, the first part with a passport. The passport holds the material, heat treatment, hardness and defects; measured values show after inspection.
 
+The same piece can be handed over as an **axle**, which carries a wheel but no torque.
+
+## Punching
+
+Upset a short piece into a disc no taller than its diameter and, at forging heat, drive a drift through it with **Punch**. The slug, a third of the diameter across, goes to waste, and the disc becomes a forged gear blank with a passport. The [milling machine](item:promptcritical:milling_machine) cuts its teeth. A forged gear has none of a casting's pores, and the defects of the forging go into its passport.
+
 ## Wire
 
 The [draw plate](item:promptcritical:draw_plate) pulls a copper ingot, or a cold round rod of wrought iron or plain steel up to 12 mm, through a row of dies. Keep tongs in your inventory and pick a die a size smaller than the wire. The windlass gives 1500 N: copper and thin iron go, a steel rod does not. A honeycomb in the second slot waxes the die for eight passes and cuts the force.
