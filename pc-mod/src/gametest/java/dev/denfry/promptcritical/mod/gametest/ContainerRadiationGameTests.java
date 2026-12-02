@@ -126,7 +126,7 @@ public final class ContainerRadiationGameTests {
         h.succeed();
     }
 
-    /** 04d §4d.6.2, 16 §16.8: источник выше уровня освобождения не идёт в шалкер, мешочек и сундук Края. */
+    /** 04d §4d.6.2, 16 §16.8.2: источник выше уровня освобождения не идёт в шалкер, мешочек, рюкзак и сундук Края. */
     @GameTest(template = LARGE, timeoutTicks = 100)
     public static void sourcesStayOutOfPocketContainers(GameTestHelper h) {
         long now = h.getLevel().getGameTime();
@@ -138,6 +138,10 @@ public final class ContainerRadiationGameTests {
         ItemStack plain = new ItemStack(Items.IRON_NUGGET);
         h.assertFalse(NestingRule.mayNest(hot), "100 kBq/g caesium is a source");
         h.assertTrue(NestingRule.mayNest(cleared) && NestingRule.mayNest(plain), "cleared and plain items nest");
+        // 16 §16.8.2: этот вопрос задают рюкзаки (Sophisticated Backpacks) и любые предметы-контейнеры
+        h.assertFalse(hot.canFitInsideContainerItems(), "a source does not fit inside container items");
+        h.assertTrue(cleared.canFitInsideContainerItems() && plain.canFitInsideContainerItems(), "cleared and plain items fit");
+        h.assertFalse(new ItemStack(Items.SHULKER_BOX).canFitInsideContainerItems(), "the vanilla shulker rule stays");
 
         Slot shulker = new ShulkerBoxSlot(new SimpleContainer(27), 0, 0, 0);
         h.assertFalse(shulker.mayPlace(hot), "no source into a shulker slot");
