@@ -51,12 +51,13 @@ public final class WindPanels {
                     "Колесо %s об/мин · синхронно %s · разнос %s"),
             POWER_TIP = PanelText.tr("wind.power_tip", "Into the grid %s kW · magnetising %s kvar · rotor Cp %s",
                     "В сеть %s кВт · намагничивание %s квар · Cp колеса %s"),
-            TERRAIN = PanelText.tr("wind.terrain", "Terrain +%s %%", "Рельеф +%s %%"),
+            TERRAIN = PanelText.tr("wind.terrain_pct", "+%s %%", "+%s %%"),
             TERRAIN_TIP = PanelText.tr("wind.terrain_tip",
-                    "%s: rises %s m above the land around, half-height %s m out · the wind is %s %% faster (Taylor & Lee) · hub %s m above the mean ground upwind",
-                    "%s: превышение %s м над округой, половина высоты в %s м · ветер сильнее на %s %% (Тейлор и Ли) · ось колеса на %s м выше средней земли с наветренной стороны"),
-            FLAT_TIP = PanelText.tr("wind.terrain_flat_tip", "Flat ground, no speed-up · hub %s m above the mean ground upwind",
-                    "Ровная местность, ветер не ускоряется · ось колеса на %s м выше средней земли с наветренной стороны"),
+                    "Terrain speed-up +%s %% (Taylor & Lee): %s, top %s m above the land around, half-height %s m from the top · hub %s m above the mean ground upwind",
+                    "Ускорение ветра рельефом +%s %% (Тейлор и Ли): %s, вершина на %s м выше окружающей местности, половина высоты — в %s м от вершины · ось колеса на %s м выше средней земли с наветренной стороны"),
+            FLAT_TIP = PanelText.tr("wind.terrain_flat_tip",
+                    "No terrain speed-up: flat ground, a slope, a valley or relief narrower than %s blocks · hub %s m above the mean ground upwind",
+                    "Рельеф ветер не ускоряет: ровная местность, склон, долина или рельеф уже %s блоков · ось колеса на %s м выше средней земли с наветренной стороны"),
             VALUES = PanelText.tr("wind.values", "%s · pitch %s° · yaw error %s° · thrust %s kN · %s kWh",
                     "%s · шаг %s° · рассогласование %s° · осевая %s кН · %s кВт·ч");
     private static final Tr[] STATES = {
@@ -74,10 +75,10 @@ public final class WindPanels {
     };
 
     private static final Tr[] RELIEFS = {
-            PanelText.tr("wind.relief.flat", "Flat ground", "Ровная местность"),
-            PanelText.tr("wind.relief.escarpment", "Escarpment edge", "Бровка уступа"),
-            PanelText.tr("wind.relief.hill", "Lone hill", "Отдельный холм"),
-            PanelText.tr("wind.relief.ridge", "Ridge", "Хребет"),
+            PanelText.tr("wind.relief.flat", "flat ground", "ровная местность"),
+            PanelText.tr("wind.relief.escarpment", "escarpment edge", "бровка уступа"),
+            PanelText.tr("wind.relief.hill", "lone hill", "отдельный холм"),
+            PanelText.tr("wind.relief.ridge", "ridge", "хребет"),
     };
 
     static {
@@ -119,8 +120,9 @@ public final class WindPanels {
 
     private static Component terrainTip(PanelValues v) {
         int r = Math.floorMod(v.raw(RELIEF), RELIEFS.length);
-        if (r == Orography.Relief.FLAT.ordinal()) return FLAT_TIP.get(v.raw(HUB_Z_M));
-        return TERRAIN_TIP.get(RELIEFS[r].get(), v.raw(HILL_H_M), v.raw(HILL_L_M), v.raw(TERRAIN_PCT), v.raw(HUB_Z_M));
+        if (r == Orography.Relief.FLAT.ordinal())
+            return FLAT_TIP.get(PanelText.num(2 * Orography.MIN_HALF_LENGTH_M, 0), v.raw(HUB_Z_M));
+        return TERRAIN_TIP.get(v.raw(TERRAIN_PCT), RELIEFS[r].get(), v.raw(HILL_H_M), v.raw(HILL_L_M), v.raw(HUB_Z_M));
     }
 
     private static Component values(PanelValues v) {

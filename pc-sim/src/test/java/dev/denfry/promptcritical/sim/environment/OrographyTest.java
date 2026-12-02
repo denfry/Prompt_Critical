@@ -92,6 +92,73 @@ class OrographyTest {
         assertThat(s.factor()).isCloseTo(1 + 0.8 * 12 / 15, within(0.04));
     }
 
+    /**
+     * Столб и фундамент — не вершина: башня на столбе 1×1 в 3 и 20 м над равниной и на крыше дома 9×9 высотой 5 м
+     * ветра не получает (у дома L_h = 5 м, уже порога в 8 м).
+     */
+    @Test
+    void pillarsAndPlinthsAreNoRelief() {
+        assertThat(Orography.survey(67, rays((x, y) -> 64), 1)).isEqualTo(Survey.FLAT);
+        assertThat(Orography.survey(84, rays((x, y) -> 64), 1)).isEqualTo(Survey.FLAT);
+        assertThat(Orography.survey(69, rays((x, y) -> Math.abs(x) < 4.5 && Math.abs(y) < 4.5 ? 69 : 64), 1))
+                .isEqualTo(Survey.FLAT);
+    }
+
+    /** Столб на вершине холма не прибавляет высоты холму: та же форма и тот же разгон, что без столба. */
+    @Test
+    void pillarOnAHillTopDoesNotRaiseTheHill() {
+        double[][] g = rays((x, y) -> 64 + bell(10, 25, Math.hypot(x, y)));
+        Survey bare = Orography.survey(74, g, 1), onPillar = Orography.survey(77, g, 1);
+        assertThat(onPillar.relief()).isEqualTo(Relief.HILL);
+        assertThat(onPillar.hillHeightM()).isCloseTo(bare.hillHeightM(), within(0.2));
+        assertThat(onPillar.factor()).isCloseTo(bare.factor(), within(0.02));
+        assertThat(onPillar.factor()).isCloseTo(1 + 1.6 * 10 / 25, within(0.06));
+    }
+
+    /** Шурф глубиной 10 м в двух блоках от вершины — не склон: L_h берётся там, где земля и дальше держится низко. */
+    @Test
+    void shaftNearTheTopIsNoSlope() {
+        double[][] g = rays((x, y) -> 64 + bell(10, 25, Math.hypot(x, y)));
+        g[2][1] = 64;
+        Survey s = Orography.survey(74, g, 1);
+        assertThat(s.relief()).isEqualTo(Relief.HILL);
+        assertThat(s.halfLengthM()).isCloseTo(25, within(1.0));
+    }
+
+    /** Склон горы в 10 и 30 % — не вершина: с одной стороны земля уходит вниз, с другой поднимается. */
+    @Test
+    void mountainSlopesGiveNoSpeedUp() {
+        assertThat(Orography.survey(64, rays((x, y) -> 64 - 0.1 * x), 1)).isEqualTo(Survey.FLAT);
+        assertThat(Orography.survey(64, rays((x, y) -> 64 - 0.3 * x), 1)).isEqualTo(Survey.FLAT);
+        // тот же склон по диагонали
+        assertThat(Orography.survey(64, rays((x, y) -> 64 - 0.3 * (x + y) / Math.sqrt(2)), 1)).isEqualTo(Survey.FLAT);
+    }
+
+    /** Дно долины, уходящее на восток на 10 %, между стенами, поднимающимися на 0,6 м на метр, — укрытие, а не бровка. */
+    @Test
+    void valleyFloorGivesNoSpeedUp() {
+        assertThat(Orography.survey(64, rays((x, y) -> 64 - 0.1 * x + 0.6 * Math.max(0, Math.abs(y) - 6)), 1))
+                .isEqualTo(Survey.FLAT);
+    }
+
+    /** Узкий хребет (гребень 3 м, плечи по 1 м) на лучах 5 м: хребет при пороге 2 м, ровная местность при 8 м. */
+    @Test
+    void narrowRidgeCountsOnlyWithASmallerThreshold() {
+        double[][] g = new double[Orography.RAYS][5];
+        for (int r = 0; r < Orography.RAYS; r++) {
+            double a = r * Math.PI / 4;
+            for (int i = 0; i < 5; i++) {
+                int x = (int) Math.round((i + 1) * Math.sin(a));
+                g[r][i] = 64 + (Math.abs(x) <= 1 ? 6 : Math.abs(x) == 2 ? 3 : 0);
+            }
+        }
+        assertThat(Orography.survey(70, g, 1)).isEqualTo(Survey.FLAT);
+        Survey small = Orography.survey(70, g, 1, 2);
+        assertThat(small.relief()).isEqualTo(Relief.RIDGE);
+        assertThat(small.hillHeightM()).isCloseTo(6, within(1e-9));
+        assertThat(small.halfLengthM()).isCloseTo(2, within(1e-9));
+    }
+
     /** Незагруженные чанки (NaN) не считаются ни подъёмом, ни спуском; без данных — ровная местность. */
     @Test
     void unknownGroundIsSkipped() {

@@ -52,11 +52,23 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
     /** Раз в столько тиков рельеф осматривается заново: игрок мог срыть холм, догрузились соседние чанки. */
     private static final int TERRAIN_REFRESH_TICKS = 6000;
 
+    /**
+     * Масштаб обзора рельефа: длина лучей и радиус круга с наветренной стороны, блоков, наименьшее L_h, м, период
+     * повторного обзора, тиков.
+     */
+    public record TerrainScale(int rayBlocks, int upwindRadius, double minHalfLengthM, int refreshTicks) {
+        /** Мир (GDD 15 §15.1.2). */
+        public static final TerrainScale WORLD = new TerrainScale(Terrain.SURVEY_RAY, Terrain.UPWIND_RADIUS,
+                Orography.MIN_HALF_LENGTH_M, TERRAIN_REFRESH_TICKS);
+    }
+
     private float rpm, yawDeg, pitchDeg;
     private float sentRpm = Float.NaN, sentYaw = Float.NaN, sentPitch = Float.NaN;
     private int nextSwishTick;
     /** Ветер аэродинамических испытаний, м/с; NaN — ветер мира. Не сохраняется. */
     private double testWindMs = Double.NaN;
+    /** Масштаб обзора рельефа: в мире — {@link TerrainScale#WORLD}. Не сохраняется. */
+    private TerrainScale terrainScale = TerrainScale.WORLD;
     /** Рельеф вокруг основания; null — ещё не осмотрен. Не сохраняется: обзор дешёвый. */
     private Orography.Survey terrain;
     private int terrainTick;
@@ -94,6 +106,16 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
         testWindMs = ms;
     }
 
+    /**
+     * Уменьшенный обзор рельефа — для испытаний на площадке game test, где лучи в 64 блока вышли бы на чужие
+     * площадки; рельеф и земля с наветренной стороны осматриваются заново на следующем тике. В сохранение не попадает.
+     */
+    public void setTestTerrainScale(TerrainScale scale) {
+        terrainScale = scale;
+        terrain = null;
+        upwindDirRad = Double.NaN;
+    }
+
     // --- клиент ---
 
     /** Обороты колеса, об/мин (на клиенте — последние присланные). */
@@ -117,8 +139,8 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
         ServerLevel sl = (ServerLevel) level;
         BlockPos hub = worldPosition.above((int) Math.round(HUB_ABOVE_CONTROLLER));
         BlockPos foot = worldPosition.below();
-        if (terrain == null || ticks - terrainTick >= TERRAIN_REFRESH_TICKS) {
-            terrain = Terrain.survey(sl, foot, Terrain.SURVEY_RAY);
+        if (terrain == null || ticks - terrainTick >= terrainScale.refreshTicks()) {
+            terrain = Terrain.survey(sl, foot, terrainScale.rayBlocks(), terrainScale.minHalfLengthM());
             terrainTick = ticks;
             upwindDirRad = Double.NaN;
         }
@@ -126,7 +148,7 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
         if (Double.isNaN(upwindDirRad)
                 || Math.abs(Math.IEEEremainder(e.windDirRad() - upwindDirRad, 2 * Math.PI)) > UPWIND_RESURVEY_RAD) {
             upwindDirRad = e.windDirRad();
-            hubAboveGroundM = hubAboveUpwindGround(sl, foot, upwindDirRad);
+            hubAboveGroundM = hubAboveUpwindGround(sl, foot, upwindDirRad, terrainScale.upwindRadius());
         }
         if (Double.isNaN(testWindMs)) {
             // над вершиной разгоняется средний поток; пульсации σ_u почти не меняются (Askervein, Taylor & Teunissen,
@@ -157,8 +179,8 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
      * башня короче настоящей) плюс превышение основания над этой землёй — на бугре над равниной ступица стоит в ветре
      * выше, в лощине ниже. Без загруженной земли с наветренной стороны — паспортная высота.
      */
-    private static double hubAboveUpwindGround(ServerLevel sl, BlockPos foot, double fromRad) {
-        double mean = Terrain.upwindMeanGroundY(sl, foot, fromRad, Terrain.UPWIND_RADIUS);
+    private static double hubAboveUpwindGround(ServerLevel sl, BlockPos foot, double fromRad, int radius) {
+        double mean = Terrain.upwindMeanGroundY(sl, foot, fromRad, radius);
         double hub = WindTurbineUnit.SPEC.hubHeightM();
         return Double.isNaN(mean) ? hub : hub + foot.getY() - mean;
     }
@@ -171,6 +193,11 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
     /** Высота ступицы над средней землёй с наветренной стороны, м. */
     public double hubAboveGroundM() {
         return hubAboveGroundM;
+    }
+
+    /** Откуда дул ветер, когда считалась средняя земля с наветренной стороны, рад; NaN — не считалась. */
+    public double upwindDirRad() {
+        return upwindDirRad;
     }
 
     private boolean changed() {

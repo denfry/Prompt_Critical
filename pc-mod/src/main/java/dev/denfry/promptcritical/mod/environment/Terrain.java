@@ -54,10 +54,11 @@ public final class Terrain {
     }
 
     /**
-     * Обзор рельефа вокруг {@code foot} — блока, стоящего на земле, — восемью лучами длиной {@code rayBlocks} с шагом
-     * в блок.
+     * Обзор рельефа вокруг {@code foot} — нижнего блока башни — восемью лучами длиной {@code rayBlocks} с шагом в блок;
+     * рельеф с L_h меньше {@code minHalfLengthM} — ровная местность ({@link Orography#MIN_HALF_LENGTH_M} в мире,
+     * меньше — на укороченных лучах испытаний).
      */
-    public static Orography.Survey survey(ServerLevel level, BlockPos foot, int rayBlocks) {
+    public static Orography.Survey survey(ServerLevel level, BlockPos foot, int rayBlocks, double minHalfLengthM) {
         double[][] ground = new double[Orography.RAYS][rayBlocks];
         for (int r = 0; r < Orography.RAYS; r++) {
             double a = r * 2 * Math.PI / Orography.RAYS; // 0 — север (−Z), по часовой
@@ -67,6 +68,6 @@ public final class Terrain {
                 ground[r][i] = groundY(level, foot.getX() + (int) Math.round(d * sx), foot.getZ() + (int) Math.round(d * sz));
             }
         }
-        return Orography.survey(foot.getY(), ground, 1);
+        return Orography.survey(foot.getY(), ground, 1, minHalfLengthM);
     }
 }
