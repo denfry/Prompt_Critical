@@ -177,6 +177,14 @@ public final class PcBlocks {
                 .noOcclusion();
     }
 
+    /**
+     * Стеновая обшивка из листа, которая закрывает клетку целиком: как {@link #sheet}, но заслоняет соседей, поэтому
+     * стена или кровля из неё не пропускает свет внутрь цеха и прячет прижатые к ней грани.
+     */
+    private static Properties cladding(MapColor color) {
+        return Properties.of().mapColor(color).requiresCorrectToolForDrops().strength(3.0f, 6.0f).sound(SoundType.METAL);
+    }
+
     private static Properties glassBlock() {
         return Properties.of().mapColor(MapColor.NONE).instrument(NoteBlockInstrument.HAT).strength(1.5f, 6.0f)
                 .sound(SoundType.GLASS).noOcclusion().isViewBlocking((st, l, p) -> false).isSuffocating((st, l, p) -> false);
@@ -2306,10 +2314,11 @@ public final class PcBlocks {
     public static final DeferredBlock<PcBlock> RAISED_FLOOR = decorCube("raised_floor", MapColor.METAL, true);
     public static final DeferredBlock<PcBlock> RAISED_FLOOR_SOLID = decorCube("raised_floor_solid", MapColor.METAL, true);
     /** Сэндвич-панели современных цехов: два профилированных стальных листа с полимерным покрытием, между ними минвата. */
-    public static final DeferredBlock<PcBlock> SANDWICH_PANEL = decorPlain("sandwich_panel", sheet(MapColor.SNOW), Spec.of());
-    public static final DeferredBlock<PcBlock> SANDWICH_PANEL_GREY = decorPlain("sandwich_panel_grey", sheet(MapColor.COLOR_LIGHT_GRAY),
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL = decorPlain("sandwich_panel", cladding(MapColor.SNOW), Spec.of());
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL_GREY = decorPlain("sandwich_panel_grey", cladding(MapColor.COLOR_LIGHT_GRAY),
             Spec.of());
-    public static final DeferredBlock<PcBlock> SANDWICH_PANEL_BLUE = decorPlain("sandwich_panel_blue", sheet(MapColor.COLOR_BLUE), Spec.of());
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL_BLUE = decorPlain("sandwich_panel_blue", cladding(MapColor.COLOR_BLUE),
+            Spec.of());
     /**
      * Опора трубной эстакады НПЗ и ГПЗ: стойка 4 × 4 пикселя с траверсой поперёк фасада наверху; трубы кладут на
      * траверсы опор, поставленных в ряд. Форма — стойка и траверса, сбоку от стойки под траверсой свободно.

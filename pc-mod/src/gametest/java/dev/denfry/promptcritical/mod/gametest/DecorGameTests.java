@@ -28,7 +28,8 @@ public final class DecorGameTests {
     }
 
     /**
-     * Каждый новый блок ставится и, разбитый, роняет сам себя; у фальшпола есть плита и ступени. Ворота при фасаде на
+     * Каждый новый блок ставится и, разбитый, роняет сам себя; сэндвич-панели заслоняют свет и грани соседей; у
+     * фальшпола есть плита и ступени. Ворота при фасаде на
      * север занимают якорь, клетку к востоку и две над ними — части {@code multiblock_part} со ссылкой на якорь;
      * клетки твёрдые только по створке (z 4…12 пикселей, у верхних — ещё рама z 2…14). Разбитый якорь убирает части и
      * роняет одни ворота; разбитая часть роняет ворота с якоря, тоже одни.
@@ -46,6 +47,15 @@ public final class DecorGameTests {
             h.assertItemEntityCountIs(b.get().asItem(), at, 1.0, 1);
             h.killAllEntitiesOfClass(ItemEntity.class);
         }
+        // сэндвич-панель — сплошная обшивка: стена из неё гасит свет и прячет прижатые грани, как камень, а не как листва
+        for (DeferredBlock<? extends Block> b : List.of(PcBlocks.SANDWICH_PANEL, PcBlocks.SANDWICH_PANEL_GREY, PcBlocks.SANDWICH_PANEL_BLUE)) {
+            h.setBlock(at, b.get().defaultBlockState());
+            var s = h.getBlockState(at);
+            h.assertTrue(s.isSolidRender(h.getLevel(), h.absolutePos(at)), b.getId() + " occludes neighbouring faces");
+            h.assertTrue(s.getLightBlock(h.getLevel(), h.absolutePos(at)) == 15,
+                    b.getId() + " blocks light: " + s.getLightBlock(h.getLevel(), h.absolutePos(at)));
+        }
+        h.setBlock(at, Blocks.AIR.defaultBlockState());
         for (String base : List.of("raised_floor", "raised_floor_solid")) {
             long forms = PcBlocks.decorForms().values().stream().filter(f -> f.base().equals(base)).count();
             h.assertTrue(forms == 2, base + " slab and stairs: " + forms);
