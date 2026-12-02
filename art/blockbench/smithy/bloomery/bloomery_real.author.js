@@ -20,36 +20,39 @@
   const ID = 'bloomery_real';
   const C = [8, 8], Y0 = 2, YT = 27.2, R0 = 7.4, R1 = 5.4;
   const MAT = Object.assign({}, PCVV.MAT, {
-    daub: { tex: 'smithy/daub', P: 32 }, leather: { tex: 'smithy/leather', P: 16 }, bark: { tex: 'smithy/bark', P: 16 },
+    daub: { tex: 'smithy/daub', P: 32 }, leather: { tex: 'smithy/hide', P: 16 }, bark: { tex: 'smithy/bark', P: 16 },
     coals: { tex: 'smithy/coals', P: 16 }, dead: { tex: 'smithy/coals_dead', P: 16 },
+    // own materials of the pilot restyle: fieldstone footing and arch, adze-hewn oak, a log lying along x, a willow
+    // basket, bog ore, the tapped slag and the bloom itself
+    stone: { tex: 'smithy/fieldstone', P: 32 }, wood: { tex: 'smithy/hewn', P: 16 }, barkh: { tex: 'smithy/bark_h', P: 16 },
+    wicker: { tex: 'smithy/wicker', P: 16 }, ore: { tex: 'smithy/bog_ore', P: 16 }, slag: { tex: 'smithy/slag', P: 16 },
+    bloom: { tex: 'smithy/bloom', P: 16 },
   });
   const mk = () => Object.assign(new PCART.Model(MAT, {}), { particle: 'smithy/daub' });
 
   function furnace(m) {
-    m.cylY('footing', C, R0 + 0.2, 0, Y0, 'ashlar', { bottom: true });
-    // terraced clay shaft: 10 courses tapering from R0 to R1
+    m.cylY('footing', C, R0 + 0.2, 0, Y0, 'stone', { bottom: true });
+    // clay shaft built up in 10 coils tapering from R0 to R1; the ledge on each coil is the dark seam between coils
     const n = 10, h = (YT - Y0) / n;
     for (let i = 0; i < n; i++) {
       const r = R0 - (R0 - R1) * i / (n - 1);
-      m.cylY(`shaft_${i}`, C, r, Y0 + i * h, Y0 + (i + 1) * h, 'daub', i === n - 1 ? { cap: 'vver/dark' } : {});
+      m.cylY(`shaft_${i}`, C, r, Y0 + i * h, Y0 + (i + 1) * h, 'daub', { cap: i === n - 1 ? 'vver/dark' : 'smithy/daub_seam' });
     }
     m.ringY('mouth_rim', C, R1 + 0.4, 1.4, YT - 0.4, YT + 0.6, 'daub');
     // tap arch: a stone lintel over a clay-plugged opening, the slag tongue and a bloom on it in front
-    m.box('arch_jamb_w', [4.2, Y0, 0.4], [5.4, 6.4, 1.6], 'ashlar', { split: '' });
-    m.box('arch_jamb_e', [10.6, Y0, 0.4], [11.8, 6.4, 1.6], 'ashlar', { split: '' });
-    m.box('arch_lintel', [4.2, 6.4, 0.2], [11.8, 7.8, 1.6], 'ashlar', { split: '' });
+    m.box('arch_jamb_w', [4.2, Y0, 0.4], [5.4, 6.4, 1.6], 'stone', { split: '' });
+    m.box('arch_jamb_e', [10.6, Y0, 0.4], [11.8, 6.4, 1.6], 'stone', { split: '' });
+    m.box('arch_lintel', [4.2, 6.4, 0.2], [11.8, 7.8, 1.6], 'stone', { split: '' });
     m.box('tap_mouth', [5.4, Y0 - 0.4, 0.9], [10.6, 5.6, 1], 'dark', { split: '' });
-    m.box('slag_tongue', [5, 0, 0], [11, 0.8, 1.4], 'soot', { split: '' });
-    m.box('bloom', [12.4, 0, 0.6], [15, 1.8, 3.2], 'soot', { split: '' });
+    m.box('slag_tongue', [5, 0, 0], [11, 0.8, 1.4], 'slag', { split: '' });
+    m.box('bloom', [12.4, 0, 0.6], [15, 1.8, 3.2], 'bloom', { split: '' });
     // tuyere: clay nozzle through the west wall at 0.25 m
     m.prism('tuyere', 'x', [5.2, 8], 1.2, -2.4, 0.8, 'daub', { split: '', ends: ['west'] });
-    // binding hoops of withy round the upper shaft
-    for (const y of [14, 21]) m.ringY(`withy_${y}`, C, R0 - (R0 - R1) * (y - Y0) / (YT - Y0) + 0.3, 0.4, y, y + 0.6, 'bark');
   }
 
   function bellows(m) {
     // log bed and the two pots (boards with leather walls), nozzles joined into the tuyere
-    m.box('log_bed', [-15, 0, 2], [-2.4, 1.4, 14], 'bark', { split: '' });
+    m.box('log_bed', [-15, 0, 2], [-2.4, 1.4, 14], 'barkh', { split: '' });
     for (const [n, z0, z1] of [['n', 2.6, 7.4], ['s', 8.6, 13.4]]) {
       m.box(`bottom_board_${n}`, [-14.6, 1.4, z0], [-3.6, 2, z1], 'wood', { split: '' });
       m.box(`leather_${n}`, [-14, 2, z0 + 0.4], [-5.4, 4.2, z1 - 0.4], 'leather', { split: '' });
@@ -70,10 +73,10 @@
 
   function stores(m) {
     // charcoal basket and ore heap by the bellows; a wooden stand to reach the mouth on the south
-    m.cylY('basket', [-1, 1.8], 1.6, 0, 3.4, 'bark', { bottom: true });
+    m.cylY('basket', [-1, 1.8], 1.6, 0, 3.4, 'wicker', { bottom: true });
     m.cylY('basket_coal', [-1, 1.8], 1.3, 3.4, 3.8, 'dead', { cap: 'smithy/coals_dead' });
-    m.box('ore_heap', [12, 0, 11.6], [15.6, 1.6, 15.6], 'soot', { split: '' });
-    m.box('ore_top', [12.8, 1.6, 12.4], [14.8, 2.6, 14.8], 'soot', { split: '' });
+    m.box('ore_heap', [12, 0, 11.6], [15.6, 1.6, 15.6], 'ore', { split: '' });
+    m.box('ore_top', [12.8, 1.6, 12.4], [14.8, 2.6, 14.8], 'ore', { split: '' });
     m.box('stand', [1, 0, 13.6], [6, 8, 16], 'wood', { split: '' });
     m.box('stand_step', [1, 0, 11.6], [6, 4, 13.6], 'wood', { split: '' });
   }
