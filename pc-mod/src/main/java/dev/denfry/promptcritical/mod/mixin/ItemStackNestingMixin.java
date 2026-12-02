@@ -6,8 +6,12 @@ import org.spongepowered.asm.mixin.Mixin;
 
 /**
  * Источник выше уровня освобождения отвечает {@code canFitInsideContainerItems() = false} (16 §16.8.2). Этот вопрос
- * задают все предметы-контейнеры: ванильные шалкер и мешочек, Sophisticated Backpacks при своей настройке
- * {@code containerItemsDisallowed} и любой другой мод с рюкзаками.
+ * задают ванильные шалкер и мешочек и {@code ComponentItemHandler} NeoForge, на котором строят предметы-контейнеры
+ * другие моды.
+ *
+ * <p>Sophisticated Backpacks его не задаёт: его {@code containerItemsDisallowed} (по умолчанию выключена) спрашивает
+ * {@code Item#canFitInsideContainerItems()} без стека, а значит без активности. Рюкзаки закрывает
+ * {@code compat.SophisticatedBackpacksNestingMixin}.
  *
  * <p>{@link ItemStack} сам метод не объявляет: его даёт метод по умолчанию
  * {@code IItemStackExtension#canFitInsideContainerItems()}, который спрашивает только предмет. Миксин добавляет в

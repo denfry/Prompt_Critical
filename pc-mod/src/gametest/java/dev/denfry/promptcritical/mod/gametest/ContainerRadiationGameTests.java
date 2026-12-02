@@ -12,6 +12,7 @@ import dev.denfry.promptcritical.mod.registry.PcItems;
 import dev.denfry.promptcritical.sim.radiation.Emitter;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.Container;
@@ -29,6 +30,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.items.ComponentItemHandler;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 /**
@@ -138,10 +140,14 @@ public final class ContainerRadiationGameTests {
         ItemStack plain = new ItemStack(Items.IRON_NUGGET);
         h.assertFalse(NestingRule.mayNest(hot), "100 kBq/g caesium is a source");
         h.assertTrue(NestingRule.mayNest(cleared) && NestingRule.mayNest(plain), "cleared and plain items nest");
-        // 16 §16.8.2: этот вопрос задают рюкзаки (Sophisticated Backpacks) и любые предметы-контейнеры
+        // 16 §16.8.2: этот вопрос задают шалкер, мешочек и ComponentItemHandler NeoForge, на котором строят
+        // предметы-контейнеры другие моды (Sophisticated Backpacks его не задаёт, у него свой миксин в compat)
         h.assertFalse(hot.canFitInsideContainerItems(), "a source does not fit inside container items");
         h.assertTrue(cleared.canFitInsideContainerItems() && plain.canFitInsideContainerItems(), "cleared and plain items fit");
         h.assertFalse(new ItemStack(Items.SHULKER_BOX).canFitInsideContainerItems(), "the vanilla shulker rule stays");
+        ComponentItemHandler pouch = new ComponentItemHandler(new ItemStack(Items.CHEST), DataComponents.CONTAINER, 1);
+        h.assertTrue(pouch.insertItem(0, hot.copy(), false).getCount() == 1, "no source into a component item handler");
+        h.assertTrue(pouch.insertItem(0, plain.copy(), false).isEmpty(), "plain items go into a component item handler");
 
         Slot shulker = new ShulkerBoxSlot(new SimpleContainer(27), 0, 0, 0);
         h.assertFalse(shulker.mayPlace(hot), "no source into a shulker slot");

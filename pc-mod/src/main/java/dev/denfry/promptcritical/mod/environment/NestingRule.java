@@ -12,9 +12,11 @@ import net.neoforged.neoforge.server.ServerLifecycleHooks;
  * исчез бы из мира вместе с излучением: содержимое шалкера-предмета, рюкзака и сундука Края сканер контейнеров не
  * видит. Проверку вызывают миксины {@code dev.denfry.promptcritical.mod.mixin}: главный путь —
  * {@code ItemStackNestingMixin}, он отвечает {@code ItemStack.canFitInsideContainerItems() = false}, и его
- * спрашивают ванильные шалкер и мешочек и моды с рюкзаками (Sophisticated Backpacks). Миксины слота и блок-сущности
+ * спрашивают ванильные шалкер и мешочек и {@code ComponentItemHandler} NeoForge. Миксины слота и блок-сущности
  * шалкера и мешочка остаются второй линией на случай, если другой мод подменит этот метод; сундук Края этот метод не
- * спрашивает, его закрывает {@code SlotMixin}.
+ * спрашивает, его закрывает {@code SlotMixin}. Sophisticated Backpacks этот метод тоже не спрашивает (его
+ * {@code containerItemsDisallowed} смотрит только {@code Item}), рюкзаки закрывает
+ * {@code compat.SophisticatedBackpacksNestingMixin}, он грузится только вместе с этим модом.
  */
 public final class NestingRule {
     private NestingRule() {

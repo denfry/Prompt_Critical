@@ -16,6 +16,11 @@ credits = "Built on Create and NeoForge"
 [[mixins]]
 config = "promptcritical.mixins.json"
 
+# GDD 16.8.2: backpacks of Sophisticated Backpacks refuse sources; loaded only when that mod is present
+[[mixins]]
+config = "promptcritical.compat.mixins.json"
+requiredMods = ["sophisticatedbackpacks"]
+
 [[dependencies.${mod_id}]]
 modId = "neoforge"
 type = "required"
