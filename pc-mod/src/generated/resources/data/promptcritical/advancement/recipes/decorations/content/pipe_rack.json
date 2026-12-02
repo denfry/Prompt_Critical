@@ -1,0 +1,32 @@
+{
+  "parent": "minecraft:recipes/root",
+  "criteria": {
+    "has_steel_beam": {
+      "conditions": {
+        "items": [
+          {
+            "items": "promptcritical:steel_beam"
+          }
+        ]
+      },
+      "trigger": "minecraft:inventory_changed"
+    },
+    "has_the_recipe": {
+      "conditions": {
+        "recipe": "promptcritical:content/pipe_rack"
+      },
+      "trigger": "minecraft:recipe_unlocked"
+    }
+  },
+  "requirements": [
+    [
+      "has_the_recipe",
+      "has_steel_beam"
+    ]
+  ],
+  "rewards": {
+    "recipes": [
+      "promptcritical:content/pipe_rack"
+    ]
+  }
+}
