@@ -93,6 +93,11 @@ public final class IsotopeGameTests {
                 Emitter.CS137.name(), 1.4e15)));
         ItemStack heat = IsotopeCraftRecipeAccess.result(List.of(glass, new ItemStack(net.minecraft.world.item.Items.IRON_INGOT)));
         h.assertTrue(heat.is(PcItems.SR90_HEAT_SOURCE.get()), "Sr-90 heat source: " + heat);
+        // SrTiO₃ в стальной капсуле особой формы, с заводским номером (12 §12.3.1, §12.5.6)
+        var spec = heat.get(IsotopeComponents.SOURCE_SPEC.get());
+        h.assertTrue(spec != null && spec.capsule() == dev.denfry.promptcritical.sim.isotopes.CapsuleForm.SPECIAL_FORM
+                && spec.integrity() == 1 && spec.ownerStation().isEmpty(), "a whole special-form capsule: " + spec);
+        h.assertTrue(heat.has(ActivityData.SOURCE_ID.get()), "the heat source carries a serial number");
         double w = heat.get(ActivityData.ACTIVITY.get()).inventory(0).decayHeatW();
         h.assertTrue(w > 200 && w < 260, "about a Beta-M: " + w + " W");
         h.succeed();

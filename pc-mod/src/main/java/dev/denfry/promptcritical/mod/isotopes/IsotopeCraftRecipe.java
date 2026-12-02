@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.NonNullList;
 import net.minecraft.world.item.ItemStack;
@@ -33,6 +34,8 @@ import org.jetbrains.annotations.Nullable;
  *   <li>стеклоблок ВАО + железный слиток → источник тепла Sr-90 (SrTiO₃ в стальной капсуле): стронциевая фракция
  *   отбирается из блока, блок с остальной активностью возвращается.</li>
  * </ul>
+ * Все закрытые источники и источники тепла выходят в целой капсуле особой формы ({@code source_spec}, 12 §12.3.1,
+ * §12.5.6) с заводским номером.
  */
 public final class IsotopeCraftRecipe extends CustomRecipe {
     public static final double COBALT_KG = 0.1, IRIDIUM_KG = 0.01, NPO2_KG = 0.05;
@@ -103,12 +106,14 @@ public final class IsotopeCraftRecipe extends CustomRecipe {
                 if (t == null || a == null) continue;
                 ItemStack out = new ItemStack(PcItems.SEALED_SOURCE.get());
                 out.set(ActivityData.ACTIVITY.get(), a);
+                out.set(IsotopeComponents.SOURCE_SPEC.get(), IsotopeComponents.SourceSpec.special());
                 return out;
             }
             ActivityData sr = strontium(other);
             if (sr != null) {
                 ItemStack out = new ItemStack(PcItems.SR90_HEAT_SOURCE.get());
                 out.set(ActivityData.ACTIVITY.get(), sr);
+                out.set(IsotopeComponents.SOURCE_SPEC.get(), IsotopeComponents.SourceSpec.special());
                 return out;
             }
         }
@@ -129,6 +134,7 @@ public final class IsotopeCraftRecipe extends CustomRecipe {
             if (other.is(PcItems.AM241_OXIDE.get()) && other.has(ActivityData.ACTIVITY.get())) {
                 ItemStack out = new ItemStack(PcItems.SEALED_SOURCE.get());
                 out.set(ActivityData.ACTIVITY.get(), other.get(ActivityData.ACTIVITY.get()));
+                out.set(IsotopeComponents.SOURCE_SPEC.get(), IsotopeComponents.SourceSpec.special());
                 return out;
             }
         }
@@ -144,6 +150,7 @@ public final class IsotopeCraftRecipe extends CustomRecipe {
             double oxideKg = pu / TargetMaterial.AVOGADRO * 238.05 / 1000 / PU_IN_OXIDE / PU238_PURITY;
             ItemStack out = new ItemStack(PcItems.PU238_HEAT_SOURCE.get());
             out.set(ActivityData.ACTIVITY.get(), new ActivityData(t.refTick(), oxideKg, PUO2_DENSITY, Map.of(Emitter.PU238.name(), bq)));
+            out.set(IsotopeComponents.SOURCE_SPEC.get(), IsotopeComponents.SourceSpec.special());
             return out;
         }
         return ItemStack.EMPTY;
@@ -187,9 +194,12 @@ public final class IsotopeCraftRecipe extends CustomRecipe {
         return !result(input).isEmpty();
     }
 
+    /** Изготовленный источник получает заводской номер — метку учёта {@link ActivityData#SOURCE_ID} (12 §12.3.1). */
     @Override
     public ItemStack assemble(CraftingInput input, HolderLookup.Provider registries) {
-        return result(input);
+        ItemStack out = result(input);
+        if (out.has(IsotopeComponents.SOURCE_SPEC.get())) out.set(ActivityData.SOURCE_ID.get(), UUID.randomUUID());
+        return out;
     }
 
     /** Стеклоблок возвращается без стронция. */
