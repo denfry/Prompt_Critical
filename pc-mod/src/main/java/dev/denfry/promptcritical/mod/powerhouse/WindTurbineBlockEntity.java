@@ -2,10 +2,12 @@ package dev.denfry.promptcritical.mod.powerhouse;
 
 import dev.denfry.promptcritical.mod.block.PcProperties;
 import dev.denfry.promptcritical.mod.environment.EnvironmentService;
+import dev.denfry.promptcritical.mod.environment.Terrain;
 import dev.denfry.promptcritical.mod.grid.GridDeviceBlockEntity;
 import dev.denfry.promptcritical.mod.panel.PanelHost;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.sim.environment.Environment;
+import dev.denfry.promptcritical.sim.environment.Orography;
 import dev.denfry.promptcritical.sim.grid.GridSubsystem;
 import dev.denfry.promptcritical.sim.grid.WindTurbineUnit;
 import dev.denfry.promptcritical.sim.wind.WindTurbine;
@@ -34,8 +36,9 @@ import net.minecraft.world.level.block.state.BlockState;
  * Ветроэлектростанция Д-30 ({@link WindTurbineUnit}): башня 1×9×1, контроллер — средний блок нижней секции, кабель
  * 0,4 кВ — к любой грани двух нижних блоков башни, кроме фасада со шкафом. Ветер у оси колеса — из слоя environment
  * на высоте ступицы {@link WindTurbineUnit#SPEC} (логарифмический профиль над шероховатостью биома, турбулентность
- * IEC 61400-1). Щит — правый клик, Shift — включить или отключить автоматику, на аварийном остановленном колесе —
- * сброс аварии.
+ * IEC 61400-1). Высота ступицы в профиле считается над средней землёй с наветренной стороны, а на хребте, холме и
+ * бровке уступа ветер разгоняется по Taylor & Lee (GDD 15 §15.1.2, {@link Terrain}). Щит — правый клик, Shift —
+ * включить или отключить автоматику, на аварийном остановленном колесе — сброс аварии.
  *
  * <p>Клиент получает обороты колеса, курс гондолы и угол лопастей для рендера; при работе колесо шумит лопастями
  * с частотой их прохода у башни, тормоз на ходу дымит у оголовка.
@@ -44,12 +47,35 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
     /** Ось колеса над контроллером, блоков: верх башни (y + 7) и ступица над оголовком. */
     public static final double HUB_ABOVE_CONTROLLER = 8.5;
     private static final int SYNC_TICKS = 10;
+    /** Поворот ветра, после которого заново считается средняя земля с наветренной стороны (GDD 15 §15.1.2). */
+    private static final double UPWIND_RESURVEY_RAD = Math.toRadians(22.5);
+    /** Раз в столько тиков рельеф осматривается заново: игрок мог срыть холм, догрузились соседние чанки. */
+    private static final int TERRAIN_REFRESH_TICKS = 6000;
+
+    /**
+     * Масштаб обзора рельефа: длина лучей и радиус круга с наветренной стороны, блоков, наименьшее L_h, м, период
+     * повторного обзора, тиков.
+     */
+    public record TerrainScale(int rayBlocks, int upwindRadius, double minHalfLengthM, int refreshTicks) {
+        /** Мир (GDD 15 §15.1.2). */
+        public static final TerrainScale WORLD = new TerrainScale(Terrain.SURVEY_RAY, Terrain.UPWIND_RADIUS,
+                Orography.MIN_HALF_LENGTH_M, TERRAIN_REFRESH_TICKS);
+    }
 
     private float rpm, yawDeg, pitchDeg;
     private float sentRpm = Float.NaN, sentYaw = Float.NaN, sentPitch = Float.NaN;
     private int nextSwishTick;
     /** Ветер аэродинамических испытаний, м/с; NaN — ветер мира. Не сохраняется. */
     private double testWindMs = Double.NaN;
+    /** Масштаб обзора рельефа: в мире — {@link TerrainScale#WORLD}. Не сохраняется. */
+    private TerrainScale terrainScale = TerrainScale.WORLD;
+    /** Рельеф вокруг основания; null — ещё не осмотрен. Не сохраняется: обзор дешёвый. */
+    private Orography.Survey terrain;
+    private int terrainTick;
+    /** Направление ветра, для которого посчитана средняя земля, рад; NaN — не считалась. */
+    private double upwindDirRad = Double.NaN;
+    /** Высота ступицы над средней землёй с наветренной стороны, м. */
+    private double hubAboveGroundM = WindTurbineUnit.SPEC.hubHeightM();
 
     public WindTurbineBlockEntity(BlockPos pos, BlockState state) {
         super(PowerhouseBlockEntities.WIND_TURBINE.get(), pos, state);
@@ -80,6 +106,16 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
         testWindMs = ms;
     }
 
+    /**
+     * Уменьшенный обзор рельефа — для испытаний на площадке game test, где лучи в 64 блока вышли бы на чужие
+     * площадки; рельеф и земля с наветренной стороны осматриваются заново на следующем тике. В сохранение не попадает.
+     */
+    public void setTestTerrainScale(TerrainScale scale) {
+        terrainScale = scale;
+        terrain = null;
+        upwindDirRad = Double.NaN;
+    }
+
     // --- клиент ---
 
     /** Обороты колеса, об/мин (на клиенте — последние присланные). */
@@ -102,9 +138,26 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
     protected void serverTick(WindTurbineUnit u) {
         ServerLevel sl = (ServerLevel) level;
         BlockPos hub = worldPosition.above((int) Math.round(HUB_ABOVE_CONTROLLER));
-        Environment.Sample e = EnvironmentService.sample(sl, hub, WindTurbineUnit.SPEC.hubHeightM());
-        if (Double.isNaN(testWindMs)) u.setWind(e.windMs(), e.windDirRad(), e.densityKgM3());
-        else u.setWind(testWindMs, e.windDirRad(), e.densityKgM3());
+        BlockPos foot = worldPosition.below();
+        if (terrain == null || ticks - terrainTick >= terrainScale.refreshTicks()) {
+            terrain = Terrain.survey(sl, foot, terrainScale.rayBlocks(), terrainScale.minHalfLengthM());
+            terrainTick = ticks;
+            upwindDirRad = Double.NaN;
+        }
+        Environment.Sample e = EnvironmentService.sample(sl, hub, hubAboveGroundM);
+        if (Double.isNaN(upwindDirRad)
+                || Math.abs(Math.IEEEremainder(e.windDirRad() - upwindDirRad, 2 * Math.PI)) > UPWIND_RESURVEY_RAD) {
+            upwindDirRad = e.windDirRad();
+            hubAboveGroundM = hubAboveUpwindGround(sl, foot, upwindDirRad, terrainScale.upwindRadius());
+        }
+        if (Double.isNaN(testWindMs)) {
+            // над вершиной разгоняется средний поток; пульсации σ_u почти не меняются (Askervein, Taylor & Teunissen,
+            // 1987), поэтому порыв прибавляется к ускоренному среднему как есть
+            double mean = e.meanWindMs();
+            u.setWind(Math.max(0, mean * terrain.factor() + (e.windMs() - mean)), e.windDirRad(), e.densityKgM3());
+        } else {
+            u.setWind(testWindMs, e.windDirRad(), e.densityKgM3()); // испытательный ветер — уже ветер у оси
+        }
 
         WindTurbine t = u.turbine();
         rpm = (float) t.rotorRpm();
@@ -119,6 +172,32 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
         if (ticks % 5 == 0) setFlag(PcProperties.RUNNING, u.contactorClosed());
         if (ticks % 100 == 0) setChanged();
         effects(sl, t, hub);
+    }
+
+    /**
+     * Высота ступицы над средней землёй с наветренной стороны, м: паспортные 30 м оси над основанием башни (в мире
+     * башня короче настоящей) плюс превышение основания над этой землёй — на бугре над равниной ступица стоит в ветре
+     * выше, в лощине ниже. Без загруженной земли с наветренной стороны — паспортная высота.
+     */
+    private static double hubAboveUpwindGround(ServerLevel sl, BlockPos foot, double fromRad, int radius) {
+        double mean = Terrain.upwindMeanGroundY(sl, foot, fromRad, radius);
+        double hub = WindTurbineUnit.SPEC.hubHeightM();
+        return Double.isNaN(mean) ? hub : hub + foot.getY() - mean;
+    }
+
+    /** Рельеф вокруг основания; FLAT — ещё не осмотрен. */
+    public Orography.Survey terrain() {
+        return terrain != null ? terrain : Orography.Survey.FLAT;
+    }
+
+    /** Высота ступицы над средней землёй с наветренной стороны, м. */
+    public double hubAboveGroundM() {
+        return hubAboveGroundM;
+    }
+
+    /** Откуда дул ветер, когда считалась средняя земля с наветренной стороны, рад; NaN — не считалась. */
+    public double upwindDirRad() {
+        return upwindDirRad;
     }
 
     private boolean changed() {
@@ -202,6 +281,12 @@ public class WindTurbineBlockEntity extends GridDeviceBlockEntity<WindTurbineUni
         out[WindPanels.ENERGY_KWH] = (int) Math.round(u.energyKWh());
         out[WindPanels.STATE] = t.state().ordinal();
         out[WindPanels.FAULT] = t.fault().ordinal();
+        Orography.Survey s = terrain();
+        out[WindPanels.TERRAIN_PCT] = (int) Math.round((s.factor() - 1) * 100);
+        out[WindPanels.RELIEF] = s.relief().ordinal();
+        out[WindPanels.HILL_H_M] = (int) Math.round(s.hillHeightM());
+        out[WindPanels.HILL_L_M] = (int) Math.round(s.halfLengthM());
+        out[WindPanels.HUB_Z_M] = (int) Math.round(hubAboveGroundM);
         out[WindPanels.FLAGS] = (u.contactorClosed() ? 1 << WindPanels.F_GRID : 0)
                 | (u.enabled() ? 1 << WindPanels.F_AUTO : 0)
                 | (t.stormHold() ? 1 << WindPanels.F_STORM : 0)

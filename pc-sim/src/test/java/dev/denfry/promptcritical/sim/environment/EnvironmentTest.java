@@ -26,6 +26,13 @@ class EnvironmentTest {
                 .isNotEqualTo(late);
     }
 
+    /** GDD 15 §15.1.2, тест T15.10: U₁₀ = 5 м/с над z₀ = 0,03 м даёт на 50 м 6,39 м/с. */
+    @Test
+    void logProfileAtFiftyMetres() {
+        assertThat(Environment.profile(5, 50, 0.03)).isCloseTo(6.39, within(0.01));
+        assertThat(Environment.profile(5, 10, 0.03)).isCloseTo(5, within(1e-9));
+    }
+
     @Test
     void calendarSeasons() {
         SeasonProvider.Calendar c = SeasonProvider.Calendar.DEFAULT;
