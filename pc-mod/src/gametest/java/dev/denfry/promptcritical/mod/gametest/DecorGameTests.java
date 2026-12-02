@@ -41,7 +41,8 @@ public final class DecorGameTests {
         for (DeferredBlock<? extends Block> b : plain) {
             h.setBlock(at, b.get().defaultBlockState());
             h.assertBlockPresent(b.get(), at);
-            h.destroyBlock(at);
+            // GameTestHelper.destroyBlock ломает без выпадения, а проверяем как раз выпадение: ломаем по-настоящему
+            h.getLevel().destroyBlock(h.absolutePos(at), true);
             h.assertBlockPresent(Blocks.AIR, at);
             h.assertItemEntityCountIs(b.get().asItem(), at, 1.0, 1);
             h.killAllEntitiesOfClass(ItemEntity.class);
