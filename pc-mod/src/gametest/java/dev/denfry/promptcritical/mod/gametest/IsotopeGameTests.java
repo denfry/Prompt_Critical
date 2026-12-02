@@ -98,7 +98,7 @@ public final class IsotopeGameTests {
         h.assertTrue(spec != null && spec.capsule() == dev.denfry.promptcritical.sim.isotopes.CapsuleForm.SPECIAL_FORM
                 && spec.integrity() == 1 && spec.ownerStation().isEmpty(), "a whole special-form capsule: " + spec);
         h.assertTrue(heat.has(ActivityData.SOURCE_ID.get()), "the heat source carries a serial number");
-        double w =heat.get(ActivityData.ACTIVITY.get()).inventory(0).decayHeatW();
+        double w = heat.get(ActivityData.ACTIVITY.get()).inventory(0).decayHeatW();
         h.assertTrue(w > 200 && w < 260, "about a Beta-M: " + w + " W");
         h.succeed();
     }

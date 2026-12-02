@@ -4,6 +4,7 @@ import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.config.ServerConfig;
 import dev.denfry.promptcritical.mod.isotopes.IsotopeComponents;
 import dev.denfry.promptcritical.mod.isotopes.IsotopeComponents.SourceSpec;
+import dev.denfry.promptcritical.mod.registry.PcItems;
 import dev.denfry.promptcritical.mod.station.Stations;
 import dev.denfry.promptcritical.sim.isotopes.IaeaCategory;
 import dev.denfry.promptcritical.sim.isotopes.SealedCapsule;
@@ -208,12 +209,14 @@ public final class SourceLedger extends SavedData {
      *
      * @param carrier игрок, у которого он в инвентаре; {@code null} — контейнер, земля, установка
      * @param mayTag  можно ли повесить метку: только на стеки, которые разрешено менять (инвентарь игрока, предмет на
-     *                земле); чужой обработчик предметов менять нельзя, там видим лишь уже помеченные
+     *                земле); чужой обработчик предметов менять нельзя, там видим лишь уже помеченные. Туда же старый
+     *                источник без капсулы получает её ({@link #encapsulateLegacy})
      * @return метка источника; {@code null} — источник не учитывается
      */
     @Nullable
     public static UUID sight(ServerLevel level, ItemStack stack, Vec3 at, @Nullable ServerPlayer carrier, boolean mayTag) {
         if (stack.isEmpty()) return null;
+        if (mayTag) encapsulateLegacy(stack);
         ActivityData a = stack.get(ActivityData.ACTIVITY.get());
         if (a == null) return null;
         UUID id = stack.get(SOURCE_ID.get());
@@ -246,6 +249,21 @@ public final class SourceLedger extends SavedData {
         if (carrier != null) e.lastPlayer = carrier.getUUID();
         l.setDirty();
         return id;
+    }
+
+    /**
+     * Закрытый источник или источник тепла РИТЭГ, изготовленный до капсул (1.0.1, без {@code source_spec}), и
+     * заряженный таким источником дефектоскоп получают то же, что рецепт даёт сейчас (12 §12.3.1): целую капсулу особой
+     * формы и заводской номер. Иначе одинаковые источники старой и новой выделки вели бы себя в огне по-разному.
+     */
+    private static void encapsulateLegacy(ItemStack st) {
+        if (st.has(IsotopeComponents.SOURCE_SPEC.get())) return;
+        boolean source = (st.is(PcItems.SEALED_SOURCE.get()) || st.is(PcItems.SR90_HEAT_SOURCE.get()) || st.is(PcItems.PU238_HEAT_SOURCE.get()))
+                && st.has(ActivityData.ACTIVITY.get());
+        boolean camera = st.is(PcItems.RADIOGRAPHY_CAMERA.get()) && st.has(IsotopeComponents.SHIELDED_SOURCE.get());
+        if (!source && !camera) return;
+        st.set(IsotopeComponents.SOURCE_SPEC.get(), SourceSpec.special());
+        if (!st.has(SOURCE_ID.get())) st.set(SOURCE_ID.get(), UUID.randomUUID());
     }
 
     /** Источник на земле не исчезает через 5 минут (04d §4d.6.2). */
@@ -366,10 +384,12 @@ public final class SourceLedger extends SavedData {
     /**
      * {@code ItemEntity.hurt} спрашивает неуязвимость перед каждым ударом: капсула, которая удар выдержала, делает
      * предмет неуязвимым; удар, который прошёл, запоминаем — если он уничтожит предмет, {@link #onLeave} знает чем.
+     * Дефектоскоп с источником внутри ({@code shielded_source}) защищён капсулой своего источника так же.
      */
     private static void onHurtCheck(EntityInvulnerabilityCheckEvent ev) {
         if (ev.isInvulnerable() || !(ev.getEntity() instanceof ItemEntity item) || !(item.level() instanceof ServerLevel level)) return;
-        if (!item.getItem().has(ActivityData.ACTIVITY.get())) return;
+        ItemStack st = item.getItem();
+        if (!st.has(ActivityData.ACTIVITY.get()) && !st.has(IsotopeComponents.SHIELDED_SOURCE.get())) return;
         if (capsuleHolds(level, item, ev.getSource())) {
             ev.setInvulnerable(true);
             return;
@@ -386,7 +406,9 @@ public final class SourceLedger extends SavedData {
     }
 
     /**
-     * Капсула источника под ударом {@code hit} (12 §12.3.1, §12.5.6): огонь и лава — нагрев, взрыв и кактус — удар.
+     * Капсула источника под ударом {@code hit} (12 §12.3.1, §12.5.6): огонь, лава и молния — нагрев, взрыв и кактус —
+     * удар. Молния ({@code Entity.thunderHit}) поджигает предмет и бьёт его на 5 единиц, ровно его запас прочности:
+     * не узнай капсула молнию, предмет погиб бы горящим, и {@link #onLeave} счёл бы целую капсулу не уничтоженной.
      * Взрыв, урон которого не посчитан заранее (удар напрямую, не через {@code Level.explode}), считаем равным порогу.
      *
      * @return {@code true} — капсула цела, удар предмету не вредит; {@code false} — капсулы нет, удар её не касается
@@ -409,7 +431,7 @@ public final class SourceLedger extends SavedData {
             ruin = Ruin.CACTUS;
             insult = SealedCapsule.Insult.IMPACT;
             damage = CACTUS_DAMAGE;
-        } else if (hit.is(DamageTypeTags.IS_FIRE)) {
+        } else if (hit.is(DamageTypeTags.IS_FIRE) || hit.is(DamageTypeTags.IS_LIGHTNING)) {
             ruin = Ruin.FIRE;
             insult = SealedCapsule.Insult.HEAT;
         } else {
@@ -481,10 +503,12 @@ public final class SourceLedger extends SavedData {
 
     /**
      * Активность уничтоженного стека {@code stack} уходит в мир по {@code ruin}: летучее — облаком из точки {@code at},
-     * остальное — рыхлым загрязнением поверхностей вокруг. Источник в целой капсуле ({@link #intact}) не отдаёт ничего.
+     * остальное — рыхлым загрязнением поверхностей вокруг. Источник в целой капсуле ({@link #intact}) не отдаёт ничего;
+     * у дефектоскопа отдаёт источник внутри.
      */
     public static void release(ServerLevel level, Vec3 at, ItemStack stack, Ruin ruin) {
         ActivityData a = stack.get(ActivityData.ACTIVITY.get());
+        if (a == null) a = stack.get(IsotopeComponents.SHIELDED_SOURCE.get());
         if (a == null || ruin == Ruin.GONE || intact(stack)) return; // целая капсула ничего не отдаёт
         double alphaBq = 0, betaBq = 0;
         for (Map.Entry<Emitter, Double> n : a.inventory(level.getGameTime()).activities().entrySet()) {
@@ -538,9 +562,9 @@ public final class SourceLedger extends SavedData {
 
     /**
      * Чем уничтожен снятый с уровня предмет; {@code null} — не уничтожен. Решает удар {@code hit}, после которого предмет
-     * снят: взрыв, кактус, огонь и лава. Без удара — убит командой, упал в пустоту, горел в лаве или огне. Прочее снятие
-     * (подобран, слит со стеком, забран воронкой или воронкой Create, не опустошившей стек) уничтожением не считаем:
-     * если предмет и правда пропал, его закроет правило призрака.
+     * снят: взрыв, кактус, огонь, лава и молния. Без удара — убит командой, упал в пустоту, горел в лаве или огне.
+     * Прочее снятие (подобран, слит со стеком, забран воронкой или воронкой Create, не опустошившей стек)
+     * уничтожением не считаем: если предмет и правда пропал, его закроет правило призрака.
      */
     @Nullable
     static Ruin ruin(ItemEntity item, ServerLevel level, @Nullable DamageSource hit) {
@@ -550,7 +574,7 @@ public final class SourceLedger extends SavedData {
         if (hit != null) {
             if (hit.is(DamageTypeTags.IS_EXPLOSION)) return Ruin.EXPLOSION;
             if (hit.is(DamageTypes.CACTUS)) return Ruin.CACTUS;
-            if (hit.is(DamageTypeTags.IS_FIRE)) return Ruin.FIRE;
+            if (hit.is(DamageTypeTags.IS_FIRE) || hit.is(DamageTypeTags.IS_LIGHTNING)) return Ruin.FIRE;
         }
         if (item.getY() < level.getMinBuildHeight() - 32) return Ruin.GONE;
         if (item.isInLava() || item.isOnFire()) return Ruin.FIRE;

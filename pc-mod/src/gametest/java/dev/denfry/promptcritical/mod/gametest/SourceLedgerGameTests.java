@@ -23,6 +23,8 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
@@ -207,6 +209,100 @@ public final class SourceLedgerGameTests {
         h.assertTrue(drop.isRemoved() || drop.getItem().isEmpty(), "nothing is left of the breached source");
         h.assertTrue(ContaminationService.surface(level, h.absolutePos(new BlockPos(5, 1, 5))).beta() > 0, "its cobalt lies on the floor");
         h.assertTrue(RadiationService.airReleaseBqS(level, where, Emitter.CO60) > 0, "a thousandth of it goes up with the smoke");
+        h.succeed();
+    }
+
+    /**
+     * Молния поджигает предмет и бьёт его на 5 единиц, ровно его запас прочности. Капсулу особой формы она греет, как
+     * огонь, и не вскрывает: источник лежит на месте, пол чист. Капсула обычной формы вскрывается, кобальт на полу.
+     */
+    @GameTest(template = LARGE)
+    public static void lightningLeavesASpecialFormSourceWhole(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        LightningBolt bolt = EntityType.LIGHTNING_BOLT.create(level);
+        h.assertTrue(bolt != null, "a lightning bolt");
+        ItemEntity drop = dropOnStone(h, cobalt(level.getGameTime(), SourceSpec.special()));
+        Vec3 where = drop.position();
+        drop.thunderHit(level, bolt);
+        h.assertTrue(drop.isOnFire(), "the strike sets the item on fire");
+        h.assertFalse(drop.hurt(level.damageSources().lightningBolt(), 5), "the special-form capsule shrugs off a strike");
+        h.assertFalse(drop.isRemoved() || drop.getItem().isEmpty(), "the source is still there");
+        SourceSpec spec = drop.getItem().get(IsotopeComponents.SOURCE_SPEC.get());
+        h.assertTrue(spec != null && spec.integrity() == 1, "lightning leaves the capsule whole: " + spec);
+        h.assertTrue(clean(h, where), "nothing spilled and nothing went up");
+        drop.discard();
+
+        ItemEntity open = dropOnStone(h, cobalt(level.getGameTime(), new SourceSpec(CapsuleForm.NORMAL_FORM, 1, Optional.empty(), "")));
+        open.thunderHit(level, bolt);
+        h.assertTrue(open.isRemoved() || open.getItem().isEmpty(), "a normal-form capsule opens under the strike");
+        h.assertTrue(ContaminationService.surface(level, h.absolutePos(new BlockPos(5, 1, 5))).beta() > 0, "its cobalt lies on the floor");
+        h.succeed();
+    }
+
+    /** Дефектоскоп, заряженный источником {@code spec}, как его заряжает {@code RadiographyCameraItem}. */
+    private static ItemStack camera(long now, SourceSpec spec) {
+        ItemStack src = cobalt(now, spec);
+        ItemStack cam = new ItemStack(PcItems.RADIOGRAPHY_CAMERA.get());
+        cam.set(IsotopeComponents.SHIELDED_SOURCE.get(), src.get(ActivityData.ACTIVITY.get()));
+        cam.set(IsotopeComponents.SOURCE_SPEC.get(), spec);
+        return cam;
+    }
+
+    /**
+     * Капсула особой формы держит огонь и в дефектоскопе: заряженный дефектоскоп в огне, лаве и на кактусе цел. Капсула
+     * обычной формы в нём вскрывается так же, как без него, и источник ложится на пол.
+     */
+    @GameTest(template = LARGE)
+    public static void loadedCameraKeepsItsSourceInFire(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        ItemEntity drop = dropOnStone(h, camera(level.getGameTime(), SourceSpec.special()));
+        Vec3 where = drop.position();
+        for (DamageSource hit : List.of(level.damageSources().inFire(), level.damageSources().lava(), level.damageSources().cactus()))
+            h.assertFalse(drop.hurt(hit, 1000), "the camera with a special-form source shrugs off " + hit.getMsgId());
+        h.assertFalse(drop.isRemoved() || drop.getItem().isEmpty(), "the camera is still there");
+        h.assertTrue(drop.getItem().has(IsotopeComponents.SHIELDED_SOURCE.get()), "with its source inside");
+        h.assertTrue(clean(h, where), "nothing spilled and nothing went up");
+        drop.discard();
+
+        ItemEntity open = dropOnStone(h, camera(level.getGameTime(), new SourceSpec(CapsuleForm.NORMAL_FORM, 1, Optional.empty(), "")));
+        open.hurt(level.damageSources().inFire(), 1);
+        h.assertTrue(open.isRemoved() || open.getItem().isEmpty(), "nothing is left of the camera with a breached source");
+        h.assertTrue(ContaminationService.surface(level, h.absolutePos(new BlockPos(5, 1, 5))).beta() > 0, "its cobalt lies on the floor");
+        h.succeed();
+    }
+
+    /**
+     * Источники 1.0.1 сделаны без капсулы: первый же осмотр, которому можно менять стек, даёт им ту же целую капсулу
+     * особой формы и номер, что рецепт даёт сейчас. Чужой стек и предмет без капсулы по природе не трогаются.
+     */
+    @GameTest(template = LARGE)
+    public static void legacySourceGetsTheCapsuleTheRecipeGives(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        long now = level.getGameTime();
+        Vec3 at = h.absoluteVec(new Vec3(5.5, 2.2, 5.5));
+        // слабые, ниже порога учёта: реестр тест не засоряет
+        ItemStack heat = new ItemStack(PcItems.SR90_HEAT_SOURCE.get());
+        heat.set(ActivityData.ACTIVITY.get(), new ActivityData(now, 1e-3, 5.1, Map.of(Emitter.SR90.name(), 1e6)));
+        SourceLedger.sight(level, heat, at, null, true);
+        SourceSpec spec = heat.get(IsotopeComponents.SOURCE_SPEC.get());
+        h.assertTrue(spec != null && spec.capsule() == CapsuleForm.SPECIAL_FORM && spec.integrity() == 1 && spec.ownerStation().isEmpty(),
+                "an old heat source gets a whole special-form capsule: " + spec);
+        h.assertTrue(heat.has(SourceLedger.SOURCE_ID.get()), "and a serial number");
+
+        ItemStack cam = camera(now, SourceSpec.special());
+        cam.remove(IsotopeComponents.SOURCE_SPEC.get());
+        SourceLedger.sight(level, cam, at, null, true);
+        h.assertTrue(cam.has(IsotopeComponents.SOURCE_SPEC.get()) && cam.has(SourceLedger.SOURCE_ID.get()),
+                "an old loaded camera gets the capsule of its source");
+
+        ItemStack foreign = new ItemStack(PcItems.SEALED_SOURCE.get());
+        foreign.set(ActivityData.ACTIVITY.get(), new ActivityData(now, 1e-4, 8.9, Map.of(Emitter.CO60.name(), 1e6)));
+        SourceLedger.sight(level, foreign, at, null, false);
+        h.assertFalse(foreign.has(IsotopeComponents.SOURCE_SPEC.get()), "a stack that may not be changed stays as it is");
+
+        ItemStack glass = canister(now, 1e6);
+        SourceLedger.sight(level, glass, at, null, true);
+        h.assertFalse(glass.has(IsotopeComponents.SOURCE_SPEC.get()), "a glass canister is no sealed source");
         h.succeed();
     }
 
