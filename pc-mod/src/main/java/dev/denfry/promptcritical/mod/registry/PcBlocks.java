@@ -2259,6 +2259,22 @@ public final class PcBlocks {
             0, 0, 15.75, 16, 16, 16);
     public static final DeferredBlock<DecorBlock> CURB = decor("curb", Properties.of().mapColor(MapColor.STONE)
             .requiresCorrectToolForDrops().strength(1.5f, 6.0f), Spec.facing(), 0, 0, 5, 16, 6, 11);
+    /**
+     * Асфальт (11 §11.6.3): природный битум из асфальтового озера, горячим перемешанный с гравием, — дорога между
+     * установками; по нему игрок ходит быстрее ({@link dev.denfry.promptcritical.mod.content.AsphaltSpeed}). Разметка —
+     * краской по асфальту; стрелка поворачивается туда, куда смотрел игрок при установке.
+     * <p>Рецепт {@code content/asphalt} (мешалка Create на подогреве, горячая смесь 150–170 °C) сведён по массе:
+     * 8 гравия × ≈ 1,6 т/м³ насыпью = 12,8 т и 1 природный битум ≈ 1,4 т/м³ (битума в нём ≈ 54 %, воды ≈ 10 % — уходит
+     * паром) дают ≈ 14,1 т смеси с ≈ 5,4 % битума (у горячего асфальтобетона 5–6 %); уплотнённый он весит
+     * ≈ 2,35 т/м³ — 6 блоков. С НПЗ вяжущее — гудрон вакуумной колонны (дорожный битум без окисления, 09 §9.9):
+     * {@code content/asphalt_from_vacuum_residue}, 750 мБ × 0,99 т/м³ ≈ 0,74 т на те же 8 гравия — ≈ 5,5 % битума.
+     */
+    public static final DeferredBlock<PcBlock> ASPHALT = decorPlain("asphalt", tile(MapColor.COLOR_BLACK), Spec.of());
+    public static final DeferredBlock<PcBlock> ASPHALT_MARKING = decorPlain("asphalt_marking", tile(MapColor.COLOR_BLACK), Spec.of());
+    public static final DeferredBlock<PcBlock> ASPHALT_MARKING_YELLOW = decorPlain("asphalt_marking_yellow", tile(MapColor.COLOR_BLACK),
+            Spec.of());
+    public static final DeferredBlock<PcBlock> ASPHALT_MARKING_ARROW = decorPlain("asphalt_marking_arrow", tile(MapColor.COLOR_BLACK),
+            Spec.facing());
 
     // --- декор I1 (11 §11.6.2): линолеум щита управления, подвесной потолок, кабельные лотки, таблички ---
     public static final DeferredBlock<PcBlock> LINOLEUM_CONTROL = decorCube("linoleum_control", MapColor.COLOR_GRAY, true);

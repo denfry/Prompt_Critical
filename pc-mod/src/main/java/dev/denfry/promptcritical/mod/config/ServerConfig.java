@@ -161,7 +161,7 @@ public final class ServerConfig {
     public static final ModConfigSpec.BooleanValue CONTENT_GIVE_HANDBOOK_ON_JOIN;
     public static final ModConfigSpec.BooleanValue CONTENT_HANDBOOK_ALL_UNLOCKED;
     public static final ModConfigSpec.IntValue TWIN_MAX_SESSIONS, TWIN_MAX_SPEED, TWIN_MAX_DURATION_S, CONTENT_MAX_SIMULATORS;
-    public static final ModConfigSpec.DoubleValue TWIN_CPU_MS_PER_TICK, CONTENT_LICENSE_PASS_SCORE;
+    public static final ModConfigSpec.DoubleValue TWIN_CPU_MS_PER_TICK, CONTENT_LICENSE_PASS_SCORE, CONTENT_ASPHALT_SPEED_BONUS;
     public static final ModConfigSpec.BooleanValue CONTENT_HINTS_BY_DIFFICULTY;
     public static final ModConfigSpec.BooleanValue CONTENT_CC_RECIPE_OVERRIDE;
     public static final ModConfigSpec.IntValue ENVIRONMENT_DAYS_PER_SEASON;
@@ -452,6 +452,8 @@ public final class ServerConfig {
                 .defineInRange("max_simulators_running", 2, 0, 64);
         CONTENT_LICENSE_PASS_SCORE = b.comment("Lesson score an operator license needs (11 §11.3.5)")
                 .defineInRange("license_pass_score", 0.75, 0.0, 1.0);
+        CONTENT_ASPHALT_SPEED_BONUS = b.comment("Walking speed bonus on asphalt, fraction of the base speed (11 §11.6.3); 0 turns it off")
+                .defineInRange("asphalt_speed_bonus", 0.15, 0.0, 1.0);
         b.pop();
 
         b.push("twin");

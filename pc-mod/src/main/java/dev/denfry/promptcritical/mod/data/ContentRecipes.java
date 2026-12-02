@@ -155,6 +155,13 @@ public final class ContentRecipes extends RecipeProvider {
                 .unlockedBy("has_poster", has(PcBlocks.SAFETY_POSTER.get())).save(out, id("safety_poster_large"));
         SingleItemRecipeBuilder.stonecutting(Ingredient.of(Items.STONE), RecipeCategory.BUILDING_BLOCKS, PcBlocks.CURB.get(), 2)
                 .unlockedBy("has_stone", has(Items.STONE)).save(out, id("curb_stonecutting"));
+        // разметка асфальта (11 §11.6.3): краской по асфальту; стрелка — ещё краски по белой разметке. Сам асфальт —
+        // горячая смесь в мешалке Create, рецепт в ресурсах (content/asphalt)
+        dyed(out, PcBlocks.ASPHALT_MARKING, PcBlocks.ASPHALT.get(), Items.WHITE_DYE);
+        dyed(out, PcBlocks.ASPHALT_MARKING_YELLOW, PcBlocks.ASPHALT.get(), Items.YELLOW_DYE);
+        ShapelessRecipeBuilder.shapeless(RecipeCategory.BUILDING_BLOCKS, PcBlocks.ASPHALT_MARKING_ARROW.get())
+                .requires(PcBlocks.ASPHALT_MARKING.get()).requires(Items.WHITE_DYE)
+                .unlockedBy("has_marking", has(PcBlocks.ASPHALT_MARKING.get())).save(out, id("asphalt_marking_arrow"));
         // декор I1
         square(out, PcBlocks.LINOLEUM_CONTROL, Items.GRAY_CARPET);
         dyed(out, PcBlocks.LINOLEUM_CONTROL_BEIGE, PcBlocks.LINOLEUM_CONTROL.get(), Items.YELLOW_DYE);

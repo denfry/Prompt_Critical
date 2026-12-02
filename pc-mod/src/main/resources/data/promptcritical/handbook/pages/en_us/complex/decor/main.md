@@ -9,6 +9,7 @@ A plant is built to last, and it should look like a plant. The first-epoch decor
 - **Glass blocks**, clear and frosted: they let light through but not the view.
 - **Corrugated steel** in grey, white, blue, green and red: warehouses and light workshops.
 - **Curb**: for roads and yards between plants.
+- **[Asphalt](item:promptcritical:asphalt)**: the first use for bitumen, long before a refinery. Dig natural bitumen at a pitch lake and mix it hot with gravel in a heated Create mixer; once a refinery runs, 750 mB of vacuum residue from the vacuum column does the same job. You walk 15 % faster on asphalt, so roads between the units pay for themselves. Eight asphalt around a white or yellow dye give road marking; one more white dye on a marking block paints an arrow that points the way you face when you place it.
 
 Tiles, porcelain tiles and painted concrete come with slabs, stairs and walls. Cut them from full blocks on a stonecutter.
 

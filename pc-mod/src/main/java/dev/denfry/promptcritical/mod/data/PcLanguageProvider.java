@@ -1102,6 +1102,10 @@ public final class PcLanguageProvider extends LanguageProvider {
                 {"wall_clock", "Wall Clock", "Настенные часы"}, {"safety_poster", "Safety Poster", "Плакат по технике безопасности"},
                 {"safety_poster_large", "Large Safety Poster", "Большой плакат по технике безопасности"},
                 {"curb", "Curb", "Бордюр"},
+                {"asphalt", "Asphalt", "Асфальт"},
+                {"asphalt_marking", "Asphalt with White Marking", "Асфальт с белой разметкой"},
+                {"asphalt_marking_yellow", "Asphalt with Yellow Marking", "Асфальт с жёлтой разметкой"},
+                {"asphalt_marking_arrow", "Asphalt with Arrow Marking", "Асфальт со стрелкой"},
                 // I1
                 {"linoleum_control", "Grey Control Room Linoleum", "Линолеум серый"},
                 {"linoleum_control_beige", "Beige Control Room Linoleum", "Линолеум бежевый"},

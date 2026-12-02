@@ -29,6 +29,8 @@ public final class PcTags {
         /** Железные руды для заданий: свои и любые {@code c:ores/iron}. */
         public static final TagKey<Block> IRON_ORES = mod("iron_ores");
         public static final TagKey<Block> COAL_ORES = common("ores/coal");
+        /** Дорожное покрытие: по нему игрок ходит быстрее ({@code content.asphalt_speed_bonus}, 11 §11.6.3). */
+        public static final TagKey<Block> ASPHALT = mod("asphalt");
 
         private Blocks() {
         }
