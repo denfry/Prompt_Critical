@@ -339,11 +339,29 @@ public final class CokeOvenBlockEntity extends BlockEntity implements DeviceHost
         if (r == null) return before == OvenState.COKING || before == OvenState.STICKER ? PushOutcome.OVERLOAD : PushOutcome.NONE;
         BlockPos door = shape.oven(i, fromLow ? shape.length() : -1, 0);
         deliver(r, door, ramFacing);
-        if (level instanceof ServerLevel sl)
+        if (level instanceof ServerLevel sl) {
+            pushEmission(sl, r, door);
             SimAchievements.nearby(sl, door, SimAchievements.COKE_PUSHED, r.pitchCoke() ? "pitch_coke" : "coke", r.cokeKg());
+        }
         looks(bat);
         level.playSound(null, door, SoundEvents.LAVA_EXTINGUISH, SoundSource.BLOCKS, 1.0f, 0.6f);
         return PushOutcome.PUSHED;
+    }
+
+    /**
+     * Выбросы выдачи по коэффициентам на т кокса (14 §14.1.3, датапак {@code emission_factors/coke_oven}): PM —
+     * пыль загрузки, выдачи и тушения у коксовой стороны; SO₂ — сероводород коксового газа, который сгорает без
+     * сероочистки (H₂S улавливания цех выбрасывает, а топливо обогрева и потребителей газа серы не несёт). NOx батареи
+     * считает модель горения обогрева, поэтому по т кокса он не добавляется. Масса выдачи уходит в журнал целиком
+     * (кг/с × 72 с учёта = кг); облако выдачи — над дверью, 10 м, 600 К [BALANCE].
+     */
+    private void pushEmission(ServerLevel sl, CokeBattery.PushResult r, BlockPos door) {
+        double t = (r.cokeKg() + r.breezeKg()) / 1000 / 72;
+        if (!(t > 0)) return;
+        var ef = dev.denfry.promptcritical.mod.environment.EmissionFactors.get(dev.denfry.promptcritical.mod.environment.EmissionFactors.COKE_OVEN);
+        dev.denfry.promptcritical.mod.environment.AirQualityService.emit(sl, door.above(CokeBatteryShape.HEIGHT), 10, 600, 50,
+                ef.so2Kg() * t, 0, ef.pmKg() * t, 0, 0, "coke_push@" + worldPosition.toShortString(),
+                dev.denfry.promptcritical.sim.environment.EmissionLedger.Category.COKE_OVEN);
     }
 
     private void deliver(CokeBattery.PushResult r, BlockPos door, Direction out) {

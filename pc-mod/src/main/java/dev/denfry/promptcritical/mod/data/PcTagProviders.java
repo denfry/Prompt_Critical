@@ -94,6 +94,8 @@ public final class PcTagProviders {
             tag(BlockTags.RAILS).add(PcBlocks.CAGE_TRACK.get());
             tag(BlockTags.MINEABLE_WITH_PICKAXE).add(PcBlocks.CAGE_TRACK.get());
             tag(PcTags.Blocks.TOPOLOGY_RELEVANT).add(PcBlocks.topologyRelevant().toArray(Block[]::new));
+            tag(PcTags.Blocks.COAL_STOCKPILE).add(Blocks.COAL_BLOCK).addOptionalTag(PcTags.Blocks.common("storage_blocks/coal"))
+                    .addOptionalTag(PcTags.Blocks.common("storage_blocks/coke"));
             tag(PcTags.Blocks.DAMAGE_IMMUNE).add(Blocks.BEDROCK, Blocks.BARRIER, Blocks.LIGHT, Blocks.END_PORTAL,
                     Blocks.END_PORTAL_FRAME, Blocks.END_GATEWAY, Blocks.NETHER_PORTAL, Blocks.COMMAND_BLOCK,
                     Blocks.CHAIN_COMMAND_BLOCK, Blocks.REPEATING_COMMAND_BLOCK, Blocks.STRUCTURE_BLOCK, Blocks.JIGSAW,

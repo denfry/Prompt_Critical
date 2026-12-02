@@ -6,6 +6,7 @@ import dev.denfry.promptcritical.mod.block.PcBlock;
 import dev.denfry.promptcritical.mod.block.PcProperties;
 import dev.denfry.promptcritical.mod.block.VentilationDoorBlock;
 import dev.denfry.promptcritical.mod.config.ServerConfig;
+import dev.denfry.promptcritical.mod.environment.AirQualityService;
 import dev.denfry.promptcritical.mod.item.MineInstrumentItem;
 import dev.denfry.promptcritical.mod.multiblock.Footprint;
 import dev.denfry.promptcritical.mod.multiblock.MultiblockPartBlock;
@@ -20,6 +21,7 @@ import dev.denfry.promptcritical.sim.consequence.DamageKind;
 import dev.denfry.promptcritical.sim.consequence.DamageRequest;
 import dev.denfry.promptcritical.sim.core.GridPos;
 import dev.denfry.promptcritical.sim.core.SimId;
+import dev.denfry.promptcritical.sim.environment.EmissionLedger;
 import dev.denfry.promptcritical.sim.mining.ExposureState;
 import dev.denfry.promptcritical.sim.mining.GasExposure;
 import dev.denfry.promptcritical.sim.body.Physiology;
@@ -209,7 +211,30 @@ public final class MineWorld {
             canaries();
             alarms(sim);
             roofTimers(sim);
+            emissions(sim);
         }
+    }
+
+    /**
+     * Метан шахт в учёт выбросов раз в секунду реального времени, то есть за шаг SLOW физики (14 §14.1.1, §14.1.3,
+     * квоты ×28): исходящая струя — расход воздуха × концентрация ({@link MineNetwork#ventilationMethaneM3s}). Газ
+     * дегазации потребителя пока не имеет (насос не отдаёт {@code mine_methane} в трубу), поэтому весь уходит на свечу
+     * и тоже в учёт (08 §8.2.4). Объём — при 20 °C и 1 атм.
+     */
+    private void emissions(MineSubsystem sim) {
+        EmissionLedger ledger = AirQualityService.ledger(level);
+        double dt = binding.world().clock().slowDtPhys();
+        for (MineNetwork n : sim.networks()) {
+            ledger.record(ventilationSourceId(n), EmissionLedger.Category.FUGITIVE, EmissionLedger.Pollutant.CH4,
+                    n.ventilationMethaneM3s() * MineNetwork.CH4_KG_PER_M3, dt);
+            ledger.record("mine_degas@" + n.id(), EmissionLedger.Category.FUGITIVE, EmissionLedger.Pollutant.CH4,
+                    n.degasifiedMethaneM3s() * MineNetwork.CH4_KG_PER_M3, dt);
+        }
+    }
+
+    /** Источник учёта выбросов исходящей струи шахты. */
+    public static String ventilationSourceId(MineNetwork n) {
+        return "mine@" + n.id();
     }
 
     // --- якоря и перестройка -------------------------------------------------------------------------------

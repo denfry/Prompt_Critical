@@ -29,6 +29,8 @@ public final class PcTags {
         /** Железные руды для заданий: свои и любые {@code c:ores/iron}. */
         public static final TagKey<Block> IRON_ORES = mod("iron_ores");
         public static final TagKey<Block> COAL_ORES = common("ores/coal");
+        /** Уголь и кокс навалом: под открытым небом пылят на ветру (14 §14.1.3). */
+        public static final TagKey<Block> COAL_STOCKPILE = mod("coal_stockpile");
 
         private Blocks() {
         }

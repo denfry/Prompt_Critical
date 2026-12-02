@@ -146,4 +146,59 @@ class MineNetworkTest {
         // id следующей шахты не повторяется
         assertThat(loaded.create(new long[0]).id()).isGreaterThan(m.id());
     }
+
+    /** Шахта на вентиляторе: поверхность → n1 → n2 → вентилятор → поверхность; обнажённый уголь (блок 100) у n2. */
+    private static MineNetwork ventilated(double xCh4) {
+        MineTopology.Builder b = MineTopology.builder(0, Mines.T);
+        int n1 = node(b, 11, V), n2 = node(b, 12, V);
+        branchR(b, 1, ATMOSPHERE, n1, 0.3, BranchKind.SHAFT);
+        branchR(b, 2, n1, n2, 0.3, BranchKind.DRIFT);
+        int ret = branchR(b, 3, n2, ATMOSPHERE, 0.3, BranchKind.SHAFT);
+        b.fan(ret, FanSpec.of(1600, 50, 600, 0.7));
+        for (int n = 1; n <= 2; n++) for (int i = 0; i < 3; i++) b.assignBlock(Mines.block(n, i), n);
+        b.assignBlock(100, n2);
+        MineTopology t = b.build();
+        MineNetwork m = new MineNetwork(1, MiningConfig.defaults());
+        long[] origins = new long[t.nodeCount()];
+        for (int n = 1; n < origins.length; n++) origins[n] = Mines.block(n, 0);
+        m.rebuild(t, origins, new boolean[t.nodeCount()], new long[] {100}, new double[] {xCh4}, xCh4 > 0 ? 1 : 0);
+        return m;
+    }
+
+    /**
+     * 14 §14.1.3: метан шахтной вентиляции = расход воздуха × концентрация. Пока вентилятор стоит, газ копится в
+     * выработках и наружу не идёт; на установившейся струе наружу уходит ровно газовыделение (0,05 м³/с ± 1 %).
+     */
+    @Test
+    void ventilationMethaneIsAirflowTimesConcentration() {
+        MineNetwork m = ventilated(0);
+        int n2 = m.topology().nodeCount() - 1;
+        m.field().setSource(n2, MineGas.CH4, 0.05);
+        for (int s = 0; s < 30; s++) m.stepSlow(Mines.K_SLOW);
+        assertThat(m.field().concentration(n2, MineGas.CH4)).isGreaterThan(0.05);
+        assertThat(m.ventilationMethaneM3s()).isLessThan(0.05 * 0.01);
+
+        m.ventilation().setFanSpeed(0, 600);
+        for (int s = 0; s < 200; s++) m.stepSlow(Mines.K_SLOW);
+        double q = m.surfaceAirflowM3s();
+        assertThat(q).isGreaterThan(5);
+        assertThat(m.ventilationMethaneM3s()).isCloseTo(0.05, within(0.05 * 0.01));
+        double fanQ = m.ventilation().fanFlowM3s(0);
+        assertThat(m.ventilationMethaneM3s()).isCloseTo(fanQ * m.field().concentration(n2, MineGas.CH4), within(1e-12));
+    }
+
+    /** Газ скважин дегазации идёт по трубе: в исходящую струю уходит только газовыделение после каптажа. */
+    @Test
+    void degasifiedMethaneBypassesTheReturnAir() {
+        MineNetwork m = ventilated(12);
+        int n2 = m.topology().nodeCount() - 1;
+        m.ventilation().setFanSpeed(0, 600);
+        m.field().setDegasification(n2, 0.4);
+        for (int s = 0; s < 20; s++) m.stepSlow(Mines.K_SLOW);
+        double total = m.methaneEmissionM3s(), drained = m.degasifiedMethaneM3s(), vam = m.ventilationMethaneM3s();
+        assertThat(total).isPositive();
+        assertThat(drained / total).isCloseTo(0.4, within(1e-9));
+        assertThat(vam).isCloseTo(m.field().emissionM3s(n2, MineGas.CH4), within(0.01 * vam));
+        assertThat(vam).isCloseTo(total - drained, within(0.01 * total));
+    }
 }

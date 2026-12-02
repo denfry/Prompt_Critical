@@ -9,12 +9,15 @@ import dev.denfry.promptcritical.mod.block.PcProperties;
 import dev.denfry.promptcritical.mod.boiler.KineticInputBlockEntity;
 import dev.denfry.promptcritical.mod.item.CoalAssayData;
 import dev.denfry.promptcritical.mod.item.OreAssayData;
+import dev.denfry.promptcritical.mod.environment.AirQualityService;
 import dev.denfry.promptcritical.mod.mine.MineScanner;
+import dev.denfry.promptcritical.mod.mine.MineWorld;
 import dev.denfry.promptcritical.mod.registry.PcBlocks;
 import dev.denfry.promptcritical.mod.registry.PcDataComponents;
 import dev.denfry.promptcritical.mod.registry.PcItems;
 import dev.denfry.promptcritical.mod.worldgen.VeinFields;
 import dev.denfry.promptcritical.mod.worldgen.VeinOreFeature;
+import dev.denfry.promptcritical.sim.environment.EmissionLedger;
 import dev.denfry.promptcritical.sim.mining.ExplosionFront;
 import dev.denfry.promptcritical.sim.mining.MineGas;
 import dev.denfry.promptcritical.sim.mining.MineNetwork;
@@ -348,6 +351,46 @@ public final class MineGameTests {
                 })
                 .thenExecute(() -> h.setBlock(anchor, Blocks.STONE.defaultBlockState()))
                 .thenWaitUntil(() -> h.assertTrue(b.mines().mineAt(h.absolutePos(new BlockPos(2, 2, Z))) == null, "mine dropped"))
+                .thenSucceed();
+    }
+
+    // --- выбросы ----------------------------------------------------------------------------------------------
+
+    /**
+     * 14 §14.1.3: метан исходящей струи — в учёте выбросов. Штрек между открытым стволом и стволом под вентилятором,
+     * в середине штрека постоянный приток CH₄ 0,005 м³/с: наружу уходит расход воздуха × концентрация, а источник
+     * {@code mine@id} каждую секунду получает его массу (0,668 кг/м³) за шаг SLOW физики.
+     */
+    @GameTest(template = LONG, timeoutTicks = 600)
+    public static void ventilationMethaneGoesToTheEmissionLedger(GameTestHelper h) {
+        drift(h, 2, 37);
+        for (int y = 4; y <= 5; y++) {
+            h.setBlock(new BlockPos(2, y, Z), Blocks.AIR.defaultBlockState());
+            h.setBlock(new BlockPos(37, y, Z), Blocks.AIR.defaultBlockState());
+        }
+        h.setBlock(new BlockPos(37, 7, Z), PcBlocks.MAIN_MINE_FAN.get().defaultBlockState());
+        BlockPos motor = new BlockPos(37, 7, Z + 2);
+        h.setBlock(motor, AllBlocks.CREATIVE_MOTOR.getDefaultState().setValue(BlockStateProperties.FACING, net.minecraft.core.Direction.NORTH));
+        h.runAfterDelay(1, () -> ((CreativeMotorBlockEntity) h.getBlockEntity(motor)).generatedSpeed.setValue(64));
+        BlockPos face = new BlockPos(20, 2, Z);
+        double source = 0.005;
+        h.startSequence()
+                .thenWaitUntil(() -> {
+                    MineNetwork n = mine(h, face);
+                    h.assertTrue(n.topology().fanCount() == 1 && n.surfaceAirflowM3s() > 0.5, "fan draws air: " + n.surfaceAirflowM3s());
+                })
+                .thenExecute(() -> {
+                    MineNetwork n = mine(h, face);
+                    n.field().setSource(n.nodeOf(h.absolutePos(face).asLong()), MineGas.CH4, source);
+                })
+                .thenWaitUntil(() -> {
+                    MineNetwork n = mine(h, face);
+                    double vam = n.ventilationMethaneM3s();
+                    h.assertTrue(Math.abs(vam - source) < 0.05 * source, "return air carries the inflow out: " + vam + " m3/s of " + source);
+                    EmissionLedger.Source s = AirQualityService.ledger(h.getLevel()).sources().get(MineWorld.ventilationSourceId(n));
+                    h.assertTrue(s != null && s.category == EmissionLedger.Category.FUGITIVE, "mine source in the ledger");
+                    h.assertTrue(s.periodKg(EmissionLedger.Pollutant.CH4) > 0, "methane recorded: " + s.periodKg(EmissionLedger.Pollutant.CH4));
+                })
                 .thenSucceed();
     }
 }
