@@ -115,6 +115,11 @@ public class IntercomStationBlockEntity extends DeviceBlockEntity implements Fou
         setChanged();
     }
 
+    /** Есть ли у пульта питание 0,4 кВ; без него ГГС молчит (13 §13.3.4). */
+    public boolean powered() {
+        return powered;
+    }
+
     @Nullable
     UUID talker() {
         return talker;
@@ -204,7 +209,7 @@ public class IntercomStationBlockEntity extends DeviceBlockEntity implements Fou
         } else if (id == PaPanels.B_PREV || id == PaPanels.B_NEXT) {
             zone = Math.floorMod(zone - 1 + (id == PaPanels.B_NEXT ? 1 : -1), PlantLoudspeakerBlockEntity.MAX_ZONE) + 1;
         } else if (id >= PaPanels.B_MESSAGE0 && id < PaPanels.B_MESSAGE0 + PaMessage.values().length) {
-            int sent = announce(zone, PaMessage.values()[id - PaPanels.B_MESSAGE0]);
+            int sent = announce(zone, PaMessage.values()[id - PaPanels.B_MESSAGE0], PaSystem.Source.PANEL);
             if (sent < 0) {
                 player.displayClientMessage(PaPanels.FAULT.get().withStyle(ChatFormatting.RED), true);
                 return;
@@ -230,7 +235,7 @@ public class IntercomStationBlockEntity extends DeviceBlockEntity implements Fou
             player.displayClientMessage(PaPanels.NOT_YOURS.get().withStyle(ChatFormatting.RED), true);
             return 0;
         }
-        CallResult r = call(channel(), zone, text);
+        CallResult r = call(channel(), zone, text, PaSystem.Source.PANEL);
         Component msg = r.refusal() == null ? PaPanels.SENT.get(r.sent()) : switch (r.refusal()) {
             case NO_POWER -> PaPanels.FAULT.get().withStyle(ChatFormatting.RED);
             case WAIT -> PaPanels.PAGE_WAIT.get((r.waitTicks() + 19) / 20);
@@ -253,12 +258,14 @@ public class IntercomStationBlockEntity extends DeviceBlockEntity implements Fou
      * Текстовый вызов от пульта по каналу {@code channel} в зону {@code zone} — общий путь щита и Lua ({@code pc_ops}):
      * питание пульта, пауза {@code ops.pa_page_cooldown_s} от последнего переданного вызова, громкоговорители команды
      * пульта. Текст уже проверен вызывающим.
+     *
+     * @param by щит или Lua — для события {@code pc_pa_announce}
      */
-    public CallResult call(PaChannel channel, int zone, String text) {
+    public CallResult call(PaChannel channel, int zone, String text, PaSystem.Source by) {
         if (!(level instanceof ServerLevel sl) || !powered) return new CallResult(0, Refusal.NO_POWER, 0);
         long now = sl.getGameTime();
         if (now < nextPage) return new CallResult(0, Refusal.WAIT, nextPage - now);
-        int sent = PaSystem.page(sl, team, channel, zone, text);
+        int sent = PaSystem.page(sl, team, channel, zone, text, by);
         if (sent == 0) return new CallResult(0, Refusal.NOT_SENT, 0);
         nextPage = now + 20L * dev.denfry.promptcritical.mod.config.ServerConfig.PA_PAGE_COOLDOWN_S.get();
         return new CallResult(sent, null, 0);
@@ -270,9 +277,9 @@ public class IntercomStationBlockEntity extends DeviceBlockEntity implements Fou
      *
      * @return число передавших громкоговорителей; −1 — у пульта нет питания
      */
-    public int announce(int zone, PaMessage msg) {
+    public int announce(int zone, PaMessage msg, PaSystem.Source by) {
         if (!(level instanceof ServerLevel sl) || !powered) return -1;
-        return PaSystem.announce(sl, team, zone, msg);
+        return PaSystem.announce(sl, team, zone, msg, by);
     }
 
     // ------------------------------------------------------------------ руки и сохранение

@@ -2,19 +2,33 @@ package dev.denfry.promptcritical.mod.gametest;
 
 import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.block.PcProperties;
+import dev.denfry.promptcritical.mod.grid.MachinePower;
 import dev.denfry.promptcritical.mod.pa.IntercomStationBlockEntity;
 import dev.denfry.promptcritical.mod.pa.PaChannel;
 import dev.denfry.promptcritical.mod.pa.PaMessage;
 import dev.denfry.promptcritical.mod.pa.PaPanels;
 import dev.denfry.promptcritical.mod.pa.PaSystem;
+import dev.denfry.promptcritical.mod.pa.PlantLoudspeakerBlockEntity;
 import dev.denfry.promptcritical.mod.registry.PcBlocks;
 import dev.denfry.promptcritical.mod.scada.device.DeviceException;
 import dev.denfry.promptcritical.mod.scada.device.DeviceProfile;
 import dev.denfry.promptcritical.mod.scada.device.DeviceProfiles;
+import dev.denfry.promptcritical.mod.station.StationRegistry;
+import dev.denfry.promptcritical.sim.core.Severity;
+import dev.denfry.promptcritical.sim.journal.Actor;
+import dev.denfry.promptcritical.sim.journal.JournalEntry;
+import dev.denfry.promptcritical.sim.journal.JournalFilter;
+import dev.denfry.promptcritical.sim.journal.StationRecord;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -74,7 +88,8 @@ public final class PaGameTests {
                     h.assertValueEqual(ic.page(player, "Pump 3 to maintenance"), 1, "the call goes out of the zone-1 loudspeaker");
                     h.assertValueEqual(ic.page(player, "Pump 3 to maintenance"), 0, "the next call waits for the cooldown");
                     h.assertValueEqual(PaSystem.announce(level, null, 1, PaMessage.FIRE), 1, "fire overrides the call");
-                    h.assertValueEqual(PaSystem.page(level, null, PaChannel.CONTROL, 1, "x"), 0, "a control call waits for the fire message");
+                    h.assertValueEqual(PaSystem.page(level, null, PaChannel.CONTROL, 1, "x", PaSystem.Source.PANEL), 0,
+                            "a control call waits for the fire message");
                 })
                 .thenWaitUntil(() -> h.assertTrue(h.getBlockState(a).getValue(PcProperties.RUNNING), "loudspeaker lit while on air"))
                 .thenSucceed();
@@ -120,6 +135,99 @@ public final class PaGameTests {
                 })
                 .thenWaitUntil(() -> h.assertTrue(h.getBlockState(a).getValue(PcProperties.RUNNING), "loudspeaker lit while on air"))
                 .thenSucceed();
+    }
+
+    /**
+     * {@code getPaStatus} и событие {@code pc_pa_announce} (13 §13.3.4): громкоговоритель без питания — неисправность,
+     * объявление щита приходит в Lua с каналом, зоной и источником, а эвакуация (но не пожар в зоне) пишется в журнал
+     * станции (04d §4d.8). Своя партия: сообщения во все зоны слышат громкоговорители соседних тестов.
+     */
+    @GameTest(template = LARGE, timeoutTicks = 200, batch = "pa_status_alone")
+    public static void statusShowsFaultsAndAnnouncementsReachLua(GameTestHelper h) {
+        var facing = BlockStateProperties.HORIZONTAL_FACING;
+        BlockPos station = new BlockPos(2, 2, 2), a = new BlockPos(8, 2, 2), b = new BlockPos(8, 2, 8);
+        h.setBlock(station, PcBlocks.INTERCOM_STATION.get().defaultBlockState().setValue(facing, Direction.NORTH));
+        h.setBlock(a, PcBlocks.PLANT_LOUDSPEAKER.get().defaultBlockState().setValue(facing, Direction.NORTH));
+        h.setBlock(b, PcBlocks.PLANT_LOUDSPEAKER.get().defaultBlockState().setValue(facing, Direction.NORTH));
+        // у рупора b питание по-настоящему: щита рядом нет, он обесточен
+        MachinePower.strictArea(h.getLevel(), h.absolutePos(b), h.absolutePos(b));
+        StationRegistry reg = StationRegistry.of(h.getLevel().getServer());
+        h.startSequence()
+                .thenWaitUntil(() -> h.assertFalse(((PlantLoudspeakerBlockEntity) h.getBlockEntity(b)).powered(), "loudspeaker b loses power"))
+                .thenExecute(() -> {
+                    IntercomStationBlockEntity ic = h.getBlockEntity(station);
+                    DeviceProfile p = DeviceProfiles.of(ic);
+                    Map<?, ?> st = status(h, p, ic);
+                    h.assertValueEqual(st.get("speakers"), 2, "two loudspeakers of the station's team");
+                    h.assertValueEqual(st.get("faults"), 1, "the unpowered one is a fault");
+                    Map<?, ?> zone1 = (Map<?, ?>) ((Map<?, ?>) st.get("zones")).get(1);
+                    h.assertTrue(zone1 != null && Integer.valueOf(2).equals(zone1.get("speakers")) && Integer.valueOf(1).equals(zone1.get("faults")),
+                            "zone 1 has both loudspeakers and the fault: " + st.get("zones"));
+                    h.assertTrue(st.get("active") == null, "nothing on air yet");
+
+                    StationRecord rec = StationRecord.create(UUID.randomUUID(), reg.uniqueName("gametest"), UUID.randomUUID(),
+                            reg.dimensionIndex(h.getLevel().dimension()), new ChunkPos(h.absolutePos(a)).toLong(), h.getLevel().getGameTime());
+                    for (BlockPos q : new BlockPos[] {station, a, b}) rec = rec.withChunk(new ChunkPos(h.absolutePos(q)).toLong());
+                    reg.put(rec);
+                    UUID id = rec.stationId();
+                    try {
+                        List<Map<String, Object>> events = new ArrayList<>();
+                        DeviceProfile.Emitter out = new DeviceProfile.Emitter() {
+                            @Override
+                            public void emit(String event, Map<String, Object> payload) {
+                                if ("pc_pa_announce".equals(event)) events.add(payload);
+                            }
+
+                            @Override
+                            public boolean luaRequested(String channel, long ticks) {
+                                return false;
+                            }
+                        };
+                        DeviceProfile.Probe probe = p.probe.get();
+                        probe.tick(ic, null, out);
+                        h.assertValueEqual(events.size(), 0, "the first look only remembers the last announcement");
+
+                        h.assertValueEqual(ic.announce(1, PaMessage.FIRE, PaSystem.Source.PANEL), 1, "fire goes out of the powered loudspeaker");
+                        probe.tick(ic, null, out);
+                        h.assertValueEqual(events.size(), 1, "one pc_pa_announce for the fire message");
+                        Map<String, Object> fire = events.get(0);
+                        h.assertValueEqual(fire.get("channel"), "FIRE_GAS", "fire channel");
+                        h.assertValueEqual(fire.get("zone"), 1, "fire zone");
+                        h.assertValueEqual(fire.get("message"), "FIRE", "fire message");
+                        h.assertValueEqual(fire.get("priority"), 1, "fire priority");
+                        h.assertValueEqual(fire.get("by"), "PANEL", "fire from the panel");
+                        Map<?, ?> on = (Map<?, ?>) status(h, p, ic).get("active");
+                        h.assertTrue(on != null && "FIRE_GAS".equals(on.get("channel")), "fire on air: " + on);
+
+                        try {
+                            p.commands.get("announce").prepare(new Object[] {"EVACUATE", 1.0}).apply(ic);
+                        } catch (DeviceException e) {
+                            throw new GameTestAssertException("evacuation goes out: " + e.getMessage());
+                        }
+                        probe.tick(ic, null, out);
+                        h.assertValueEqual(events.size(), 2, "one more pc_pa_announce for the evacuation");
+                        h.assertValueEqual(events.get(1).get("channel"), "EVAC", "evacuation channel");
+                        h.assertValueEqual(events.get(1).get("zone"), 0, "evacuation goes to all zones");
+                        h.assertValueEqual(events.get(1).get("by"), "LUA", "evacuation from Lua");
+
+                        List<JournalEntry> pa = reg.journal().query(id, JournalFilter.ALL, 50).stream()
+                                .filter(e -> e.actor() instanceof Actor.Automatic au && "PA".equals(au.system())).toList();
+                        h.assertValueEqual(pa.size(), 1, "only the evacuation is in the station journal: " + pa);
+                        h.assertTrue(pa.get(0).detail().startsWith("EVAC all zones: EVACUATE by LUA") && pa.get(0).severity() == Severity.WARNING,
+                                "journal entry of the evacuation: " + pa.get(0));
+                    } finally {
+                        reg.remove(id);
+                    }
+                })
+                .thenSucceed();
+    }
+
+    private static Map<?, ?> status(GameTestHelper h, DeviceProfile p, IntercomStationBlockEntity ic) {
+        try {
+            return (Map<?, ?>) p.reads.get("getPaStatus").read().read(ic, null, new Object[0]);
+        } catch (DeviceException e) {
+            throw new GameTestAssertException("getPaStatus: " + e.getMessage());
+        }
     }
 
     /** Команда отвергнута ещё при проверке аргументов. */

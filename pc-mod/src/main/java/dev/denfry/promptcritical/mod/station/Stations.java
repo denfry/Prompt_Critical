@@ -439,4 +439,23 @@ public final class Stations {
                 p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket(line));
         }
     }
+
+    // ------------------------------------------------------------------ ГГС
+
+    /**
+     * Объявление ГГС каналов {@code EVAC} и {@code ALL} (13 §13.3.4): запись в журнал каждой станции, чьи
+     * громкоговорители {@code speakers} его передали, от имени системы {@code PA}. Кто нажал кнопку пульта или подал
+     * команду Lua, пишет своя запись COMMAND (§4d.8.2).
+     */
+    public static void paAnnounce(ServerLevel level, List<BlockPos> speakers, String detail, Severity severity) {
+        StationRegistry r = StationRegistry.of(level.getServer());
+        if (r == null) return;
+        long tick = level.getGameTime();
+        Set<UUID> written = new java.util.HashSet<>();
+        for (BlockPos p : speakers) {
+            StationRecord s = r.at(level.dimension(), new ChunkPos(p));
+            if (s != null && written.add(s.stationId()))
+                r.append(StationRegistry.auto(s.stationId(), tick, "PA", JournalAction.COMMAND, "pa", detail, severity));
+        }
+    }
 }
