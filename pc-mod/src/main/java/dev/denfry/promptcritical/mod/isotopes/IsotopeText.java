@@ -31,6 +31,11 @@ public final class IsotopeText {
         put("target_leaking", "Capsule failed: not sealed", "Капсула разгерметизирована");
         put("shielded", "Source in the container: %s GBq %s · %s at 1 m outside", "Источник в контейнере: %s ГБк %s · %s на 1 м снаружи");
         put("burnup", "Burnup %s MWd/t U", "Выгорание %s МВт·сут/т U");
+        put("capsule", "Capsule: %s · integrity %s %%", "Капсула: %s · целостность %s %%");
+        put("capsule.special_form", "special form", "особая форма");
+        put("capsule.normal_form", "normal form", "обычная форма");
+        put("serial", "Serial No. %s", "Заводской № %s");
+        put("owner_station", "Owner station: %s", "Станция-владелец: %s");
         put("film_result_none", "Film unusable: %s", "Плёнка негодна: %s");
         put("film_under_short", "underexposed", "недодержка");
         put("film_over_short", "overexposed", "передержка");
@@ -79,7 +84,10 @@ public final class IsotopeText {
         return LANG;
     }
 
-    /** Подсказки предметов: категория МАГАТЭ, мишень капсулы, источник в контейнере, плёнка, выгорание блочков. */
+    /**
+     * Подсказки предметов: категория МАГАТЭ, капсула закрытого источника (форма, целостность, номер, станция-владелец),
+     * мишень капсулы облучения, источник в контейнере, плёнка, выгорание блочков.
+     */
     public static void registerTooltips() {
         net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.player.ItemTooltipEvent e) -> {
             if (e.getEntity() == null) return;
@@ -96,6 +104,17 @@ public final class IsotopeText {
                                 inv.doseRateSvH(1) * dev.denfry.promptcritical.mod.environment.RadiationService.CONTAINER_TRANSMISSION))
                         .withStyle(net.minecraft.ChatFormatting.GOLD));
                 category(lines, inv);
+            }
+            var spec = stack.get(IsotopeComponents.SOURCE_SPEC.get());
+            if (spec != null) {
+                lines.add(msg("capsule", msg("capsule." + spec.capsule().name().toLowerCase(java.util.Locale.ROOT)),
+                        String.format(java.util.Locale.ROOT, "%.0f", spec.integrity() * 100))
+                        .withStyle(spec.integrity() < 1 ? net.minecraft.ChatFormatting.YELLOW : net.minecraft.ChatFormatting.GRAY));
+                var serial = stack.get(dev.denfry.promptcritical.mod.environment.ActivityData.SOURCE_ID.get());
+                if (serial != null) lines.add(msg("serial", dev.denfry.promptcritical.mod.environment.SourceLedger.shortId(serial))
+                        .withStyle(net.minecraft.ChatFormatting.DARK_GRAY));
+                if (spec.ownerStation().isPresent())
+                    lines.add(msg("owner_station", spec.ownerName()).withStyle(net.minecraft.ChatFormatting.GRAY));
             }
             var t = stack.get(IsotopeComponents.IRRADIATION_TARGET.get());
             if (t != null) {

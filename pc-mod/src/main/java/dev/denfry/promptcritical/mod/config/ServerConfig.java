@@ -19,7 +19,7 @@ public final class ServerConfig {
     // --- 00, 01, 02 ---
     public static final ModConfigSpec.DoubleValue K_SLOW;
     public static final ModConfigSpec.DoubleValue ISOTOPES_GAMMA_HEATING_W_PER_G, ISOTOPES_FILM_EXPOSURE_GY, ISOTOPES_RTG_TE_SYSTEM_FACTOR,
-            ISOTOPES_RTG_TE_DEGRADATION_PER_YEAR, TRANSPORT_TRACKED_ACTIVITY_BQ;
+            ISOTOPES_RTG_TE_DEGRADATION_PER_YEAR, ISOTOPES_CAPSULE_IMPACT_THRESHOLD, TRANSPORT_TRACKED_ACTIVITY_BQ;
     public static final ModConfigSpec.IntValue ISOTOPES_ORPHAN_AFTER_S;
     public static final ModConfigSpec.IntValue JOURNAL_MAX_ENTRIES_PER_STATION;
     public static final ModConfigSpec.IntValue JOURNAL_ANNOUNCE_MIN_LEVEL;
@@ -493,6 +493,9 @@ public final class ServerConfig {
                 .defineInRange("rtg_te_degradation_per_year", 0.03, 0.0, 0.5);
         ISOTOPES_ORPHAN_AFTER_S = b.comment("A tracked source unseen this long becomes an orphan source: alarm to its last holder and the server log (16 §16.8.4)")
                 .defineInRange("orphan_after_s", 600, 10, 86_400);
+        ISOTOPES_CAPSULE_IMPACT_THRESHOLD = b.comment("[BALANCE] Damage a special-form source capsule takes without harm, game damage units: fire never breaches it,"
+                        + " each unit above this takes 1/threshold of its integrity, below 0.2 it breaches and spills (12 §12.5.6; TNT point-blank is 57)")
+                .defineInRange("capsule_impact_threshold", 50.0, 1.0, 10_000.0);
         b.pop();
 
         b.push("transport");

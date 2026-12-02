@@ -62,11 +62,16 @@ public final class RadiographyCameraItem extends Item {
             if (src == null && isRadiographySource(off)) {
                 ActivityData a = off.get(ActivityData.ACTIVITY.get());
                 cam.set(IsotopeComponents.SHIELDED_SOURCE.get(), a);
+                // капсула и её номер едут в дефектоскопе вместе с активностью (12 §12.3.1)
+                cam.set(IsotopeComponents.SOURCE_SPEC.get(), off.get(IsotopeComponents.SOURCE_SPEC.get()));
+                cam.set(ActivityData.SOURCE_ID.get(), off.get(ActivityData.SOURCE_ID.get()));
                 off.shrink(1);
                 player.displayClientMessage(IsotopeText.msg("camera_loaded", activityText(a, level.getGameTime())), true);
             } else if (src != null && off.isEmpty()) {
                 ItemStack s = new ItemStack(PcItems.SEALED_SOURCE.get());
                 s.set(ActivityData.ACTIVITY.get(), src);
+                s.set(IsotopeComponents.SOURCE_SPEC.get(), cam.remove(IsotopeComponents.SOURCE_SPEC.get()));
+                s.set(ActivityData.SOURCE_ID.get(), cam.remove(ActivityData.SOURCE_ID.get()));
                 cam.remove(IsotopeComponents.SHIELDED_SOURCE.get());
                 player.setItemInHand(InteractionHand.OFF_HAND, s);
                 player.displayClientMessage(IsotopeText.msg("camera_unloaded"), true);

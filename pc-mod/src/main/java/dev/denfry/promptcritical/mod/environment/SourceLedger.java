@@ -2,7 +2,12 @@ package dev.denfry.promptcritical.mod.environment;
 
 import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.config.ServerConfig;
+import dev.denfry.promptcritical.mod.isotopes.IsotopeComponents;
+import dev.denfry.promptcritical.mod.isotopes.IsotopeComponents.SourceSpec;
+import dev.denfry.promptcritical.mod.station.Stations;
 import dev.denfry.promptcritical.sim.isotopes.IaeaCategory;
+import dev.denfry.promptcritical.sim.isotopes.SealedCapsule;
+import dev.denfry.promptcritical.sim.journal.StationRecord;
 import dev.denfry.promptcritical.sim.radiation.ActivityInventory;
 import dev.denfry.promptcritical.sim.radiation.Emitter;
 import dev.denfry.promptcritical.sim.radiation.PointSource;
@@ -34,6 +39,7 @@ import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ExplosionDamageCalculator;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -43,6 +49,7 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.EntityInvulnerabilityCheckEvent;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.level.ExplosionEvent;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import org.jetbrains.annotations.Nullable;
 
@@ -63,6 +70,12 @@ import org.jetbrains.annotations.Nullable;
  * ({@link dev.denfry.promptcritical.mod.radiation.ContaminationService#spill}); взрыв разбрасывает его шире и поднимает
  * в воздух долю аэрозоля, кактус рвёт оболочку и рассыпает содержимое рядом. Это касается любого предмета с
  * активностью, не только учтённого.
+ * <p>
+ * Закрытый источник в капсуле ({@code source_spec}, 12 §12.3.1, §12.5.6) решает сам: капсула особой формы не горит и
+ * не бьётся, пока удар не превысит {@code isotopes.capsule_impact_threshold}, обычная вскрывается огнём и бьётся с первой
+ * единицы урона ({@link SealedCapsule}). Пока капсула цела, предмет удара не замечает; разрушенная капсула отдаёт
+ * содержимое в мир сразу, и от источника ничего не остаётся. Член станции, держащий источник без владельца на её
+ * территории, записывает станцию его легальным владельцем (04d §4d.6.1).
  * <p>
  * Пока держатель источника не в сети, запись заморожена: вышедший игрок унёс источник с собой.
  */
@@ -138,9 +151,21 @@ public final class SourceLedger extends SavedData {
     private record Hit(DamageSource source, long tick) {
     }
 
+    /** Урон взрыва по капсуле, посчитанный до удара: проверка неуязвимости силы удара не знает. */
+    private static final Map<ItemEntity, Blast> BLAST = new WeakHashMap<>();
+
+    private record Blast(double damage, long tick) {
+    }
+
+    /** Ванильная формула урона взрыва: {@code 1 + 3,5·2r·(x² + x)}, x — близость к центру с учётом заслонения. */
+    private static final ExplosionDamageCalculator VANILLA_BLAST = new ExplosionDamageCalculator();
+    /** Урон касания кактуса ({@code CactusBlock.entityInside}). */
+    static final double CACTUS_DAMAGE = 1;
+
     public static void register() {
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, SourceLedger::onHurtCheck);
         NeoForge.EVENT_BUS.addListener(SourceLedger::onLeave);
+        NeoForge.EVENT_BUS.addListener(SourceLedger::onDetonate);
     }
 
     @Nullable
@@ -236,6 +261,25 @@ public final class SourceLedger extends SavedData {
         for (ItemStack st : p.getInventory().armor) sight(level, st, at, p, true);
         sight(level, p.containerMenu.getCarried(), at, p, true);
         for (ItemStack st : dev.denfry.promptcritical.mod.compat.WornGear.accessories(p)) sight(level, st, at, p, false);
+        claim(level, p);
+    }
+
+    /**
+     * Член станции держит источник на её территории — станция становится легальным владельцем источника (04d §4d.6.1),
+     * если владельца у него ещё нет: изготовленный на станции источник получает её при первом же обходе, а унесённый с
+     * неё чужой источник прежнего владельца сохраняет.
+     */
+    public static void claim(ServerLevel level, ServerPlayer p) {
+        StationRecord s = Stations.stationAt(level, p.blockPosition());
+        if (s == null || !s.isMember(p.getUUID(), Stations.teamOf(p))) return;
+        for (ItemStack st : p.getInventory().items) claim(st, s);
+        for (ItemStack st : p.getInventory().offhand) claim(st, s);
+        claim(p.containerMenu.getCarried(), s);
+    }
+
+    private static void claim(ItemStack st, StationRecord s) {
+        SourceSpec spec = st.get(IsotopeComponents.SOURCE_SPEC.get());
+        if (spec != null && spec.ownerStation().isEmpty()) st.set(IsotopeComponents.SOURCE_SPEC.get(), spec.withOwner(s.stationId(), s.name()));
     }
 
     // ------------------------------------------------------------------ призраки
@@ -320,12 +364,77 @@ public final class SourceLedger extends SavedData {
     }
 
     /**
-     * {@code ItemEntity.hurt} спрашивает неуязвимость перед каждым ударом: запоминаем удар, который прошёл, — если он
-     * уничтожит предмет, {@link #onLeave} знает чем.
+     * {@code ItemEntity.hurt} спрашивает неуязвимость перед каждым ударом: капсула, которая удар выдержала, делает
+     * предмет неуязвимым; удар, который прошёл, запоминаем — если он уничтожит предмет, {@link #onLeave} знает чем.
      */
     private static void onHurtCheck(EntityInvulnerabilityCheckEvent ev) {
-        if (ev.isInvulnerable() || !(ev.getEntity() instanceof ItemEntity item) || item.level().isClientSide) return;
-        if (item.getItem().has(ActivityData.ACTIVITY.get())) LAST_HIT.put(item, new Hit(ev.getSource(), item.level().getGameTime()));
+        if (ev.isInvulnerable() || !(ev.getEntity() instanceof ItemEntity item) || !(item.level() instanceof ServerLevel level)) return;
+        if (!item.getItem().has(ActivityData.ACTIVITY.get())) return;
+        if (capsuleHolds(level, item, ev.getSource())) {
+            ev.setInvulnerable(true);
+            return;
+        }
+        LAST_HIT.put(item, new Hit(ev.getSource(), level.getGameTime()));
+    }
+
+    /** Взрыв ещё не ударил: урон по каждой капсуле в его зоне — по ванильной формуле, удар придёт в этом же тике. */
+    private static void onDetonate(ExplosionEvent.Detonate ev) {
+        if (!(ev.getLevel() instanceof ServerLevel level)) return;
+        for (Entity e : ev.getAffectedEntities())
+            if (e instanceof ItemEntity item && item.getItem().has(IsotopeComponents.SOURCE_SPEC.get()))
+                BLAST.put(item, new Blast(VANILLA_BLAST.getEntityDamageAmount(ev.getExplosion(), item), level.getGameTime()));
+    }
+
+    /**
+     * Капсула источника под ударом {@code hit} (12 §12.3.1, §12.5.6): огонь и лава — нагрев, взрыв и кактус — удар.
+     * Взрыв, урон которого не посчитан заранее (удар напрямую, не через {@code Level.explode}), считаем равным порогу.
+     *
+     * @return {@code true} — капсула цела, удар предмету не вредит; {@code false} — капсулы нет, удар её не касается
+     *         или она разрушена: тогда содержимое уже в мире, а предмет пуст
+     */
+    private static boolean capsuleHolds(ServerLevel level, ItemEntity item, DamageSource hit) {
+        ItemStack stack = item.getItem();
+        SourceSpec spec = stack.get(IsotopeComponents.SOURCE_SPEC.get());
+        if (spec == null) return false;
+        double threshold = IsotopeComponents.capsuleImpactThreshold();
+        Ruin ruin;
+        SealedCapsule.Insult insult;
+        double damage = 0;
+        if (hit.is(DamageTypeTags.IS_EXPLOSION)) {
+            Blast b = BLAST.remove(item);
+            ruin = Ruin.EXPLOSION;
+            insult = SealedCapsule.Insult.IMPACT;
+            damage = b != null && b.tick() == level.getGameTime() ? b.damage() : threshold;
+        } else if (hit.is(DamageTypes.CACTUS)) {
+            ruin = Ruin.CACTUS;
+            insult = SealedCapsule.Insult.IMPACT;
+            damage = CACTUS_DAMAGE;
+        } else if (hit.is(DamageTypeTags.IS_FIRE)) {
+            ruin = Ruin.FIRE;
+            insult = SealedCapsule.Insult.HEAT;
+        } else {
+            return false;
+        }
+        double after = SealedCapsule.integrityAfter(spec.capsule(), spec.integrity(), insult, damage, threshold);
+        if (!SealedCapsule.breached(after)) {
+            if (after != spec.integrity()) {
+                ItemStack dented = stack.copy();
+                dented.set(IsotopeComponents.SOURCE_SPEC.get(), spec.withIntegrity(after));
+                item.setItem(dented);
+            }
+            return true;
+        }
+        ItemStack broken = stack.copy();
+        broken.set(IsotopeComponents.SOURCE_SPEC.get(), spec.withIntegrity(after));
+        destroyed(level, item.position(), item.blockPosition(), broken, ruin);
+        item.setItem(ItemStack.EMPTY); // от разрушенного источника ничего не остаётся: пустой предмет снимается в свой тик
+        return false;
+    }
+
+    /** Капсула источника цела: в огне, лаве и под ударом ниже порога предмет не уничтожается. */
+    static boolean intact(ItemStack stack) {
+        SourceSpec spec = stack.get(IsotopeComponents.SOURCE_SPEC.get());
+        return spec != null && !spec.breached();
     }
 
     /**
@@ -372,11 +481,11 @@ public final class SourceLedger extends SavedData {
 
     /**
      * Активность уничтоженного стека {@code stack} уходит в мир по {@code ruin}: летучее — облаком из точки {@code at},
-     * остальное — рыхлым загрязнением поверхностей вокруг.
+     * остальное — рыхлым загрязнением поверхностей вокруг. Источник в целой капсуле ({@link #intact}) не отдаёт ничего.
      */
     public static void release(ServerLevel level, Vec3 at, ItemStack stack, Ruin ruin) {
         ActivityData a = stack.get(ActivityData.ACTIVITY.get());
-        if (a == null || ruin == Ruin.GONE) return;
+        if (a == null || ruin == Ruin.GONE || intact(stack)) return; // целая капсула ничего не отдаёт
         double alphaBq = 0, betaBq = 0;
         for (Map.Entry<Emitter, Double> n : a.inventory(level.getGameTime()).activities().entrySet()) {
             double bq = n.getValue() * stack.getCount();
@@ -397,11 +506,19 @@ public final class SourceLedger extends SavedData {
     private static void onLeave(EntityLeaveLevelEvent ev) {
         if (!(ev.getEntity() instanceof ItemEntity item) || !(ev.getLevel() instanceof ServerLevel level)) return;
         Hit hit = LAST_HIT.remove(item);
+        BLAST.remove(item);
         Ruin ruin = ruin(item, level, hit != null && level.getGameTime() - hit.tick() <= 1 ? hit.source() : null);
         if (ruin == null) return;
         ItemStack stack = item.getItem();
         if (stack.isEmpty()) return;
-        release(level, item.position(), stack, ruin);
+        // целая капсула в огне не горит и от удара не бьётся: снятый там предмет не уничтожен, пропажу закроет правило призрака
+        if (ruin != Ruin.GONE && intact(stack)) return;
+        destroyed(level, item.position(), item.blockPosition(), stack, ruin);
+    }
+
+    /** Источник уничтожен: активность — в мир ({@link #release}), учтённый — из реестра с журналом и тревогой державшему. */
+    private static void destroyed(ServerLevel level, Vec3 at, BlockPos p, ItemStack stack, Ruin ruin) {
+        release(level, at, stack, ruin);
         UUID id = stack.get(SOURCE_ID.get());
         if (id == null) return;
         SourceLedger l = of(level.getServer());
@@ -409,7 +526,6 @@ public final class SourceLedger extends SavedData {
         if (e == null) return;
         l.setDirty();
         if (e.unseenSince >= 0) RadiationService.removeSource(level, e.at);
-        BlockPos p = item.blockPosition();
         PromptCritical.LOGGER.warn("Tracked source {} destroyed at {} {}", id, level.dimension().location(), p.toShortString());
         ServerPlayer owner = e.lastPlayer == null ? null : level.getServer().getPlayerList().getPlayer(e.lastPlayer);
         if (owner != null) {

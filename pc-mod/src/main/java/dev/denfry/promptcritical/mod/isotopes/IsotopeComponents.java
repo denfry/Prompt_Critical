@@ -1,14 +1,21 @@
 package dev.denfry.promptcritical.mod.isotopes;
 
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.config.ServerConfig;
 import dev.denfry.promptcritical.mod.environment.ActivityData;
+import dev.denfry.promptcritical.sim.isotopes.CapsuleForm;
+import dev.denfry.promptcritical.sim.isotopes.SealedCapsule;
 import dev.denfry.promptcritical.sim.isotopes.TargetMaterial;
 import io.netty.buffer.ByteBuf;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -21,7 +28,8 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * Компоненты изотопов (12 §12.13): {@code irradiation_target} — состояние мишени капсулы, {@code shielded_source} —
- * источник внутри защитного контейнера (дефектоскоп), {@code film_result} — что показала проявленная плёнка.
+ * источник внутри защитного контейнера (дефектоскоп), {@code source_spec} — капсула закрытого источника,
+ * {@code film_result} — что показала проявленная плёнка.
  */
 public final class IsotopeComponents {
     public static final DeferredRegister.DataComponents COMPONENTS =
@@ -89,6 +97,50 @@ public final class IsotopeComponents {
         }
     }
 
+    /**
+     * Капсула закрытого источника (12 §12.3.1): форма, целостность 0…1 (ниже {@link SealedCapsule#BREACH} — разрушена,
+     * содержимое в среде) и станция — последний легальный владелец (04d §4d.6.1) с её именем для подсказки. Нуклиды и
+     * активность — в {@link ActivityData}; заводской номер — метка {@link ActivityData#SOURCE_ID}, её источник получает
+     * при изготовлении.
+     */
+    public record SourceSpec(CapsuleForm capsule, double integrity, Optional<UUID> ownerStation, String ownerName) {
+        private static final Codec<CapsuleForm> FORM_CODEC = Codec.STRING.comapFlatMap(s -> {
+            for (CapsuleForm f : CapsuleForm.values()) if (f.name().equalsIgnoreCase(s)) return DataResult.success(f);
+            return DataResult.error(() -> "unknown capsule form " + s);
+        }, f -> f.name().toLowerCase(Locale.ROOT));
+        public static final Codec<SourceSpec> CODEC = RecordCodecBuilder.create(i -> i.group(
+                FORM_CODEC.fieldOf("capsule").forGetter(SourceSpec::capsule),
+                Codec.DOUBLE.optionalFieldOf("integrity", 1.0).forGetter(SourceSpec::integrity),
+                UUIDUtil.CODEC.optionalFieldOf("owner_station").forGetter(SourceSpec::ownerStation),
+                Codec.STRING.optionalFieldOf("owner_name", "").forGetter(SourceSpec::ownerName)).apply(i, SourceSpec::new));
+        public static final StreamCodec<ByteBuf, SourceSpec> STREAM_CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT.map(n -> CapsuleForm.values()[Math.floorMod(n, CapsuleForm.values().length)], CapsuleForm::ordinal),
+                SourceSpec::capsule, ByteBufCodecs.DOUBLE, SourceSpec::integrity,
+                ByteBufCodecs.optional(UUIDUtil.STREAM_CODEC), SourceSpec::ownerStation, ByteBufCodecs.STRING_UTF8, SourceSpec::ownerName,
+                SourceSpec::new);
+
+        public SourceSpec {
+            integrity = integrity > 1 ? 1 : integrity > 0 ? integrity : 0;
+        }
+
+        /** Новая целая капсула особой формы без владельца. */
+        public static SourceSpec special() {
+            return new SourceSpec(CapsuleForm.SPECIAL_FORM, 1, Optional.empty(), "");
+        }
+
+        public SourceSpec withIntegrity(double v) {
+            return new SourceSpec(capsule, v, ownerStation, ownerName);
+        }
+
+        public SourceSpec withOwner(UUID station, String name) {
+            return new SourceSpec(capsule, integrity, Optional.of(station), name);
+        }
+
+        public boolean breached() {
+            return SealedCapsule.breached(integrity);
+        }
+    }
+
     /** Проявленная плёнка: качество ({@link dev.denfry.promptcritical.sim.isotopes.Radiography.Film}), дефект, марка трубы. */
     public record FilmResult(int quality, int defectKind, String pipe) {
         public static final Codec<FilmResult> CODEC = RecordCodecBuilder.create(i -> i.group(
@@ -105,6 +157,9 @@ public final class IsotopeComponents {
     /** Источник в контейнере: та же активность, что у {@link ActivityData}, но излучает ослабленным защитой. */
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<ActivityData>> SHIELDED_SOURCE =
             COMPONENTS.registerComponentType("shielded_source", b -> b.persistent(ActivityData.CODEC).networkSynchronized(ActivityData.STREAM_CODEC));
+    /** Капсула закрытого источника и источника тепла РИТЭГ (12 §12.3.1). */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<SourceSpec>> SOURCE_SPEC =
+            COMPONENTS.registerComponentType("source_spec", b -> b.persistent(SourceSpec.CODEC).networkSynchronized(SourceSpec.STREAM_CODEC));
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<FilmResult>> FILM_RESULT =
             COMPONENTS.registerComponentType("film_result", b -> b.persistent(FilmResult.CODEC).networkSynchronized(FilmResult.STREAM_CODEC));
 
@@ -138,5 +193,10 @@ public final class IsotopeComponents {
 
     static double rtgDegradationPerYear() {
         return cfg(ServerConfig.ISOTOPES_RTG_TE_DEGRADATION_PER_YEAR, 0.03);
+    }
+
+    /** Порог удара капсулы особой формы, условные единицы урона (12 §12.5.6, §12.12). */
+    public static double capsuleImpactThreshold() {
+        return cfg(ServerConfig.ISOTOPES_CAPSULE_IMPACT_THRESHOLD, SealedCapsule.DEFAULT_IMPACT_THRESHOLD);
     }
 }

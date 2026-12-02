@@ -1,14 +1,22 @@
 package dev.denfry.promptcritical.mod.gametest;
 
+import com.mojang.authlib.GameProfile;
 import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.environment.ActivityData;
 import dev.denfry.promptcritical.mod.environment.RadiationService;
 import dev.denfry.promptcritical.mod.environment.SourceLedger;
+import dev.denfry.promptcritical.mod.isotopes.IsotopeComponents;
+import dev.denfry.promptcritical.mod.isotopes.IsotopeComponents.SourceSpec;
 import dev.denfry.promptcritical.mod.radiation.ContaminationService;
 import dev.denfry.promptcritical.mod.registry.PcItems;
+import dev.denfry.promptcritical.mod.station.StationRegistry;
+import dev.denfry.promptcritical.sim.isotopes.CapsuleForm;
+import dev.denfry.promptcritical.sim.journal.StationRecord;
 import dev.denfry.promptcritical.sim.radiation.Emitter;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
@@ -17,8 +25,11 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -122,6 +133,125 @@ public final class SourceLedgerGameTests {
         h.assertTrue(ContaminationService.surface(level, h.absolutePos(new BlockPos(5, 1, 5))).beta() > 0, "the floor under it is contaminated");
         boolean far = ContaminationService.surface(level, h.absolutePos(new BlockPos(8, 1, 5))).beta() > 0;
         h.assertTrue(far == wide, wide ? "an explosion throws it three blocks away" : "nothing three blocks away");
+        h.succeed();
+    }
+
+    // ------------------------------------------------------------------ капсула закрытого источника (12 §12.3.1, §12.5.6)
+
+    /** Закрытый источник Co-60 на 3,7 ТБк (100 Ки, дефектоскопический) в капсуле {@code spec}. */
+    private static ItemStack cobalt(long now, SourceSpec spec) {
+        ItemStack s = new ItemStack(PcItems.SEALED_SOURCE.get());
+        s.set(ActivityData.ACTIVITY.get(), new ActivityData(now, 1e-4, 8.9, Map.of(Emitter.CO60.name(), 3.7e12)));
+        s.set(IsotopeComponents.SOURCE_SPEC.get(), spec);
+        return s;
+    }
+
+    private static ItemEntity dropOnStone(GameTestHelper h, ItemStack stack) {
+        for (int x = 1; x <= 10; x++)
+            for (int z = 1; z <= 10; z++) h.setBlock(new BlockPos(x, 1, z), Blocks.STONE.defaultBlockState());
+        Vec3 at = h.absoluteVec(new Vec3(5.5, 2.2, 5.5));
+        ItemEntity drop = new ItemEntity(h.getLevel(), at.x, at.y, at.z, stack);
+        drop.setDeltaMovement(Vec3.ZERO);
+        h.getLevel().addFreshEntity(drop);
+        return drop;
+    }
+
+    private static boolean clean(GameTestHelper h, Vec3 where) {
+        ServerLevel level = h.getLevel();
+        return ContaminationService.surface(level, h.absolutePos(new BlockPos(5, 1, 5))).beta() == 0
+                && RadiationService.airReleaseBqS(level, where, Emitter.CO60) == 0;
+    }
+
+    /** Капсула особой формы проходит испытание на 800 °C: огонь, лава и кактус её не вскрывают и источник не уничтожают. */
+    @GameTest(template = LARGE)
+    public static void specialFormCapsuleOutlastsFireLavaAndCactus(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        ItemEntity drop = dropOnStone(h, cobalt(level.getGameTime(), SourceSpec.special()));
+        Vec3 where = drop.position();
+        for (DamageSource hit : List.of(level.damageSources().inFire(), level.damageSources().onFire(), level.damageSources().lava(),
+                level.damageSources().cactus()))
+            h.assertFalse(drop.hurt(hit, 1000), "the special-form capsule shrugs off " + hit.getMsgId());
+        h.assertFalse(drop.isRemoved() || drop.getItem().isEmpty(), "the source is still there");
+        SourceSpec spec = drop.getItem().get(IsotopeComponents.SOURCE_SPEC.get());
+        h.assertTrue(spec != null && spec.integrity() == 1, "fire and a cactus leave the capsule whole: " + spec);
+        h.assertTrue(clean(h, where), "nothing spilled and nothing went up");
+        drop.discard();
+        h.succeed();
+    }
+
+    /**
+     * Динамит вплотную бьёт на 57 единиц при пороге 50: капсула особой формы мнётся, но держит, и Co-60 остаётся
+     * внутри. Урон взрыва считается по ванильной формуле до удара.
+     */
+    @GameTest(template = LARGE)
+    public static void tntDentsASpecialFormCapsuleWithoutBreakingIt(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        ItemEntity drop = dropOnStone(h, cobalt(level.getGameTime(), SourceSpec.special()));
+        Vec3 where = drop.position();
+        level.explode(null, where.x, where.y, where.z, 4f, Level.ExplosionInteraction.NONE);
+        h.assertFalse(drop.isRemoved() || drop.getItem().isEmpty(), "the capsule survives a TNT blast next to it");
+        SourceSpec spec = drop.getItem().get(IsotopeComponents.SOURCE_SPEC.get());
+        h.assertTrue(spec != null && spec.integrity() < 1 && !spec.breached(), "dented but sealed: " + spec);
+        h.assertTrue(clean(h, where), "nothing spilled and nothing went up");
+        drop.discard();
+        h.succeed();
+    }
+
+    /** Капсула обычной формы огня не держит: первое же пламя её вскрывает, кобальт ложится на пол. */
+    @GameTest(template = LARGE)
+    public static void normalFormCapsuleBurnsOpen(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        ItemEntity drop = dropOnStone(h, cobalt(level.getGameTime(), new SourceSpec(CapsuleForm.NORMAL_FORM, 1, Optional.empty(), "")));
+        Vec3 where = drop.position();
+        drop.hurt(level.damageSources().inFire(), 1);
+        h.assertTrue(drop.isRemoved() || drop.getItem().isEmpty(), "nothing is left of the breached source");
+        h.assertTrue(ContaminationService.surface(level, h.absolutePos(new BlockPos(5, 1, 5))).beta() > 0, "its cobalt lies on the floor");
+        h.assertTrue(RadiationService.airReleaseBqS(level, where, Emitter.CO60) > 0, "a thousandth of it goes up with the smoke");
+        h.succeed();
+    }
+
+    /**
+     * Член станции, держащий источник без владельца на её территории, записывает станцию легальным владельцем
+     * (04d §4d.6.1); чужой источник прежнего владельца не теряет, посетитель без роли не присваивает ничего.
+     */
+    @GameTest(template = LARGE)
+    public static void stationMemberClaimsAnUnownedSource(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        long now = level.getGameTime();
+        StationRegistry reg = StationRegistry.of(level.getServer());
+        UUID owner = UUID.nameUUIDFromBytes("pc-gametest:source-owner".getBytes(StandardCharsets.UTF_8));
+        ChunkPos chunk = new ChunkPos(h.absolutePos(new BlockPos(5, 2, 5)));
+        StationRecord shadowed = reg.at(level.dimension(), chunk);
+        StationRecord st = StationRecord.create(UUID.randomUUID(), reg.uniqueName("gametest"), owner, reg.dimensionIndex(level.dimension()),
+                chunk.toLong(), now);
+        reg.put(st);
+        var boss = FakePlayerFactory.get(level, new GameProfile(owner, "source-boss"));
+        var visitor = FakePlayerFactory.get(level, new GameProfile(
+                UUID.nameUUIDFromBytes("pc-gametest:source-visitor".getBytes(StandardCharsets.UTF_8)), "source-visitor"));
+        try {
+            Vec3 at = h.absoluteVec(new Vec3(5.5, 2, 5.5));
+            boss.setPos(at.x, at.y, at.z);
+            visitor.setPos(at.x, at.y, at.z);
+            UUID elsewhere = UUID.randomUUID();
+            boss.getInventory().setItem(0, cobalt(now, SourceSpec.special()));
+            boss.getInventory().setItem(1, cobalt(now, SourceSpec.special().withOwner(elsewhere, "elsewhere")));
+            visitor.getInventory().setItem(0, cobalt(now, SourceSpec.special()));
+            SourceLedger.claim(level, boss);
+            SourceLedger.claim(level, visitor);
+            SourceSpec mine = boss.getInventory().getItem(0).get(IsotopeComponents.SOURCE_SPEC.get());
+            h.assertTrue(mine != null && mine.ownerStation().equals(Optional.of(st.stationId())) && st.name().equals(mine.ownerName()),
+                    "the station becomes the owner: " + mine);
+            SourceSpec other = boss.getInventory().getItem(1).get(IsotopeComponents.SOURCE_SPEC.get());
+            h.assertTrue(other != null && other.ownerStation().equals(Optional.of(elsewhere)), "a source of another station keeps its owner: " + other);
+            SourceSpec visitors = visitor.getInventory().getItem(0).get(IsotopeComponents.SOURCE_SPEC.get());
+            h.assertTrue(visitors != null && visitors.ownerStation().isEmpty(), "a visitor claims nothing: " + visitors);
+        } finally {
+            boss.getInventory().clearContent();
+            visitor.getInventory().clearContent();
+            reg.remove(st.stationId());
+            // станция соседнего теста на том же чанке: вернуть ей чанк, который перехватила наша
+            if (shadowed != null && reg.get(shadowed.stationId()) != null) reg.put(shadowed);
+        }
         h.succeed();
     }
 }
