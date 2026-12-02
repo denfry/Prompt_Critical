@@ -2298,6 +2298,34 @@ public final class PcBlocks {
     public static final DeferredBlock<DecorBlock> ROOM_SIGN_PUMP = decor("room_sign_pump", plate(), Spec.facing(), 2, 5, 15.5, 14, 11, 16);
     public static final DeferredBlock<DecorBlock> ROOM_SIGN_CONTROL = decor("room_sign_control", plate(), Spec.facing(), 2, 5, 15.5, 14, 11, 16);
 
+    // --- декор I2–I3 (11 §11.6.2): фальшпол, сэндвич-панели, трубная эстакада, защитные ворота ---
+    /**
+     * Фальшпол серверных и помещений АСУ: плиты 600 × 600 мм на стойках, под ними кабели и холодный воздух
+     * кондиционеров; перфорированные плиты (≈ 25 % живого сечения) ставят перед шкафами, чтобы воздух шёл к стойкам.
+     */
+    public static final DeferredBlock<PcBlock> RAISED_FLOOR = decorCube("raised_floor", MapColor.METAL, true);
+    public static final DeferredBlock<PcBlock> RAISED_FLOOR_SOLID = decorCube("raised_floor_solid", MapColor.METAL, true);
+    /** Сэндвич-панели современных цехов: два профилированных стальных листа с полимерным покрытием, между ними минвата. */
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL = decorPlain("sandwich_panel", sheet(MapColor.SNOW), Spec.of());
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL_GREY = decorPlain("sandwich_panel_grey", sheet(MapColor.COLOR_LIGHT_GRAY),
+            Spec.of());
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL_BLUE = decorPlain("sandwich_panel_blue", sheet(MapColor.COLOR_BLUE), Spec.of());
+    /**
+     * Опора трубной эстакады НПЗ и ГПЗ: стойка 4 × 4 пикселя с траверсой поперёк фасада наверху; трубы кладут на
+     * траверсы опор, поставленных в ряд. Форма — стойка и траверса, сбоку от стойки под траверсой свободно.
+     */
+    public static final DeferredBlock<DecorBlock> PIPE_RACK = decor("pipe_rack", sheet(MapColor.METAL), Spec.facing(),
+            6, 0, 6, 10, 16, 10, 0, 13, 6.5, 16, 16, 9.5);
+    /**
+     * Защитные ворота: стальная створка 2 × 2 м толщиной 0,5 м со штурвалом на фасаде; от якоря створка идёт по +x
+     * модели (на восток при фасаде на север, то есть влево, если смотреть на фасад) и вверх. Только декор, не
+     * открываются: рабочий шлюз гермооболочки — {@code containment_hatch} (04d). Поршень ворота не двигает, как и
+     * прочие многоклеточные блоки.
+     */
+    public static final DeferredBlock<DecorBlock> BLAST_DOOR_DECOR = decor("blast_door_decor",
+            sheet(MapColor.METAL).strength(5.0f, 6.0f).pushReaction(PushReaction.BLOCK),
+            Spec.facing().footprint(Footprint.of(Segment.box(0, 1, 0, 1, 0, 0))), 0, 0, 4, 32, 32, 12, 0, 30, 2, 32, 32, 14);
+
     // --- декор завода: электрооборудование и интерьер цеха ---
     public static final DeferredBlock<DecorBlock> ELECTRICAL_CABINET = decor("electrical_cabinet", sheet(MapColor.METAL), Spec.facing(), 0, 0, 0.5, 16, 16, 16);
     public static final DeferredBlock<DecorBlock> JUNCTION_BOX = decor("junction_box", sheet(MapColor.METAL), Spec.facing(), 3, 3, 14, 13, 13, 16);

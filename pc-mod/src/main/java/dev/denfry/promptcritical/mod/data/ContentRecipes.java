@@ -1,5 +1,6 @@
 package dev.denfry.promptcritical.mod.data;
 
+import com.simibubi.create.AllItems;
 import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.registry.PcBlocks;
 import dev.denfry.promptcritical.mod.registry.PcItems;
@@ -188,6 +189,30 @@ public final class ContentRecipes extends RecipeProvider {
         ShapelessRecipeBuilder.shapeless(RecipeCategory.DECORATIONS, PcBlocks.ROOM_SIGN_CONTROL.get())
                 .requires(PcBlocks.ROOM_SIGN.get()).requires(Items.REDSTONE)
                 .unlockedBy("has_sign", has(PcBlocks.ROOM_SIGN.get())).save(out, id("room_sign_control"));
+        // декор I2–I3 (11 §11.6.2): фальшпол — стальной лист Create на плите из камня, на стойках; перфорированную плиту
+        // пробивают из сплошной на камнерезе
+        ShapedRecipeBuilder.shaped(RecipeCategory.BUILDING_BLOCKS, PcBlocks.RAISED_FLOOR_SOLID.get(), 4)
+                .pattern("SS").pattern("CC").pattern("NN").define('S', AllItems.IRON_SHEET.get()).define('C', Items.SMOOTH_STONE_SLAB)
+                .define('N', Items.IRON_NUGGET)
+                .unlockedBy("has_iron_sheet", has(AllItems.IRON_SHEET.get())).save(out, id("raised_floor_solid"));
+        SingleItemRecipeBuilder.stonecutting(Ingredient.of(PcBlocks.RAISED_FLOOR_SOLID.get()), RecipeCategory.BUILDING_BLOCKS,
+                        PcBlocks.RAISED_FLOOR.get())
+                .unlockedBy("has_raised_floor", has(PcBlocks.RAISED_FLOOR_SOLID.get())).save(out, id("raised_floor_stonecutting"));
+        // сэндвич-панель: два листа Create, между ними утеплитель (минвату заменяет белая шерсть); серая и синяя — окраской
+        ShapedRecipeBuilder.shaped(RecipeCategory.BUILDING_BLOCKS, PcBlocks.SANDWICH_PANEL.get(), 4)
+                .pattern("S").pattern("W").pattern("S").define('S', AllItems.IRON_SHEET.get()).define('W', Items.WHITE_WOOL)
+                .unlockedBy("has_iron_sheet", has(AllItems.IRON_SHEET.get())).save(out, id("sandwich_panel"));
+        dyed(out, PcBlocks.SANDWICH_PANEL_GREY, PcBlocks.SANDWICH_PANEL.get(), Items.LIGHT_GRAY_DYE);
+        dyed(out, PcBlocks.SANDWICH_PANEL_BLUE, PcBlocks.SANDWICH_PANEL.get(), Items.BLUE_DYE);
+        // опора эстакады: стойка и траверса из двутавра на опорной плите
+        ShapedRecipeBuilder.shaped(RecipeCategory.DECORATIONS, PcBlocks.PIPE_RACK.get(), 4)
+                .pattern("BBB").pattern(" B ").pattern(" P ").define('B', PcItems.STEEL_BEAM.get()).define('P', PcItems.STEEL_PLATE.get())
+                .unlockedBy("has_steel_beam", has(PcItems.STEEL_BEAM.get())).save(out, id("pipe_rack"));
+        // защитные ворота: обшивка из стального листа, рама из блоков железа, в середине — дверь
+        ShapedRecipeBuilder.shaped(RecipeCategory.DECORATIONS, PcBlocks.BLAST_DOOR_DECOR.get())
+                .pattern("PBP").pattern("PDP").pattern("PBP").define('P', PcItems.STEEL_PLATE.get()).define('B', Items.IRON_BLOCK)
+                .define('D', Items.IRON_DOOR)
+                .unlockedBy("has_steel_plate", has(PcItems.STEEL_PLATE.get())).save(out, id("blast_door_decor"));
         // декор завода: электрооборудование и интерьер цеха
         ShapedRecipeBuilder.shaped(RecipeCategory.DECORATIONS, PcBlocks.ELECTRICAL_CABINET.get(), 1).pattern("III").pattern("IWI").pattern("III").define('I', Items.IRON_INGOT).define('W', PcItems.COPPER_WIRE.get())
                 .unlockedBy("has_item", has(PcItems.COPPER_WIRE.get())).save(out, id("electrical_cabinet"));
