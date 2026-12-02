@@ -2,6 +2,8 @@ package dev.denfry.promptcritical.sim.automation.sis;
 
 import dev.denfry.promptcritical.sim.core.StateReader;
 import dev.denfry.promptcritical.sim.core.StateWriter;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Логический блок ПАЗ (противоаварийной автоматической защиты, SIS по IEC 61511): три аналоговых датчика 4–20 мА,
@@ -42,6 +44,56 @@ public final class SisLogic {
     /** Состояние защиты для щита и журнала. */
     public enum State { NORMAL, TRIPPED, BYPASSED, OFF }
 
+    /** Глубина регистратора последовательности событий и журнала проверок (03d §3d.14.2: {@code getEventLog(n)}, n ≤ 256). */
+    public static final int SOE_SIZE = 256, PROOF_LOG_SIZE = 32;
+
+    /** Вид записи регистратора последовательности событий (SOE). */
+    public enum SoeKind { CHANNEL, TRIP, RESET, BYPASS, TEST, FAULT }
+
+    /** Состояние канала по 03d §3d.6.4; байпас и проверка у этого блока — состояния функции, а не канала. */
+    public enum ChannelState { OK, TRIP, FAULT }
+
+    /**
+     * Обнаруженный отказ канала по NAMUR NE 43 (03d §3d.14.7 {@code pc_sis_fault}): ток ниже 3,6 мА — обрыв линии,
+     * выше 20,8 мА — датчик сам выставил ток отказа или линия закорочена (обнаруженный опасный отказ, λ_DD).
+     */
+    public enum FaultKind { LINE_OPEN, DD }
+
+    /** Чем вызвано срабатывание: голосованием каналов или пропажей питания шкафа (fail-safe, §3d.6.4). */
+    public enum TripCause { VOTE, POWER_LOSS }
+
+    /**
+     * Запись регистратора. {@code t} — часы блока, с; {@code channel} — 0…2 или −1 (не канальное событие);
+     * {@code value} — ток канала, мА (CHANNEL, FAULT, TRIP по первопричине) или охват проверки 0…1 (TEST);
+     * {@code code} — порядковый номер {@link ChannelState} (CHANNEL), {@link TripCause} (TRIP), {@link FaultKind}
+     * (FAULT), {@link ProofResult} (TEST), 1/0 — байпас вкл/выкл (BYPASS) и сброс принят/запрещён (RESET);
+     * {@code step} — шаг проверки 03d §3d.6.8 (TEST), иначе 0.
+     */
+    public record SoeEntry(long seq, double t, SoeKind kind, int channel, double value, int code, int step) {
+        /** Расшифровка {@code code} строкой для журнала и Lua. */
+        public String detail() {
+            return switch (kind) {
+                case CHANNEL -> name(ChannelState.values(), code);
+                case TRIP -> name(TripCause.values(), code);
+                case FAULT -> name(FaultKind.values(), code);
+                case TEST -> name(ProofResult.values(), code);
+                case BYPASS -> code == 1 ? "ON" : "OFF";
+                case RESET -> code == 1 ? "ACCEPTED" : "DENIED";
+            };
+        }
+
+        private static String name(Enum<?>[] values, int code) {
+            return code >= 0 && code < values.length ? values[code].name() : "UNKNOWN";
+        }
+    }
+
+    /**
+     * Запись журнала проверок (03d §3d.14.2 {@code getProofTests}): кто и когда закрыл проверку, итог, охват — доля
+     * каналов схемы, прошедших имитацию, и маска каналов, где найден отказ.
+     */
+    public record ProofRecord(double t, String by, ProofResult result, double coverage, int findings) {
+    }
+
     private boolean tripped, bypass;
     private double bypassS;
     private int trips;
@@ -50,6 +102,23 @@ public final class SisLogic {
     private double sinceTestH;
     private int proofTests, proofTestsOnTime, testedMask, failedMask;
     private boolean testing;
+    // регистратор последовательности событий и журнал проверок (03d §3d.14.2)
+    private double clockS;
+    private long soeSeq;
+    private final double[] soeT = new double[SOE_SIZE], soeValue = new double[SOE_SIZE];
+    private final int[] soeKind = new int[SOE_SIZE], soeChannel = new int[SOE_SIZE], soeCode = new int[SOE_SIZE],
+            soeStep = new int[SOE_SIZE];
+    /** Состояние канала ({@link ChannelState}) и момент, когда он ушёл из OK, с часов блока (NaN — в норме). */
+    private final int[] chState = new int[CHANNELS];
+    private final double[] chOnsetS = {Double.NaN, Double.NaN, Double.NaN};
+    private int firstOut = -1;
+    private boolean resetPrev;
+    /** n схемы последнего шага — для охвата при прерывании проверки. */
+    private int votingN = CHANNELS;
+    private int proofLogged;
+    private final double[] proofT = new double[PROOF_LOG_SIZE], proofCoverage = new double[PROOF_LOG_SIZE];
+    private final int[] proofResult = new int[PROOF_LOG_SIZE], proofFindings = new int[PROOF_LOG_SIZE];
+    private final String[] proofBy = new String[PROOF_LOG_SIZE];
 
     /**
      * Шаг логики. {@code ma} — токи каналов (используются первые {@code voting.n}); {@code high} — защита по
@@ -57,8 +126,16 @@ public final class SisLogic {
      * должно быть под током (процесс разрешён).
      */
     public boolean step(double dtS, boolean powered, double[] ma, Voting voting, boolean high, double setpointMa, boolean reset) {
+        clockS += dtS;
+        votingN = voting.n;
+        boolean resetEdge = reset && !resetPrev;
+        resetPrev = reset;
         if (!powered) {
-            tripped = true; // питание пропало — защита сработала и останется сработавшей до квитирования
+            if (!tripped) { // питание пропало — защита сработала и останется сработавшей до квитирования
+                tripped = true;
+                firstOut = -1;
+                log(SoeKind.TRIP, -1, 0, TripCause.POWER_LOSS.ordinal(), 0);
+            }
             return false;
         }
         int votes = 0;
@@ -73,18 +150,55 @@ public final class SisLogic {
             if (i < voting.n) {
                 if (fault || demand) votes++;
                 if (fault || !clear) allClear = false;
+                trackChannel(i, x, fault, demand, clear);
             }
         }
         if (votes >= voting.k && !tripped) {
             tripped = true;
             if (!bypass) trips++;
+            firstOut = pickFirstOut(voting.n);
+            log(SoeKind.TRIP, firstOut, firstOut >= 0 ? ma[firstOut] : 0, TripCause.VOTE.ordinal(), 0);
         }
-        if (reset && tripped && allClear) tripped = false;
+        if (reset && tripped && allClear) {
+            tripped = false;
+            firstOut = -1;
+            log(SoeKind.RESET, -1, 0, 1, 0);
+        } else if (resetEdge && tripped) {
+            log(SoeKind.RESET, -1, 0, 0, 0); // «сброс запрещён»: условие ещё есть (§3d.6.4)
+        }
         if (bypass) bypassS += dtS;
         return !tripped || bypass;
     }
 
+    /**
+     * Смена состояния канала для регистратора: в TRIP — по уставке, обратно в OK — только за гистерезисом
+     * {@link #RETURN_MA}, чтобы шум у уставки не забивал журнал; FAULT — ток вне 3,6…20,8 мА (NE 43).
+     */
+    private void trackChannel(int i, double ma, boolean fault, boolean demand, boolean clear) {
+        int prev = chState[i];
+        int now = fault ? ChannelState.FAULT.ordinal()
+                : demand || prev == ChannelState.TRIP.ordinal() && !clear ? ChannelState.TRIP.ordinal() : ChannelState.OK.ordinal();
+        if (now == prev) return;
+        chState[i] = now;
+        if (prev == ChannelState.OK.ordinal()) chOnsetS[i] = clockS;
+        else if (now == ChannelState.OK.ordinal()) chOnsetS[i] = Double.NaN;
+        log(SoeKind.CHANNEL, i, ma, now, 0);
+        if (now == ChannelState.FAULT.ordinal())
+            log(SoeKind.FAULT, i, ma, (ma > FAULT_HIGH_MA ? FaultKind.DD : FaultKind.LINE_OPEN).ordinal(), 0);
+    }
+
+    /** Первопричина среди голосующих каналов: тот, что раньше всех ушёл из нормы (при равенстве — меньший номер). */
+    private int pickFirstOut(int n) {
+        int best = -1;
+        for (int i = 0; i < n; i++) {
+            if (!(channelFault[i] || channelDemand[i]) || Double.isNaN(chOnsetS[i])) continue;
+            if (best < 0 || chOnsetS[i] < chOnsetS[best]) best = i;
+        }
+        return best;
+    }
+
     public void setBypass(boolean on) {
+        if (on != bypass) log(SoeKind.BYPASS, -1, 0, on ? 1 : 0, 0);
         bypass = on;
     }
 
@@ -141,7 +255,9 @@ public final class SisLogic {
         /** Имитация не прошла: канал в отказе по NE 43 — найден отказ, функция деградирована до ремонта. */
         CHANNEL_FAILED,
         /** Каналы проверены, но голосов имитации меньше k — логика не сработала бы. */
-        LOGIC_NOT_SEEN
+        LOGIC_NOT_SEEN,
+        /** Проверку прервали без подписи; t_test не обнулено. */
+        ABORTED
     }
 
     /** Время физики с последней полной проверки, ч (растёт в SLOW: k_slow ч физики на час игры). */
@@ -183,26 +299,30 @@ public final class SisLogic {
 
     /** Шаг 1: начать проверку — функция должна быть в байпасе, иначе имитация остановит процесс. */
     public ProofResult startProofTest() {
-        if (!bypass) return ProofResult.NEEDS_BYPASS;
+        if (!bypass) return logTest(1, -1, ProofResult.NEEDS_BYPASS, 0);
         testing = true;
         testedMask = 0;
         failedMask = 0;
-        return ProofResult.OK;
+        return logTest(1, -1, ProofResult.OK, 0);
     }
 
     /**
      * Шаги 2–3: имитация срабатывания на канале {@code ch} (тест петли коммуникатором). Исправный канал отзывается
-     * голосом за останов; канал в отказе по NE 43 (обрыв, КЗ, выход за шкалу) — найденный отказ.
+     * голосом за останов; канал в отказе по NE 43 (обрыв, КЗ, выход за шкалу) — найденный отказ. Когда имитацией
+     * набрано k голосов, в регистратор ложится и шаг 3 — логика сработала бы.
      */
     public ProofResult testChannel(int ch, Voting v) {
-        if (!testing) return ProofResult.NOT_TESTING;
-        if (!bypass) return ProofResult.NEEDS_BYPASS;
+        if (!testing) return logTest(2, ch, ProofResult.NOT_TESTING, 0);
+        if (!bypass) return logTest(2, ch, ProofResult.NEEDS_BYPASS, coverage(v.n));
         if (ch < 0 || ch >= v.n) return ProofResult.OK;
         if (channelFault[ch]) {
             failedMask |= 1 << ch;
-            return ProofResult.CHANNEL_FAILED;
+            return logTest(2, ch, ProofResult.CHANNEL_FAILED, coverage(v.n));
         }
+        int all = (1 << v.n) - 1, before = Integer.bitCount(testedMask & all);
         testedMask |= 1 << ch;
+        logTest(2, ch, ProofResult.OK, coverage(v.n));
+        if (before < v.k && Integer.bitCount(testedMask & all) >= v.k) logTest(3, -1, ProofResult.OK, coverage(v.n));
         return ProofResult.OK;
     }
 
@@ -212,26 +332,127 @@ public final class SisLogic {
      * @param intervalH интервал проверки T, ч физики — для отметки «в срок»
      */
     public ProofResult signProofTest(Voting v, double intervalH) {
-        if (!testing) return ProofResult.NOT_TESTING;
-        if (bypass) return ProofResult.BYPASS_STILL_ON;
-        if (failedMask != 0) return ProofResult.CHANNEL_FAILED;
+        return signProofTest(v, intervalH, null);
+    }
+
+    /** Шаг 5 с подписью {@code by} (имя игрока; {@code null} — без подписи) в журнале проверок. */
+    public ProofResult signProofTest(Voting v, double intervalH, String by) {
+        if (!testing) return logTest(5, -1, ProofResult.NOT_TESTING, 0);
+        double cov = coverage(v.n);
+        if (bypass) return logTest(5, -1, ProofResult.BYPASS_STILL_ON, cov);
+        if (failedMask != 0) return logTest(5, -1, ProofResult.CHANNEL_FAILED, cov);
         int all = (1 << v.n) - 1;
-        if ((testedMask & all) != all) return ProofResult.CHANNELS_UNTESTED;
-        if (Integer.bitCount(testedMask & all) < v.k) return ProofResult.LOGIC_NOT_SEEN;
+        if ((testedMask & all) != all) return logTest(5, -1, ProofResult.CHANNELS_UNTESTED, cov);
+        if (Integer.bitCount(testedMask & all) < v.k) return logTest(5, -1, ProofResult.LOGIC_NOT_SEEN, cov);
         boolean onTime = !proofTestOverdue(intervalH);
+        ProofResult r = onTime ? ProofResult.PASSED_ON_TIME : ProofResult.PASSED_LATE;
+        recordProof(r, cov, 0, by);
         testing = false;
         testedMask = 0;
         sinceTestH = 0;
         proofTests++;
         if (onTime) proofTestsOnTime++;
-        return onTime ? ProofResult.PASSED_ON_TIME : ProofResult.PASSED_LATE;
+        return logTest(5, -1, r, cov);
     }
 
     /** Прервать проверку без подписи. */
     public void abortProofTest() {
+        abortProofTest(null);
+    }
+
+    /**
+     * Прервать проверку. Если она уже нашла отказ, это её итог: запись {@link ProofResult#CHANNEL_FAILED} с маской
+     * найденного ложится в журнал проверок за подписью {@code by}, а t_test не обнуляется.
+     */
+    public void abortProofTest(String by) {
+        if (testing) {
+            double cov = coverage(votingN);
+            if (failedMask != 0) recordProof(ProofResult.CHANNEL_FAILED, cov, failedMask, by);
+            logTest(5, -1, ProofResult.ABORTED, cov);
+        }
         testing = false;
         testedMask = 0;
         failedMask = 0;
+    }
+
+    /** Доля каналов схемы из {@code n}, прошедших имитацию (исправными или с найденным отказом), 0…1. */
+    private double coverage(int n) {
+        int all = (1 << n) - 1;
+        return n <= 0 ? 0 : Integer.bitCount((testedMask | failedMask) & all) / (double) n;
+    }
+
+    private ProofResult logTest(int step, int ch, ProofResult r, double coverage) {
+        log(SoeKind.TEST, ch, coverage, r.ordinal(), step);
+        return r;
+    }
+
+    private void recordProof(ProofResult r, double coverage, int findings, String by) {
+        int i = proofLogged % PROOF_LOG_SIZE;
+        proofT[i] = clockS;
+        proofResult[i] = r.ordinal();
+        proofCoverage[i] = coverage;
+        proofFindings[i] = findings;
+        proofBy[i] = by == null ? "" : by;
+        proofLogged++;
+    }
+
+    /** Последние {@code n} (≤ {@link #PROOF_LOG_SIZE}) записей журнала проверок, от старых к новым. */
+    public List<ProofRecord> proofHistory(int n) {
+        int have = Math.min(proofLogged, PROOF_LOG_SIZE), take = Math.max(0, Math.min(n, have));
+        List<ProofRecord> out = new ArrayList<>(take);
+        for (int k = proofLogged - take; k < proofLogged; k++) {
+            int i = k % PROOF_LOG_SIZE;
+            out.add(new ProofRecord(proofT[i], proofBy[i], ProofResult.values()[proofResult[i]], proofCoverage[i], proofFindings[i]));
+        }
+        return out;
+    }
+
+    // ---------------------------------------------------------------- регистратор последовательности событий
+
+    private void log(SoeKind kind, int ch, double value, int code, int step) {
+        int i = (int) (soeSeq % SOE_SIZE);
+        soeT[i] = clockS;
+        soeKind[i] = kind.ordinal();
+        soeChannel[i] = ch;
+        soeValue[i] = value;
+        soeCode[i] = code;
+        soeStep[i] = step;
+        soeSeq++;
+    }
+
+    /** Часы блока, с: сумма шагов {@link #step}; время записей регистратора и журнала проверок. */
+    public double clockS() {
+        return clockS;
+    }
+
+    /** Сколько записей легло в регистратор за всё время; номер следующей записи. */
+    public long soeSeq() {
+        return soeSeq;
+    }
+
+    /** Запись с номером {@code seq}; {@code null} — её ещё нет или она вытеснена (буфер на {@link #SOE_SIZE}). */
+    public SoeEntry soe(long seq) {
+        if (seq < 0 || seq >= soeSeq || seq < soeSeq - SOE_SIZE) return null;
+        int i = (int) (seq % SOE_SIZE);
+        return new SoeEntry(seq, soeT[i], SoeKind.values()[soeKind[i]], soeChannel[i], soeValue[i], soeCode[i], soeStep[i]);
+    }
+
+    /** Последние {@code n} (≤ {@link #SOE_SIZE}) записей регистратора, от старых к новым. */
+    public List<SoeEntry> eventLog(int n) {
+        int take = (int) Math.max(0, Math.min(n, Math.min(soeSeq, SOE_SIZE)));
+        List<SoeEntry> out = new ArrayList<>(take);
+        for (long k = soeSeq - take; k < soeSeq; k++) out.add(soe(k));
+        return out;
+    }
+
+    /** Канал-первопричина последнего срабатывания (0…2); −1 — не сработала или сработала от пропажи питания. */
+    public int firstOut() {
+        return firstOut;
+    }
+
+    /** Состояние канала для регистратора, с гистерезисом возврата. */
+    public ChannelState channelState(int i) {
+        return ChannelState.values()[chState[i]];
     }
 
     // ---------------------------------------------------------------- надёжность
@@ -301,6 +522,51 @@ public final class SisLogic {
         w.putBoolean("testing", testing);
         w.putInt("tested_mask", testedMask);
         w.putInt("failed_mask", failedMask);
+        w.putDouble("clock_s", clockS);
+        w.putInts("ch_state", chState, CHANNELS);
+        w.putDoubles("ch_onset_s", chOnsetS, CHANNELS);
+        w.putInt("first_out", firstOut);
+        w.putBoolean("reset_prev", resetPrev);
+        // регистратор и журнал — в хронологическом порядке, только занятая часть кольца
+        int n = (int) Math.min(soeSeq, SOE_SIZE);
+        double[] t = new double[n], v = new double[n];
+        int[] kind = new int[n], ch = new int[n], code = new int[n], step = new int[n];
+        for (int j = 0; j < n; j++) {
+            int i = (int) ((soeSeq - n + j) % SOE_SIZE);
+            t[j] = soeT[i];
+            v[j] = soeValue[i];
+            kind[j] = soeKind[i];
+            ch[j] = soeChannel[i];
+            code[j] = soeCode[i];
+            step[j] = soeStep[i];
+        }
+        w.beginObject("soe");
+        w.putLong("seq", soeSeq);
+        w.putDoubles("t", t, n);
+        w.putDoubles("value", v, n);
+        w.putInts("kind", kind, n);
+        w.putInts("channel", ch, n);
+        w.putInts("code", code, n);
+        w.putInts("step", step, n);
+        w.endObject();
+        int m = Math.min(proofLogged, PROOF_LOG_SIZE);
+        double[] pt = new double[m], pc = new double[m];
+        int[] pr = new int[m], pf = new int[m];
+        w.beginObject("proof_log");
+        w.putInt("count", proofLogged);
+        for (int j = 0; j < m; j++) {
+            int i = (proofLogged - m + j) % PROOF_LOG_SIZE;
+            pt[j] = proofT[i];
+            pc[j] = proofCoverage[i];
+            pr[j] = proofResult[i];
+            pf[j] = proofFindings[i];
+            w.putString("by" + j, proofBy[i]);
+        }
+        w.putDoubles("t", pt, m);
+        w.putDoubles("coverage", pc, m);
+        w.putInts("result", pr, m);
+        w.putInts("findings", pf, m);
+        w.endObject();
     }
 
     public void load(StateReader r) {
@@ -314,5 +580,52 @@ public final class SisLogic {
         testing = r.optInt("testing", 0) != 0;
         testedMask = r.optInt("tested_mask", 0);
         failedMask = r.optInt("failed_mask", 0);
+        clockS = r.optDouble("clock_s", 0);
+        firstOut = r.optInt("first_out", -1);
+        resetPrev = r.optInt("reset_prev", 0) != 0;
+        int[] cs = r.has("ch_state") ? r.getInts("ch_state") : new int[0];
+        double[] co = r.has("ch_onset_s") ? r.getDoubles("ch_onset_s") : new double[0];
+        for (int i = 0; i < CHANNELS; i++) {
+            chState[i] = i < cs.length ? Math.floorMod(cs[i], ChannelState.values().length) : ChannelState.OK.ordinal();
+            chOnsetS[i] = i < co.length ? co[i] : Double.NaN;
+        }
+        soeSeq = 0;
+        if (r.has("soe")) {
+            r.beginObject("soe");
+            double[] t = r.getDoubles("t"), v = r.getDoubles("value");
+            int[] kind = r.getInts("kind"), ch = r.getInts("channel"), code = r.getInts("code"), step = r.getInts("step");
+            int n = Math.min(SOE_SIZE, Math.min(Math.min(t.length, v.length),
+                    Math.min(Math.min(kind.length, ch.length), Math.min(code.length, step.length))));
+            long seq = r.optLong("seq", n);
+            soeSeq = n == SOE_SIZE ? Math.max(n, seq) : n; // неполное кольцо: номер следующей записи — их число
+            for (int j = 0; j < n; j++) {
+                int i = (int) ((soeSeq - n + j) % SOE_SIZE);
+                soeT[i] = t[j];
+                soeValue[i] = v[j];
+                soeKind[i] = Math.floorMod(kind[j], SoeKind.values().length);
+                soeChannel[i] = ch[j];
+                soeCode[i] = code[j];
+                soeStep[i] = step[j];
+            }
+            r.endObject();
+        }
+        proofLogged = 0;
+        if (r.has("proof_log")) {
+            r.beginObject("proof_log");
+            double[] t = r.getDoubles("t"), c = r.getDoubles("coverage");
+            int[] res = r.getInts("result"), f = r.getInts("findings");
+            int m = Math.min(PROOF_LOG_SIZE, Math.min(Math.min(t.length, c.length), Math.min(res.length, f.length)));
+            int count = r.optInt("count", m);
+            proofLogged = m == PROOF_LOG_SIZE ? Math.max(m, count) : m;
+            for (int j = 0; j < m; j++) {
+                int i = (proofLogged - m + j) % PROOF_LOG_SIZE;
+                proofT[i] = t[j];
+                proofCoverage[i] = c[j];
+                proofResult[i] = Math.floorMod(res[j], ProofResult.values().length);
+                proofFindings[i] = f[j];
+                proofBy[i] = r.optString("by" + j, "");
+            }
+            r.endObject();
+        }
     }
 }

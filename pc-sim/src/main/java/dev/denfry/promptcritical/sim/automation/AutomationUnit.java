@@ -433,6 +433,21 @@ public final class AutomationUnit {
         return sis;
     }
 
+    /**
+     * Другой блок на цепи клеммы {@code terminal} — первый по id, чтобы ответ не зависел от порядка обхода;
+     * {@code null} — клемма не подключена или на цепи только этот блок. Для ПАЗ — что стоит на выходе (03d §3d.14.2,
+     * {@code target} в {@code getEffects}).
+     */
+    public AutomationUnit peerOn(int terminal) {
+        long net = nets[terminal];
+        if (net == NO_NET || owner == null) return null;
+        for (AutomationUnit x : owner.units()) {
+            if (x == this) continue;
+            for (long n : x.nets) if (n == net) return x;
+        }
+        return null;
+    }
+
     /** Ток канала ПАЗ {@code i} на последнем шаге, мА. */
     public double sisChannelMa(int i) {
         return sisMa[i];
