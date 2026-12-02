@@ -3,10 +3,12 @@ package dev.denfry.promptcritical.mod.gametest;
 import com.simibubi.create.AllBlocks;
 import com.simibubi.create.content.kinetics.motor.CreativeMotorBlockEntity;
 import dev.denfry.promptcritical.mod.PromptCritical;
+import dev.denfry.promptcritical.mod.environment.Terrain;
 import dev.denfry.promptcritical.mod.grid.ConsumerBlockEntity;
 import dev.denfry.promptcritical.mod.grid.ShaftGeneratorBlockEntity;
 import dev.denfry.promptcritical.mod.powerhouse.WindTurbineBlockEntity;
 import dev.denfry.promptcritical.mod.registry.PcBlocks;
+import dev.denfry.promptcritical.sim.environment.Orography;
 import dev.denfry.promptcritical.sim.grid.ConsumerUnit;
 import dev.denfry.promptcritical.sim.grid.GeneratorUnit;
 import dev.denfry.promptcritical.sim.grid.WindTurbineUnit;
@@ -15,6 +17,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -107,5 +111,41 @@ public final class WindGameTests {
                     h.assertTrue(h.getBlockState(WT).getValue(dev.denfry.promptcritical.mod.block.PcProperties.RUNNING), "running lamp");
                 })
                 .thenSucceed();
+    }
+
+    /**
+     * Рельеф для ветра по карте высот (GDD 15 §15.1.2): ровная площадка — ровная местность без ускорения; насыпанный
+     * хребет север—юг (гребень 3 блока шириной на 6 выше площадки, плечи на 3) — хребет с ускорением, а средняя земля
+     * с наветренной стороны при ветре вдоль хребта выше, чем при ветре поперёк. Лучи и круг укорочены до 5 и 3 блоков,
+     * чтобы не выходить за расчищенную площадку теста.
+     */
+    @GameTest(template = LARGE)
+    public static void ridgeClassifiedAndSpeedsUp(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos centre = h.absolutePos(new BlockPos(6, 0, 6));
+        double ground = Terrain.groundY(level, centre.getX(), centre.getZ());
+        h.assertTrue(!Double.isNaN(ground), "test pad is loaded");
+        int g0 = (int) ground - h.absolutePos(BlockPos.ZERO).getY(); // отметка площадки в координатах теста
+
+        Orography.Survey flat = Terrain.survey(level, new BlockPos(centre.getX(), (int) ground, centre.getZ()), 5);
+        h.assertTrue(flat.relief() == Orography.Relief.FLAT && flat.factor() == 1, "flat pad: " + flat);
+
+        for (int x = 0; x < 12; x++) {
+            int rise = Math.abs(x - 6) <= 1 ? 6 : Math.abs(x - 6) == 2 ? 3 : 0;
+            for (int z = 0; z < 12; z++)
+                for (int y = 0; y < rise; y++) h.setBlock(new BlockPos(x, g0 + y, z), Blocks.STONE);
+        }
+        BlockPos crest = h.absolutePos(new BlockPos(6, g0 + 6, 6));
+        Orography.Survey ridge = Terrain.survey(level, crest, 5);
+        h.assertTrue(ridge.relief() == Orography.Relief.RIDGE, "ridge expected: " + ridge);
+        h.assertTrue(Math.abs(ridge.hillHeightM() - 6) < 0.01, "ridge rises 6 m: " + ridge);
+        h.assertTrue(ridge.factor() > 1.5 && ridge.factor() <= 1 + Orography.MAX_SPEED_UP + 1e-9,
+                "the wind speeds up over the ridge, capped at +80 %: " + ridge.factor());
+
+        double along = Terrain.upwindMeanGroundY(level, crest, 0, 3) - ground; // ветер с севера — вдоль гребня
+        double across = Terrain.upwindMeanGroundY(level, crest, Math.PI / 2, 3) - ground; // с востока — поперёк
+        h.assertTrue(along > across + 1, String.format(java.util.Locale.ROOT,
+                "upwind ground along the ridge %.2f m, across %.2f m", along, across));
+        h.succeed();
     }
 }

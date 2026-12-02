@@ -13,6 +13,8 @@ The wind carries ½·ρ·A·V³ through the rotor: at 8 m/s that is about 220 kW
 
 Wind depends on where you are. The ground slows it down over grass and forest, so at hub height it blows harder than at 10 m, and hardest over water and bare steppe. Over forest the wind at hub height is about a tenth weaker, and since power goes with the cube of the speed, a fifth of the output is gone. Gusts and lulls come every half a minute or so, while a strong wind lasts for days as a cyclone passes.
 
+The ground that counts is the ground the wind comes over, not the foot of the tower. The unit takes the mean ground level in a circle of radius 32 blocks on the windward side, so on a rise above a plain the hub stands higher in the wind than its 30 m, and in a hollow lower. A hill does more than that: the air squeezed over the top speeds up. Taylor and Lee (1984) put the gain at 2·H/L over a long ridge, 1.6·H/L over a lone hill and 0.8·H/L at the edge of an escarpment, where H is how far the top rises above the land around it and L is how far from the top the slope is down to half that height. A ridge 20 m high with its half-height 100 m out gives 40 % more wind and, below rated wind, nearly three times the power. Steeper slopes give no more than +80 %: the flow tears away from them. The unit looks over the land along eight lines of 64 blocks when it starts and every five minutes after, and the panel shows the result under the lamps.
+
 ## How it runs
 
 The generator is an induction machine. The rotor drives it through the gearbox a little faster than its synchronous 600 rpm, the slip goes negative, and the machine pushes power into the grid. It also draws reactive power from the grid to magnetise itself, so a capacitor bank nearby takes that load off the station.
