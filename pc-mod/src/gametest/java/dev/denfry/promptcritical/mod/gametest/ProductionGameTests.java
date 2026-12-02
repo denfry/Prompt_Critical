@@ -267,6 +267,8 @@ public final class ProductionGameTests {
                     WellheadBlockEntity w = h.getBlockEntity(WELL);
                     h.assertTrue(w.well().mode() == ProductionWell.Mode.KILLED, "killed: " + w.well().mode() + ", "
                             + w.well().killM3() + " of " + w.well().boreVolumeM3() + " m3");
+                    // столб держит пласт раньше, чем ствол полон: агрегат докачивает объём ствола и только потом встаёт
+                    h.assertFalse(w.killing(), "kill pump still filling the bore: " + w.well().killM3() + " of " + w.well().boreVolumeM3() + " m3");
                 })
                 .thenExecute(() -> {
                     WellheadBlockEntity w = h.getBlockEntity(WELL);
