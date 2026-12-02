@@ -36,6 +36,72 @@
 //   top face of (-1, 4, 4) at (-10, 80, 76) and of (1, 4, 4) at (26, 80, 76). Partial door (slides z 0..-24 when
 //   removed; stored -16 y).
 (function () {
+  // ------------------------------------------------------------ painters of the art restyle (4 px per model unit)
+  // PCART.relief carries the height field and the lighting; the helpers below are the marks that machine paint and
+  // sheet metal share: round dents, runs of oil and rust from a bolt or a chip, brush streaks, chipped enamel.
+  const RL = (() => {
+    const { rng } = PCART, { fbm, field, bake, shade } = PCART.relief;
+    const wd = (d, n) => d - n * Math.round(d / n);
+    function dab(F, cx, cy, rad, v) {
+      const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+      for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+        const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+        if (q < 1) F.add(x, y, v * (1 - q * q));
+      }
+    }
+    function smear(F, x, y, len, wid, v, r) {
+      for (let t = 0; t < len; t += 0.7) {
+        const w = wid * (1 - 0.4 * t / len);
+        dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+        if (r() < 0.12) x += (r() - 0.5) * 1.4;
+      }
+    }
+    const streaks = (r, w, h, g, sx) => { const n = PCART.vnoise(r, w / sx, h, g); return (x, y) => n(x / sx, y); };
+    // Paint knocked off in flakes: 2 inside (bare metal), 1 on the rim (primer), 0 on the paint.
+    function chips(W, list, seed) {
+      const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+      return (x, y) => {
+        let k = 0;
+        for (const [cx, cy, s] of list) {
+          const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+          if (d < 1) return 2;
+          if (d < 1.45) k = 1;
+        }
+        return k;
+      };
+    }
+    // Enamel over cast or rolled metal: the faint wave of the filler, orange peel, a few flakes knocked through the
+    // primer with rust bleeding out of the bare metal and running down, oil weeping in dark runs, brush furrows when
+    // o.brush. o: chips (count), oil (runs), rust (0..1), gloss, primer, sand (casting tooth amplitude).
+    function enamel(W, seed, base, o = {}) {
+      const s = W / 64, r = rng(seed), H = field(W, W), R = field(W, W), G = field(W, W);
+      const wave = fbm(seed + 1, W, W, [W / 2, W / 4], [1, 0.5]), peel = fbm(seed + 2, W, W, [W / 8, W / 16], [1, 0.8]);
+      const tint = fbm(seed + 3, W, W, [W / 4, W / 8, W / 16], [1, 0.6, 0.3]), brush = streaks(r, W, W, 2, 8), sand = fbm(seed + 4, W, W, [W / 2], [1]);
+      const fl = [], nch = o.chips == null ? 4 : o.chips;
+      for (let i = 0; i < nch; i++) {
+        const sz = (0.9 + r() * r() * 1.8) * s, cx = r() * W, cy = r() * W;
+        fl.push([cx, cy, sz]);
+        if (o.rust !== 0) { dab(R, cx, cy, sz * 2.2, 0.5); smear(R, cx, cy + sz, (5 + r() * 9) * s, 0.6 + sz * 0.4, 0.9, r); }
+      }
+      for (let i = 0; i < (o.oil || 0); i++) smear(G, r() * W, r() * W, (10 + r() * 18) * s, (1 + r()) * s, 1.1, r);
+      const chip = chips(W, fl, seed + 5), primer = o.primer || [122, 118, 110], bare = [106, 102, 98];
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const k = chip(x, y);
+        H.set(x, y, wave(x, y) * 0.8 + peel(x, y) * 0.18 + (o.brush ? (brush(x, y) - 0.5) * 0.3 : 0) + sand(x, y) * (o.sand || 0) - (k ? 0.8 : 0) - (k === 2 ? 0.3 : 0));
+      }
+      return bake(H, (x, y) => {
+        const k = chip(x, y);
+        let c = k === 2 ? bare : k === 1 ? primer : shade(base, (1 + tint(x, y) * 0.1) * (1 + wave(x, y) * 0.04));
+        const rust = Math.min(1, R.at(x, y));
+        if (rust > 0.05) c = mix2(c, [116, 62, 36], rust * (k === 2 ? 0.6 : 0.4));
+        const g = Math.min(1, G.at(x, y));
+        if (g > 0.05) c = mix2(shade(c, 1 - 0.18 * g), [60, 50, 34], 0.15 * g);
+        return c;
+      }, 0.8, { gloss: o.gloss == null ? 0.2 : o.gloss, cavity: 0.12 });
+    }
+    const mix2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    return { wd, dab, smear, streaks, chips, enamel, mix2 };
+  })();
   const MAT = Object.assign({}, PCVV.MAT, {
     frame: { tex: 'plant/structure', P: 16 }, blue: { tex: 'plant/blue', P: 16 },
     hc: { tex: 'radprot/heavy_concrete', P: 16 }, lead: { tex: 'radprot/lead_brick', P: 16 },
@@ -44,71 +110,114 @@
   });
   const mk = (p) => Object.assign(new PCART.Model(MAT, { pl: PCVV.ATLAS.pl }), { particle: p || 'vver/paint' });
 
-  // ------------------------------------------------------------------ textures (32 px per block)
+  // ------------------------------------------------------------------ textures (64 px per block)
   function paint(root) {
-    const { img, put, get, add, mix, rng, grain, rect, writePng } = PCART;
+    const { img, put, mix, rng, writePng } = PCART, { wrap, smooth, fbm, field, bake, shade, cells } = PCART.relief;
+    const { dab, smear, streaks, enamel, mix2, wd } = RL;
     const out = (n, im) => writePng(im, require('path').join(root, PCART.ASSETS, 'textures/block/radprot', n + '.png'));
-    // magnetite heavy concrete: dark brown-grey, black and rusty aggregate, two formwork tie holes
-    let im = img(32, 32), r = grain(im, [96, 90, 84], 301, 5, 8, 8);
-    for (let k = 0; k < 80; k++) {
-      const x = Math.floor(r() * 32), y = Math.floor(r() * 32), c = r() < 0.75 ? [46, 44, 42] : [92, 66, 50];
-      put(im, x, y, c); if (r() < 0.45) put(im, x + 1, y, add(c, 6)); if (r() < 0.3) put(im, x, y + 1, add(c, -4));
-    }
-    for (const [x, y] of [[7, 7], [23, 23]]) {
-      rect(im, x - 1, y - 1, 4, 4, [118, 112, 104]); rect(im, x, y, 2, 2, [40, 38, 36]);
-    }
-    out('heavy_concrete', im);
-    // interlocking chevron lead bricks on edge (100 x 200 mm faces = 4 x 8 px here), V end joints, oxide bloom
-    im = img(32, 32); r = rng(311);
-    for (let j = 0; j < 8; j++) {
-      const y0 = j * 4, off = (j % 2) * 4;
-      for (let k = 0; k < 5; k++) {
-        const shade = (r() - 0.5) * 12;
-        for (let dy = 0; dy < 3; dy++) for (let i = 0; i < 8; i++) {
-          const x = (off + k * 8 + i) % 32;
-          put(im, x, y0 + dy, add([102, 106, 114], shade + (r() - 0.5) * 8 + (dy === 0 ? 7 : dy === 2 ? -5 : 0)));
-        }
+    const W = 64;
+    // magnetite heavy concrete: a cement paste of dark brown-grey holding black magnetite and rusty hematite aggregate,
+    // bug holes where the vibrator missed, a fin where two form panels meet, two tie holes with a rust run from the cones.
+    {
+      const r = rng(301), H = field(W, W), R = field(W, W), agg = cells(W, W, 110, 302), paste = fbm(303, W, W, [32, 16, 8], [1, 0.6, 0.3]), ply = streaks(r, W, W, 2, 16);
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const c = agg(x, y), isAgg = c.site.v < 0.35 && c.d < 1.3 + c.site.u * 1.6;
+        H.set(x, y, (isAgg ? 0.25 + c.site.u * 0.15 : 0) + paste(x, y) * 0.4 + (ply(x, y) - 0.5) * 0.12 + (Math.abs(wd(y - 32, 64)) < 0.8 ? 0.35 : 0));
       }
-      for (let x = 0; x < 32; x++) put(im, x, y0 + 3, add([64, 66, 72], (r() - 0.5) * 6));
-      for (let k = 0; k < 4; k++) {
-        const x = off + k * 8;
-        for (let dy = 0; dy < 3; dy++) put(im, (x + [0, 1, 0][dy]) % 32, y0 + dy, [62, 64, 70]);
+      for (let i = 0; i < 18; i++) dab(H, r() * W, r() * W, 0.6 + r() * 0.9, -1.1);
+      for (const [x, y] of [[14, 14], [46, 46]]) { dab(H, x, y, 3.2, -0.7); dab(H, x, y, 1.5, -1); smear(R, x, y + 2, 14, 1.8, 1, r); }
+      out('heavy_concrete', bake(H, (x, y) => {
+        const c = agg(x, y), isAgg = c.site.v < 0.35 && c.d < 1.3 + c.site.u * 1.6;
+        let col = shade([100, 94, 88], 1 + paste(x, y) * 0.16);
+        if (isAgg) col = c.site.u < 0.75 ? shade([50, 48, 46], 1 + c.site.u * 0.2) : shade([96, 68, 52], 0.9 + c.site.u * 0.2);
+        const ru = Math.min(1, R.at(x, y)); return ru > 0.05 ? mix2(col, [110, 70, 48], ru * 0.5) : col;
+      }, 0.8, { cavity: 0.2 }));
+    }
+    // interlocking lead bricks on edge, 100 x 200 mm faces = 6.4 x 12.8 px, five to a row and ten courses to the tile, half
+    // a brick out between courses, V-shaped end joints; soft rolled lead, dented, with a white-grey carbonate bloom.
+    {
+      const r = rng(311), H = field(W, W), tone = fbm(312, W, W, [16, 8, 4], [1, 0.6, 0.4]), bloom = fbm(313, W, W, [8, 4], [1, 0.7]), S = field(W, W);
+      const bt = []; for (let j = 0; j < 10; j++) { const row = []; for (let k = 0; k < 5; k++) row.push(1 + (r() - 0.5) * 0.12); bt.push(row); }
+      const rows = []; for (let j = 0; j <= 10; j++) rows.push(Math.round(j * 6.4));
+      const at = (x, y) => {
+        y = wrap(y, W); let j = 0; while (rows[j + 1] <= y) j++;
+        const v = y - rows[j], hh = rows[j + 1] - rows[j], vm = v / hh;
+        const off = (j % 2) * 6.4, u = wrap(x - off + (vm < 0.5 ? 0 : 0) , W), uu = u + (v < hh / 2 ? v : hh - 1 - v) * 0.35;
+        const k = Math.floor(wrap(uu, W) / 12.8), uk = wrap(uu, W) - k * 12.8;
+        return { j, k: Math.min(4, k), v, hh, uk, joint: v === hh - 1 || uk < 1 };
+      };
+      for (let i = 0; i < 24; i++) dab(S, r() * W, r() * W, 0.8 + r() * 1.4, 1);
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const p = at(x, y); let h = p.joint ? -0.8 : 0.6 + (tone(x, y) - 0.5) * 0.25;
+        if (!p.joint && (p.v === 0 || p.uk < 2)) h += 0.2;
+        H.set(x, y, h - S.at(x, y) * 0.35);
       }
+      out('lead_brick', bake(H, (x, y) => {
+        const p = at(x, y);
+        if (p.joint) return [58, 60, 66];
+        let c = shade([116, 120, 128], bt[p.j][p.k] * (1 + (tone(x, y) - 0.5) * 0.12));
+        const b = smooth(0.1, 0.4, bloom(x, y)); c = mix2(c, [176, 178, 180], b * 0.3);
+        return c;
+      }, 0.8, { gloss: 0.15, cavity: 0.15 }));
     }
-    for (let k = 0; k < 16; k++) {
-      const x = Math.floor(r() * 32), y = Math.floor(r() * 32);
-      if ((y % 4) === 3) continue;
-      put(im, x, y, mix(get(im, x, y), [182, 184, 186], 0.6)); if (r() < 0.5) put(im, x + 1, y, mix(get(im, x + 1, y), [170, 172, 176], 0.4));
+    // borated water tank: brushed stainless along x, the seam welds of the panel running round its edge: a rippled bead
+    // with straw and blue heat tint, a few scratches.
+    {
+      const r = rng(321), H = field(W, W), S = field(W, W), brush = streaks(r, W, W, 2, 8), tone = fbm(322, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+      for (let i = 0; i < 8; i++) { const x0 = r() * W, y0 = r() * W, len = 8 + r() * 20; for (let t = 0; t < len; t++) S.add(x0 + t, y0 + (r() - 0.5) * 0.1, 1); }
+      const dist = (x, y) => Math.min(Math.abs(wd(x - 0.5, 64)), Math.abs(wd(y - 0.5, 64)));
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const d = dist(x, y); let h = (brush(x, y) - 0.5) * 0.22 + (tone(x, y) - 0.5) * 0.2 - S.at(x, y) * 0.1;
+        if (d < 2.2) h += (1 - d / 2.2) * 0.9 + Math.sin((Math.abs(wd(x - 0.5, 64)) < Math.abs(wd(y - 0.5, 64)) ? y : x) * 1.3 + d * 2) * 0.04;
+        H.set(x, y, h);
+      }
+      out('borated_water_tank', bake(H, (x, y) => {
+        const d = dist(x, y); let c = shade([156, 160, 164], 1 + (brush(x, y) - 0.5) * 0.07 + (tone(x, y) - 0.5) * 0.08);
+        if (S.at(x, y)) c = shade(c, 1.08);
+        if (d < 2.2) c = shade([132, 130, 126], 1);
+        else if (d < 4.2) c = mix2(c, [170, 146, 98], 0.45 * (1 - (d - 2.2) / 2));
+        else if (d < 6.4) c = mix2(c, [100, 114, 158], 0.25 * (1 - (d - 4.2) / 2.2));
+        return c;
+      }, 0.8, { gloss: 0.4, cavity: 0.1 }));
     }
-    out('lead_brick', im);
-    // borated water tank: brushed stainless, weld seam beads round the edge
-    im = img(32, 32); r = rng(321);
-    const streak = []; for (let y = 0; y < 32; y++) streak.push((r() - 0.5) * 10);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add([156, 160, 164], streak[y] + (r() - 0.5) * 5));
-    for (let i = 0; i < 32; i++) for (const [x, y] of [[i, 0], [i, 31], [0, i], [31, i]]) put(im, x, y, add([118, 120, 122], (i % 2) * 14 + (r() - 0.5) * 6));
-    out('borated_water_tank', im);
-    // borated polyethylene: off-white, faint green, slab seams every 0.5 m, countersunk bolts
-    im = img(32, 32); r = grain(im, [214, 220, 204], 331, 3, 4, 8);
-    for (let x = 0; x < 32; x++) { put(im, x, 0, [168, 174, 160]); put(im, x, 16, [168, 174, 160]); }
-    for (let y = 0; y < 32; y++) put(im, 0, y, [176, 182, 168]);
-    for (const [x, y] of [[3, 3], [28, 3], [3, 19], [28, 19], [3, 12], [28, 12], [3, 28], [28, 28]]) {
-      rect(im, x, y, 2, 2, [128, 132, 126]); put(im, x, y, [176, 180, 172]);
+    // borated polyethylene: waxy off-white slabs with a faint green, the joints every half metre (rows 0 and 32, column 0)
+    // as dirty 1 px gaps, eight countersunk steel bolts with rust weeping from them, a few gouges and scuffs.
+    {
+      const r = rng(331), H = field(W, W), R = field(W, W), tone = fbm(332, W, W, [32, 16, 8], [1, 0.6, 0.3]), wax = fbm(333, W, W, [8, 4], [1, 0.6]);
+      const BOLTS = [[6, 6], [56, 6], [6, 38], [56, 38], [6, 24], [56, 24], [6, 56], [56, 56]];
+      for (const [x, y] of BOLTS) { dab(H, x, y, 3, -0.8); smear(R, x, y + 2, 7 + r() * 5, 1, 0.8, r); }
+      for (let i = 0; i < 4; i++) { const x0 = r() * W, y0 = r() * W, a = r() * 3, len = 4 + r() * 8; for (let t = 0; t < len; t++) H.add(x0 + Math.cos(a) * t, y0 + Math.sin(a) * t, -0.3); }
+      const seam = (x, y) => wrap(y, 32) === 0 || wrap(x, 64) === 0;
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.add(x, y, wax(x, y) * 0.3 + (seam(x, y) ? -0.9 : 0));
+      out('borated_pe', bake(H, (x, y) => {
+        if (seam(x, y)) return [160, 164, 150];
+        for (const [bx, by] of BOLTS) { const q = Math.hypot(x + 0.5 - bx, y + 0.5 - by); if (q < 1.4) return q < 0.5 ? [200, 200, 196] : [116, 120, 122]; if (q < 2.4) return [128, 132, 126]; }
+        let c = shade([214, 220, 204], 1 + tone(x, y) * 0.08);
+        const ru = Math.min(1, R.at(x, y)); return ru > 0.05 ? mix2(c, [180, 140, 100], ru * 0.5) : c;
+      }, 0.8, { gloss: 0.1, cavity: 0.1 }));
     }
-    out('borated_pe', im);
-    // lead glass: dark amber-olive, a diagonal reflection band
-    im = img(32, 32); r = rng(341);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.abs(x - y - 4), band = d < 3 ? 0.55 : d < 5 ? 0.25 : 0;
-      put(im, x, y, add(mix(mix([86, 88, 52], [116, 112, 66], y / 31), [196, 190, 140], band), (r() - 0.5) * 3));
+    // lead glass: thick dark amber-olive, greener at the slab edge, faint striae, a soft diagonal reflection band and a
+    // narrower one beside it, a few seeds.
+    {
+      const r = rng(341), im = img(W, W), stria = fbm(342, W, W, [16, 8], [1, 0.6]);
+      const seeds = []; for (let i = 0; i < 6; i++) seeds.push([Math.floor(r() * W), Math.floor(r() * W)]);
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const d = Math.abs(wd(x - y - 8, 64)), d2 = Math.abs(wd(x - y - 30, 64));
+        let c = mix2(mix2([86, 88, 52], [116, 112, 66], y / 63), [196, 190, 140], 0.55 * (1 - smooth(1.5, 7, d)) + 0.2 * (1 - smooth(0.5, 2.5, d2)));
+        c = c.map((v) => v * (1 + stria(x, y) * 0.1));
+        put(im, x, y, c);
+      }
+      for (const [x, y] of seeds) { put(im, x, y, [190, 184, 130]); put(im, x + 1, y, [104, 100, 58]); }
+      out('lead_glass', im);
     }
-    out('lead_glass', im);
-    // lamp diffuser: warm white
-    im = img(32, 32); r = grain(im, [246, 238, 210], 351, 3, 4, 8);
-    out('lamp', im);
-    // cask paint: light grey on cast iron
-    im = img(32, 32); r = grain(im, [168, 170, 166], 361, 4, 6, 8);
-    for (let k = 0; k < 10; k++) put(im, r() * 32, r() * 32, [120, 118, 112]);
-    out('cask', im);
+    // lamp diffuser: opal glass, warm white, a soft inner shading and faint swirl of the moulding. Stays bright.
+    {
+      const r = rng(351), im = img(W, W), sw = fbm(352, W, W, [32, 16], [1, 0.6]), fine = streaks(r, W, W, 2, 8);
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) put(im, x, y, [246, 238, 210].map((v) => Math.min(255, v * (1 + sw(x, y) * 0.06 + (fine(x, y) - 0.5) * 0.015))));
+      out('lamp', im);
+    }
+    // cask paint: light grey enamel on cast iron, sand tooth, chipped to the iron with rust, oil.
+    out('cask', enamel(64, 361, [168, 170, 166], { chips: 5, oil: 2, sand: 0.14, gloss: 0.12 }));
     return 7;
   }
 

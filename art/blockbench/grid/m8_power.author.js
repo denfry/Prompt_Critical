@@ -12,15 +12,133 @@
 (function () {
   const { rng, img, put, get, add, mix, rect, grain } = PCART;
   const { P, lamp, cabinet, vessel, drum, flange, motor, gauge, ladder } = FUTK;
-  const D = 'm8power/', T = {};
+  const D = 'm8power/';
+  const { smooth, cells, fbm, field, blurred, bake, shade } = PCART.relief;
+  const T = {};
 
-  T.fibre = () => { const im = img(32, 32); grain(im, [232, 234, 232], 37101, 2, 3, 8); return im; };
-  T.ice = () => { const im = img(16, 16), r = rng(37102); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(r() < 0.5 ? [220, 236, 246] : [180, 210, 228], (r() - 0.5) * 12)); return im; };
-  T.ral6011 = FUTK.enamel([90, 110, 82], 37103, 2);
-  T.tower = () => { const im = img(32, 32), r = grain(im, [214, 218, 218], 37104, 2, 3, 8); for (let x = 0; x < 32; x++) put(im, x, 31, [180, 184, 184]); return im; };
-  T.louvre_white = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, y % 3 === 0 ? [150, 150, 146] : [238, 238, 232]); return im; };
-  T.coil_hot = () => { const im = img(16, 16), r = rng(37105); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([220, 90, 40], (r() - 0.5) * 30 + (x % 4 === 0 ? -40 : 0))); return im; };
-  T.steel_blade = FUTK.enamel([150, 154, 156], 37106, 0);
+  // ---------------------------------------------------------------- relief painting (art restyle, 4 px per unit)
+  // Height field plus albedo, lit from the top left and baked in (PCART.relief). A tiled texture of period 16 units is
+  // 64 px; the dials and doors mapped whole keep their layout at twice the old 32 px coordinates.
+  const wd = (d, n) => d - n * Math.round(d / n);
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  }
+  // What water carries down from (x, y): rust, dirt or oil in a soft run that narrows, wanders and fades over len px.
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // Paint knocked off in flakes [x, y, size]: 2 inside (bare metal), 1 on the torn rim (primer), 0 on the paint.
+  function chips(W, list, seed) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    return (x, y) => {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) return 2;
+        if (d < 1.45) k = 1;
+      }
+      return k;
+    };
+  }
+  // A soft straight mark (scuff, scratch) into a mask.
+  function stroke(F, x0, y0, a, len, wid, v) {
+    for (let t = 0; t < len; t += 0.5) dab(F, x0 + Math.cos(a) * t, y0 + Math.sin(a) * t, wid, v * Math.sin(Math.PI * (t + 0.5) / (len + 1)));
+  }
+  // Enamel over sheet steel: the faint wave of the sheet under the coat, knocks chipped through the red-brown primer
+  // to the steel, and what the place leaves on it: rust bled from the chips and run down (outdoors), rain dirt in
+  // streaks, oil weeping in dark runs, greasy finger marks, boot and trolley scuffs, paint chalked by the sun.
+  function enamel(o) {
+    const W = o.W || 64, r = rng(o.seed), H = field(W, W), R = field(W, W), O = field(W, W), D = field(W, W), S = field(W, W), K = field(W, W);
+    const wave = fbm(o.seed + 1, W, W, [32, 16], [1, 0.5]), peel = fbm(o.seed + 2, W, W, [4, 2], [1, 0.6]);
+    const tone = fbm(o.seed + 3, W, W, [32, 16, 8], [1, 0.5, 0.25]);
+    const flakes = [];
+    for (const s of o.chips || []) {
+      const cx = r() * W, cy = r() * W;
+      flakes.push([cx, cy, s]);
+      if (o.rust) { dab(R, cx, cy, s * 1.9, 0.45 * o.rust); smear(R, cx, cy + s, (4 + r() * 10) * o.rust, 0.5 + s * 0.35, 0.9 * o.rust, r); }
+    }
+    const chip = chips(W, flakes, o.seed + 4);
+    for (let i = 0; i < (o.runs || 0); i++) smear(D, r() * W, r() * W, 16 + r() * 34, 0.7 + r() * 1.3, 0.7, r);
+    for (let i = 0; i < (o.oil || 0); i++) smear(O, r() * W, r() * W, 8 + r() * 18, 1.6 + r() * 1.6, 1.1, r);
+    for (let k = 0; k < (o.smudge || 0); k++) { const cx = r() * W, cy = r() * W; for (let i = 0; i < 4; i++) dab(S, cx + (r() - 0.5) * 9, cy + (r() - 0.5) * 6, 1.3 + r() * 0.9, 0.5); }
+    for (let k = 0; k < (o.scuffs || 0); k++) stroke(K, r() * W, r() * W, (r() - 0.5) * 0.7 + (r() < 0.5 ? 0 : Math.PI), 5 + r() * 10, 0.8, 0.7);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = chip(x, y);
+      H.set(x, y, wave(x, y) * (o.wave || 0.8) + peel(x, y) * 0.12 - (k ? 0.5 : 0) - (k === 2 ? 0.3 : 0) + Math.min(1, O.at(x, y)) * 0.12 + (o.hfn ? o.hfn(x, y, k) : 0));
+    }
+    return bake(H, (x, y) => {
+      const k = chip(x, y);
+      let c = k === 2 ? (o.metal || [100, 98, 96]) : k === 1 ? [122, 64, 46] : shade(o.base, 1 + tone(x, y) * (o.mottle || 0.05));
+      if (!k && o.chalk) c = mix(c, o.chalkTo || [214, 212, 204], o.chalk * smooth(-0.2, 0.5, tone(x, y)));
+      const d = Math.min(1, D.at(x, y)); if (d > 0.02) c = mix(c, o.dirt || [104, 96, 82], d * 0.32);
+      const s = Math.min(1, S.at(x, y)); if (s > 0.02) c = shade(c, 1 - s * 0.1);
+      const kk = Math.min(1, K.at(x, y)); if (kk > 0.02) c = mix(c, o.scuffCol || [74, 72, 70], kk * 0.45);
+      const oo = Math.min(1, O.at(x, y)); if (oo > 0.02) c = mix(shade(c, 1 - 0.25 * oo), [62, 52, 36], 0.2 * oo);
+      const rr = Math.min(1, R.at(x, y)); if (rr > 0.04) c = mix(c, [122, 68, 40], rr * (k === 2 ? 0.85 : 0.55));
+      if (o.cfn) c = o.cfn(x, y, c, k);
+      return c;
+    }, o.k || 0.8, { gloss: o.gloss == null ? 0.15 : o.gloss, cavity: 0.12 });
+  }
+
+  // Nacelle and spinner cover in white glass-fibre: a glossy gelcoat with the faint orange peel of the spray, a few
+  // dirt runs from the vents and bolts, a drip of gearbox oil, and the chalking of years of sun.
+  T.fibre = () => enamel({ seed: 37101, base: [232, 234, 232], chips: [0.6], runs: 5, oil: 1, chalk: 0.06, chalkTo: [242, 242, 238], wave: 0.45, mottle: 0.025, gloss: 0.35, dirt: [150, 144, 128], k: 0.7 });
+  // Glaze ice on the blades and cover: clear ice in a hard skin, bluer where thick and whiter where trapped air
+  // clouds it, hairline cracks where it has flexed with the blade, feathery rime pointing upwind.
+  T.ice = () => {
+    const W = 64, H = field(W, W), thick = fbm(37102, W, W, [32, 16, 8], [1, 0.6, 0.3]), air = fbm(37103, W, W, [16, 8, 4], [1, 0.6, 0.4]), rime = fbm(37104, 16, W, [8, 4, 2], [1, 0.6, 0.4]);
+    const cr = cells(W, W, 9, 37105, 1, 1.4);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, thick(x, y) * 0.9 + air(x, y) * 0.2 + rime(x / 4, y) * 0.25 * smooth(0.1, 0.4, air(x, y)) - (cr(x, y).gap < 0.3 ? 0.2 : 0));
+    return bake(H, (x, y) => {
+      let c = mix([182, 212, 230], [222, 238, 247], smooth(-0.4, 0.4, -thick(x, y) + air(x, y) * 0.5));
+      c = mix(c, [236, 244, 250], smooth(0.12, 0.4, air(x, y)) * 0.6);
+      if (cr(x, y).gap < 0.3) c = mix(c, [244, 248, 252], 0.35);
+      return c;
+    }, 0.8, { gloss: 0.7, cavity: 0.06 });
+  };
+  // Diesel set enamel, RAL 6011 reseda green on cast iron and sheet: the filler's faint wave, oil weeping down from
+  // joints, dust, a few knocks bleeding rust.
+  T.ral6011 = () => enamel({ seed: 37103, base: [90, 110, 82], chips: [1.3, 1, 0.8], rust: 0.6, runs: 3, oil: 3, smudge: 1, scuffs: 2, wave: 0.9, mottle: 0.05, metal: [108, 104, 98] });
+  // Tubular tower section in white-grey enamel with the welded girth seam at the foot of each tile: a raised bead 2 px
+  // high, its heat-affected zone straw and brown on both sides, rust bleeding down from it, chalk on the paint.
+  T.tower = () => enamel({ seed: 37104, base: [214, 218, 218], chips: [0.8], rust: 0.9, runs: 6, chalk: 0.1, chalkTo: [236, 236, 230], wave: 0.5, mottle: 0.03, metal: [118, 116, 112],
+    hfn: (x, y) => (y >= 61 ? 0.7 + Math.sin(x * 0.9) * 0.15 : y >= 59 ? 0.15 : 0),
+    cfn: (x, y, c) => (y >= 61 ? [158, 154, 148] : y >= 58 ? mix(c, [150, 122, 84], 0.45) : y < 3 ? mix(c, [150, 122, 84], 0.25) : c) });
+  // White louvre box of the weather station, ASA-painted wood slats in Stevenson pattern: sloped slats 8 px apart, the
+  // lower edge of each a lip, the gap under it deep in shadow; dust on the upper face.
+  T.louvre_white = () => {
+    const W = 64, H = field(W, W), tone = fbm(37106, W, W, [16, 8], [1, 0.5]), dust = fbm(37107, W, W, [8, 4], [1, 0.6]), fine = fbm(37108, W, W, [8, 4, 2], [1, 0.5, 0.3]);
+    const slope = (y) => { const v = y % 8; return v < 5 ? v / 5 : v === 5 ? 1.05 : -1.2; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, slope(y) * 0.6 + fine(x, y) * 0.12);
+    return bake(H, (x, y) => {
+      const v = y % 8; let c = shade([238, 238, 232], 1 + tone(x, y) * 0.04);
+      if (v >= 6) c = shade(c, 0.68);
+      return mix(c, [196, 192, 178], smooth(0.1, 0.4, dust(x, y)) * 0.25 * (v < 5 ? 1 : 0.3));
+    }, 0.7, { gloss: 0.15, cavity: 0.1 });
+  };
+  // Heating coil running red-hot: resistance wire wound in turns every 16 px, bright yellow-orange along the crest of
+  // each turn and dull red between, hotter in the middle of the element and speckled with dark oxide. Self-lit.
+  T.coil_hot = () => {
+    const W = 64, heat = fbm(37109, W, W, [32, 16], [1, 0.5]), ox = fbm(37110, W, W, [4, 2], [1, 0.7]), img1 = img(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = Math.cos(((x % 16) - 8 + 0.5) / 16 * Math.PI * 2) * 0.5 + 0.5, h = 0.5 + heat(x, y) * 0.8;
+      let c = mix([150, 52, 28], [244, 126, 52], Math.min(1, Math.max(0, t * 0.85 + (h - 0.5) * 0.7)));
+      c = mix(c, [96, 38, 26], smooth(0.2, 0.45, ox(x, y)) * 0.35);
+      put(img1, x, y, c);
+    }
+    return img1;
+  };
+  // Steel blade skin of the wind rotor: painted grey steel plate, a faint wave from the forming, scuffs, a dust and
+  // oil film, small knocks bleeding rust.
+  T.steel_blade = () => enamel({ seed: 37106, base: [150, 154, 156], chips: [1.2, 0.9, 0.7], rust: 0.5, runs: 3, oil: 1, scuffs: 4, wave: 0.7, mottle: 0.05, gloss: 0.25, metal: [118, 116, 112] });
 
   const MATX = {
     fibre: { tex: D + 'fibre', P: 16 }, ice: { tex: D + 'ice', P: 16 }, g6011: { tex: D + 'ral6011', P: 16 }, twr: { tex: D + 'tower', P: 16 },

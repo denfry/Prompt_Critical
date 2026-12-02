@@ -50,12 +50,21 @@
 
   function paint(root) {
     const { img, put, mix, rng, writePng } = PCART;
-    const im = img(32, 32), r = rng(501);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const t = Math.sin(x * 0.45 + y * 0.3) * 0.5 + 0.5;
-      put(im, x, y, mix([255, 140, 40], [255, 232, 170], t * 0.7 + r() * 0.3));
-    }
-    writePng(im, require('path').join(root, PCART.ASSETS, 'textures/block/i3/hot.png'));
+    const { wrap, smooth, cells, fbm, field, shade } = PCART.relief, W = 64;
+    // Hot steel at forging heat: a white-yellow glow where the oxide scale has cracked, orange crust between,
+    // convection mottling in the glow, scale plates drifting darker at the cool edge of each plate. Self-lit: stays bright.
+    const hotTex = (seed, cn) => {
+      const im = img(W, W), c = cells(W, W, cn, seed), m = fbm(seed + 1, W, W, [32, 16, 8], [1.2, 0.8, 0.4]), v = PCART.vnoise(rng(seed + 2), 16, W, 8);
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const q = c(x, y);
+        let t = 0.72 + m(x, y) * 0.5 + (v(x / 4, y) - 0.5) * 0.12 - q.d * 0.03 + q.site.v * 0.12;
+        let col = t < 0.5 ? mix([196, 66, 18], [248, 120, 34], t / 0.5) : mix([248, 120, 34], [255, 238, 176], Math.min(1, (t - 0.5) / 0.55));
+        if (q.gap < 0.9) col = mix(col, [200, 78, 20], 0.35 * (1 - q.gap / 0.9));
+        put(im, x, y, col);
+      }
+      return im;
+    };
+    writePng(hotTex(5010, 22), require('path').join(root, PCART.ASSETS, 'textures/block/i3/hot.png'));
     return 1;
   }
   const rails = (m, name, x0, x1, z0, z1, y, mat) => {

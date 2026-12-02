@@ -25,7 +25,7 @@
 //     0,0,4.5..16,16,16; signal converter 0.5,1,9..15.5,15,16.
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, rect, vnoise, grain, writePng } = PCART;
+  const { rng, put, get, mix, writePng } = PCART;
   const TEX = 'automation/';
   const T = {};
 
@@ -59,119 +59,409 @@
     });
   }
 
-  // ---------------------------------------------------------------- textures (32 px per block)
-  T.bakelite = () => {
-    const im = img(32, 32), r = rng(5101), n = vnoise(r, 32, 32, 6);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add(mix([58, 36, 26], [84, 54, 36], n(x, y)), (r() - 0.5) * 6));
-    for (let k = 0; k < 10; k++) put(im, r() * 32, r() * 32, [120, 84, 56]);
-    return im;
-  };
-  // Black wrinkle finish of instrument panels.
-  T.crinkle = () => {
-    const im = img(32, 32), r = rng(5111), n = vnoise(r, 32, 32, 2);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add([34, 35, 37], (n(x, y) - 0.5) * 18 + (r() - 0.5) * 4));
-    return im;
-  };
-  // Grey terminal clamp body.
-  T.tblock = () => { const im = img(16, 16); grain(im, [128, 130, 126], 5121, 4, 3, 4); for (let x = 0; x < 16; x++) put(im, x, 0, [170, 172, 168]); return im; };
-  // Relay cap front, seen through the clear cap: the coil (black former, copper winding), the yoke, the armature
-  // and the contact springs. Picked: the armature pulled in, the contacts made.
-  const relayFace = (picked, latching, set) => () => {
-    const im = img(32, 32), r = rng(5131 + (picked ? 1 : 0) + (latching ? 4 : 0) + (set ? 8 : 0));
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add([150, 160, 166], (r() - 0.5) * 6 + (x < 4 ? 26 : 0)));
-    const coil = (cx) => {
-      rect(im, cx - 5, 14, 10, 14, [30, 28, 26]);
-      for (let y = 16; y < 26; y++) rect(im, cx - 4, y, 8, 1, y % 2 ? [168, 98, 52] : [196, 122, 66]);
-      rect(im, cx - 6, 12, 12, 2, [80, 82, 84]);
-    };
-    if (latching) { coil(9); coil(23); } else coil(16);
-    const arm = picked || set;
-    rect(im, 3, arm ? 10 : 8, 26, 2, [110, 112, 116]);                   // armature
-    for (let i = 0; i < 4; i++) {                                         // contact springs
-      const x = 5 + i * 6;
-      rect(im, x, 2, 1, arm ? 7 : 5, [210, 212, 214]);
-      rect(im, x + 2, 2, 1, 5, [210, 212, 214]);
-      put(im, x, arm ? 8 : 6, [220, 160, 60]); put(im, x + 2, 6, [220, 160, 60]);
+  // ---------------------------------------------------------------- textures (4 px per model unit)
+  // Relief painting (PCART.relief): each texture is a height field and an albedo lit from the top left and baked in.
+  // Tiled materials are 4 * P px and wrap; the UV-mapped faces (relay faces, scales, label, SIS card window) keep the
+  // layout of the old 32 px art scaled up, so every part a model points at stays where it was.
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
+  // f(x, y) on every pixel of a straight segment.
+  function seg(x0, y0, x1, y1, f) {
+    const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+    for (let i = 0; i <= n; i++) f(Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), i / n);
+  }
+  // Hairline scratches from handling: short, nearly straight, about one direction; cut into H, marked in M.
+  function scratches(H, M, r, n, len, ang, depth) {
+    for (let i = 0; i < n; i++) {
+      const x0 = r() * H.w, y0 = r() * H.h, a = ang + (r() - 0.5) * 0.7, L = len * (0.4 + r() * 0.8);
+      seg(x0, y0, x0 + Math.cos(a) * L, y0 + Math.sin(a) * L, (x, y) => { H.add(x, y, -depth); M[wrap(y, H.h) * H.w + wrap(x, H.w)] = 1; });
     }
-    if (latching) { rect(im, 14, 28, 4, 3, set ? [200, 40, 30] : [236, 236, 230]); }
-    for (let x = 0; x < 32; x++) { put(im, x, 0, [196, 204, 208]); put(im, x, 31, [110, 116, 120]); }
+  }
+  // Round pit (d < 0) or boss (d > 0) of radius pr.
+  function dimple(H, cx, cy, pr, d) {
+    const k = Math.ceil(pr);
+    for (let y = -k; y <= k; y++) for (let x = -k; x <= k; x++) { const q = Math.hypot(x, y) / pr; if (q < 1) H.add(cx + x, cy + y, d * (1 - q * q)); }
+  }
+  // 3x5 letters for printed and engraved legends; f(x, y) for each inked pixel, letters `pitch` columns apart.
+  const FONT = {
+    '0': ['111', '101', '101', '101', '111'], '1': ['010', '110', '010', '010', '111'], '2': ['110', '001', '010', '100', '111'],
+    '3': ['110', '001', '010', '001', '110'], '4': ['101', '101', '111', '001', '001'], '5': ['111', '100', '110', '001', '110'],
+    '6': ['011', '100', '110', '101', '010'], '7': ['111', '001', '010', '010', '010'], '8': ['010', '101', '010', '101', '010'],
+    '9': ['010', '101', '011', '001', '110'], '-': ['000', '000', '111', '000', '000'],
+    'А': ['010', '101', '111', '101', '101'], 'П': ['111', '101', '101', '101', '101'], 'О': ['010', '101', '101', '101', '010'],
+    'З': ['110', '001', '010', '001', '110'],
+  };
+  function text(s, x, y, sx, sy, pitch, f) {
+    for (const ch of s) {
+      const g = FONT[ch];
+      if (g) g.forEach((row, j) => [...row].forEach((b, i) => {
+        if (b === '1') for (let v = 0; v < sy; v++) for (let u = 0; u < sx; u++) f(x + i * sx + u, y + j * sy + v);
+      }));
+      x += pitch;
+    }
+  }
+  const textW = (s, sx, pitch) => (s.length - 1) * pitch + 3 * sx;
+
+  // Carbolite (phenolic with wood flour) of relay bases and housings: dark brown resin streaked by its flow into the
+  // mould, a few light filler grains and air voids, satin gloss, hairline scratches.
+  T.bakelite = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(5101);
+    const flow = fbm(5102, W, W, [32, 16], [1.4, 0.8]), wave = fbm(5103, W, W, [32, 16], [1, 0.4]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) * 0.6);
+    for (let i = 0; i < 2; i++) dimple(H, 6 + r() * 52, 6 + r() * 52, 0.8 + r() * 0.4, -0.5);
+    for (let i = 0; i < 2; i++) { const x0 = r() * W, y0 = r() * W, a = 0.45 + (r() - 0.5) * 0.6, L = 14 + r() * 8; seg(x0, y0, x0 + Math.cos(a) * L, y0 + Math.sin(a) * L, (x, y) => { M[wrap(y, W) * W + wrap(x, W)] = 1; }); }
+    const mott = fbm(5104, W, W, [32, 16], [1, 0.5]);
+    return bake(H, (x, y) => {
+      const i = y * W + x, t = 0.5 + mott(x, y) * 0.2 + 0.12 * Math.sin(2 * Math.PI * (x + 2 * y) / W + flow(x, y) * 4);
+      let c = mix([50, 33, 24], [66, 44, 31], Math.max(0, Math.min(1, t)));
+      if (M[i]) c = mix(c, [104, 78, 58], 0.3);
+      return c;
+    }, 0.9, { gloss: 0.4 });
+  };
+  // Black wrinkle paint of the instrument panels: the film shrank into a net of meandering ridges as it cured. Ridge
+  // tops rubbed grey where hands and rags go, dust settled in the furrows toward the bottom.
+  T.crinkle = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(5111);
+    const tone = fbm(5112, W, W, [32], [0.06]), wave = fbm(5113, W, W, [32], [0.8]), tooth = cells(W, W, 1000, 5114), rub = fbm(5115, W, W, [32, 16], [1, 0.5]), dm = fbm(5116, W, W, [32], [1]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) * 0.4 + (tooth(x, y).gap < 0.8 ? 0.15 : 0));
+    scratches(H, M, r, 2, 18, -0.35, 0.15);
+    return bake(H, (x, y) => {
+      let c = shade([31, 32, 35], 1 + tone(x, y));
+      c = mix(c, [66, 67, 70], smooth(0.1, 0.5, rub(x, y)) * 0.08);
+      if (M[y * W + x]) c = mix(c, [86, 88, 90], 0.3);
+      const d = smooth(40, 63, y) * 0.1 * (1 + dm(x, y) * 0.3);
+      return d > 0 ? mix(c, [92, 86, 76], d) : c;
+    }, 0.4, { gloss: 0.15 });
+  };
+  // Grey polyamide of the terminal clamps: fine spark-eroded mould grain over a soft sink waviness, bright scuffs where
+  // a screwdriver slipped off the screws, dust settled at the foot.
+  T.tblock = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(5121);
+    const wave = fbm(5122, W, W, [32, 16], [0.9, 0.4]), edm = fbm(5123, W, W, [3, 1.5], [0.04, 0.03]), tone = fbm(5124, W, W, [32, 16], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) * 0.2 + edm(x, y));
+    scratches(H, M, r, 4, 8, 1.2, 0.2);
+    return bake(H, (x, y) => {
+      let c = shade([130, 132, 128], 1 + tone(x, y) * 0.06);
+      if (M[y * W + x]) c = mix(c, [168, 170, 166], 0.35);
+      const d = smooth(36, 63, y) * 0.12;
+      return d > 0 ? mix(c, [150, 140, 122], d) : c;
+    }, 0.5, { gloss: 0.1 });
+  };
+  // Relay cap front: the mechanism seen through the clear cap, the old 32 px layout doubled. On a grey pressboard
+  // base: the coil (black bobbin, enamelled copper turns) under its steel yoke, the armature, the nickel-silver
+  // contact springs clamped in a pertinax stack with silver contact rivets; picked: armature pulled in, contacts made.
+  // The cap tints it all and throws a window reflection down its left edge.
+  const relayFace = (picked, latching, set) => () => {
+    const W = 64, H = field(W, W), A = new Array(W * W), tone = fbm(5135, W, W, [32, 8], [1, 0.3]);
+    const box = (x0, y0, w, h, z, col) => {
+      for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) if (x >= 0 && y >= 0 && x < W && y < W) { H.set(x, y, z); A[y * W + x] = col; }
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { H.set(x, y, tone(x, y) * 0.3); A[y * W + x] = shade([170, 168, 160], 1 + tone(x, y) * 0.04); }
+    const coil = (cx) => {
+      box(cx - 10, 28, 20, 28, 2.4, [36, 33, 31]);
+      for (let y = 32; y < 52; y++) for (let x = cx - 8; x < cx + 8; x++) {
+        const u = (x + 0.5 - cx) / 8.6;
+        H.set(x, y, 2.6 + Math.sqrt(Math.max(0, 1 - u * u)) * 1.6);
+        const lit = 0.78 + 0.3 * Math.sqrt(Math.max(0, 1 - u * u)) + Math.exp(-(((u + 0.35) / 0.18) ** 2)) * 0.18;
+        A[y * W + x] = (y < 34 || y >= 50) ? shade([196, 168, 96], 0.9 + 0.1 * (1 - Math.abs(u))) : shade([168, 98, 54], lit);
+      }
+      box(cx - 12, 24, 24, 4, 4.2, [98, 100, 102]);
+    };
+    if (latching) { coil(18); coil(46); } else coil(32);
+    const arm = picked || set;
+    box(6, arm ? 20 : 16, 52, 4, 5, [120, 120, 116]);
+    for (let i = 0; i < 4; i++) {
+      const x = 10 + i * 12;
+      box(x, 4, 2, arm ? 14 : 10, 6, [204, 206, 206]);
+      box(x + 4, 4, 2, 10, 6, [204, 206, 206]);
+      box(x, arm ? 16 : 12, 2, 2, 6.6, [216, 200, 156]);
+      box(x + 4, 12, 2, 2, 6.6, [216, 200, 156]);
+    }
+    box(8, 2, 48, 3, 6.4, [86, 60, 42]);
+    if (latching) box(28, 56, 8, 6, 3, set ? [196, 44, 34] : [232, 232, 226]);
+    const im = bake(H, (x, y) => {
+      const c = A[y * W + x];
+      return x >= 2 && y >= 2 && H.at(x - 2, y - 2) - H.at(x, y) > 1.2 ? shade(c, 0.7) : c;
+    }, 0.9, { gloss: 0.25 });
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let c = mix(get(im, x, y), [156, 166, 172], 0.14);
+      c = mix(c, [222, 228, 232], smooth(9, 1, x) * 0.5 + Math.exp(-(((x - 12 - y * 0.12) / 2.2) ** 2)) * 0.12);
+      if (y < 2) c = mix(c, [200, 208, 212], 0.75); else if (y > 61) c = mix(c, [108, 114, 118], 0.75);
+      put(im, x, y, c);
+    }
     return im;
   };
   T.relay_face = relayFace(false, false);
   T.relay_face_picked = relayFace(true, false);
   T.latch_face = relayFace(false, true, false);
   T.latch_face_set = relayFace(false, true, true);
-  // Clear cap side: blue-grey, highlights.
-  T.cap = () => { const im = img(16, 16), r = rng(5141); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([150, 160, 166], (r() - 0.5) * 6 + (x === 2 ? 40 : 0))); return im; };
-  // Time relay scale: white disc, black ticks round 270 degrees from lower left, red set mark.
+  // Clear cap side: polycarbonate tinted blue-grey, the blurred shapes of the mechanism behind it, the window
+  // reflection as a soft upright band, hairline scratches and thumb smudges from pulling the relay out of its socket.
+  T.cap = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(5141);
+    const wave = fbm(5142, W, W, [32, 16], [0.5, 0.2]), inside = fbm(5143, W, W, [32, 16], [1, 0.5]), smudge = fbm(5144, W, W, [10], [1]), shp = fbm(5145, W, W, [24, 12], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y));
+    scratches(H, M, r, 3, 26, 0.25, 0.05);
+    return bake(H, (x, y) => {
+      let c = shade([146, 158, 168], 1 + inside(x, y) * 0.14);
+      c = mix(c, [96, 106, 118], smooth(0.1, 0.4, shp(x, y)) * 0.1);
+      c = mix(c, [220, 226, 230], Math.exp(-(((x - 10) / 2.8) ** 2)) * 0.25 * (1 - y / 90));
+      c = mix(c, [142, 148, 152], smooth(0.1, 0.35, smudge(x, y)) * 0.08 * smooth(36, 48, y));
+      if (M[y * W + x]) c = mix(c, [196, 204, 208], 0.28);
+      return c;
+    }, 0.5, { gloss: 0.4 });
+  };
+  // Time relay scale card: printed off-white card under a black bakelite bezel, ticks every 9 degrees over 270 degrees
+  // from the upper left, long ticks numbered 0 to 30, the black cartouche under the hub, slotted screws in the
+  // corners of the bezel plate; the bezel lip shades the upper left of the card.
   T.time_scale = () => {
-    const im = img(32, 32);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.hypot(x - 15.5, y - 15.5);
-      put(im, x, y, d < 15.5 ? [238, 236, 226] : [40, 38, 36]);
+    const W = 64, H = field(W, W), A = new Array(W * W), r = rng(5145), c0 = 31.5, R = 31, tone = fbm(5146, W, W, [32, 8], [1, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x - c0, y - c0), i = y * W + x;
+      if (d < R) { H.set(x, y, 0); A[i] = shade(mix([238, 236, 226], [224, 216, 192], smooth(18, 31, d) * 0.5), 1 + tone(x, y) * 0.04); }
+      else { H.set(x, y, 1.6 + tone(x, y) * 0.2); A[i] = shade([44, 42, 40], 1 + tone(x, y) * 0.1); }
     }
+    const ink = (x, y) => { if (x >= 0 && y >= 0 && x < W && y < W) A[y * W + x] = [26, 26, 26]; };
     for (let k = 0; k <= 30; k++) {
-      const a = (-225 + k * 9) * Math.PI / 180, L = k % 5 === 0 ? 4 : 2;
-      for (let s = 0; s < L; s++) put(im, 15.5 + Math.cos(a) * (14 - s), 15.5 - Math.sin(a) * (14 - s), [20, 20, 20]);
+      const a = (-225 + k * 9) * Math.PI / 180, major = k % 5 === 0, L = major ? 8 : 4;
+      for (let s = 0; s < L; s += 0.5) {
+        const px = c0 + Math.cos(a) * (28 - s), py = c0 - Math.sin(a) * (28 - s);
+        ink(Math.round(px), Math.round(py));
+        if (major) ink(Math.round(px + Math.sin(a) * 0.8), Math.round(py + Math.cos(a) * 0.8));
+      }
+      if (k % 10 === 0) {
+        const s = String(k), px = c0 + Math.cos(a) * 16.5, py = c0 - Math.sin(a) * 16.5;
+        text(s, Math.round(px - textW(s, 1, 4) / 2), Math.round(py - 2.5), 1, 1, 4, ink);
+      }
     }
-    rect(im, 13, 22, 6, 2, [30, 30, 30]);
-    return im;
+    for (let y = 44; y < 48; y++) for (let x = 26; x < 38; x++) A[y * W + x] = [30, 30, 30];
+    for (const [sx, sy] of [[3.5, 3.5], [60.5, 3.5], [3.5, 60.5], [60.5, 60.5]]) {
+      const a = r() * Math.PI;
+      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) {
+        const d = Math.hypot(x, y), px = Math.round(sx - 0.5 + x), py = Math.round(sy - 0.5 + y);
+        if (d > 2.7) continue;
+        const slot = Math.abs(x * Math.sin(a) - y * Math.cos(a)) < 0.6;
+        H.add(px, py, slot ? 0.2 : 1.4 * Math.sqrt(1 - (d / 2.8) ** 2));
+        A[py * W + px] = slot ? [52, 50, 48] : [150, 150, 146];
+      }
+    }
+    return bake(H, (x, y) => {
+      const c = A[y * W + x];
+      return Math.hypot(x - c0, y - c0) < R && Math.hypot(x - 2 - c0, y - 2 - c0) >= R ? shade(c, 0.8) : c;
+    }, 0.8, { gloss: 0.15 });
   };
-  // Stepping switch contact bank: bakelite layers with copper lamellae.
+  // Stepping switch contact bank edge-on: brass lamellae every 2 units between sheets of pertinax whose paper layers
+  // show as faint lines; the lamellae tarnished brown with bright patches where the wiper rubs, arc soot licking
+  // onto the pertinax under some of them.
   T.lamellae = () => {
-    const im = img(16, 16), r = rng(5151);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, y % 4 === 1 ? add([200, 120, 64], (r() - 0.5) * 20) : add([60, 40, 30], (r() - 0.5) * 8));
-    return im;
+    const W = 32, H = field(W, W), r = rng(5151), tarn = fbm(5152, W, W, [16, 8], [1, 0.5]), soot = PCART.vnoise(r, W, W, 8);
+    const ply = []; for (let y = 0; y < W; y++) ply.push((r() - 0.5) * 0.03);
+    const along = fbm(5153, W, W, [16], [1]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const p = wrap(y, 8); H.set(x, y, p === 2 ? 1.5 : p === 3 ? 1.2 : ply[y]); }
+    return bake(H, (x, y) => {
+      const p = wrap(y, 8);
+      if (p === 2 || p === 3) {
+        const c = mix([206, 150, 84], [126, 86, 52], Math.max(0, Math.min(1, 0.5 + tarn(x, y))));
+        return p === 3 ? shade(c, 0.82) : c;
+      }
+      let c = shade([80, 54, 38], 1 + ply[y] + along(x, y) * 0.08);
+      if (p === 4) c = shade(c, 1 - smooth(0.4, 0.8, soot(x, y)) * 0.28);
+      if (p === 5) c = shade(c, 1 - smooth(0.6, 0.9, soot(x, y)) * 0.15);
+      return c;
+    }, 0.9, { gloss: 0.35 });
   };
-  // Wire duct (slotted grey PVC) and a harness of coloured wires.
+  // Slotted grey PVC wire duct: fingers with slots 4 px every 8 px rounded at the root, the wires inside running along
+  // the duct and showing through the slots, faint extrusion lines, one finger snapped off, dust on the lower body.
   T.duct = () => {
-    const im = img(32, 32), r = grain(im, [176, 178, 174], 5161, 3, 2, 8);
-    for (let x = 1; x < 32; x += 4) for (let y = 0; y < 10; y++) { put(im, x, y, [70, 72, 70]); put(im, x + 1, y, [70, 72, 70]); }
-    return im;
+    const W = 64, H = field(W, W), A = new Array(W * W), r = rng(5161), ext = PCART.vnoise(rng(5162), 1, W, 2), tone = fbm(5163, W, W, [32, 16], [1, 0.4]);
+    const WIRE = [[150, 44, 36], [44, 74, 150], [30, 30, 34], [200, 200, 192], [190, 166, 54]];
+    const bands = [[5 + Math.floor(r() * 3), WIRE[Math.floor(r() * 5)]], [11 + Math.floor(r() * 3), WIRE[Math.floor(r() * 5)]]];
+    const sag = []; for (let k = 0; k < 8; k++) sag.push(Math.floor(r() * 2));
+    const dust = fbm(5164, W, W, [32], [1]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x, k = Math.floor(wrap(x - 2, W) / 8), u = wrap(x - 2, 8);
+      let open = y < 20 && u < 4 && (y < 17 || Math.abs(u - 1.5) < 2 - (y - 16) * 0.55);
+      if (k === 5 && u >= 4 && y < 9) open = true;
+      if (!open) {
+        H.set(x, y, ext(0, y) * 0.04 + tone(x, y) * 0.2);
+        const c = shade([180, 182, 178], 1 + tone(x, y) * 0.05 + (ext(0, y) - 0.5) * 0.012);
+        const d = (smooth(30, 63, y) * 0.12 + (y >= 17 && y < 21 ? 0.04 : 0)) * (1 + dust(x, y) * 0.6);
+        A[i] = d > 0 ? mix(c, [160, 150, 132], d) : c;
+        continue;
+      }
+      let wire = null;
+      for (const [by, col] of bands) { const t = y - by - sag[k]; if (t >= 0 && t < 3) wire = [t, col]; }
+      if (wire) { H.set(x, y, -2.2 + Math.sin(Math.PI * (wire[0] + 0.5) / 3) * 0.7); A[i] = shade(wire[1], 0.7); }
+      else { H.set(x, y, -2); A[i] = [46, 46, 48]; }
+    }
+    return bake(H, (x, y) => A[y * W + x], 0.7, { gloss: 0.1 });
   };
+  // Harness of PVC-insulated wires laid side by side, swaying a little along the bundle, laced every half block with
+  // waxed linen cord.
   T.harness = () => {
-    const im = img(16, 16), r = rng(5171), cols = [[30, 30, 34], [190, 40, 30], [40, 80, 180], [220, 200, 60], [230, 230, 230], [60, 140, 70]];
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(cols[(x + Math.floor(y / 5)) % 6], (r() - 0.5) * 10 + (x % 2 ? -12 : 6)));
-    return im;
+    const W = 64, H = field(W, W), A = new Array(W * W), r = rng(5171);
+    const PAL = [[206, 204, 194], [44, 44, 48], [160, 62, 52], [60, 88, 150]];
+    const wires = [];
+    for (let k = 0; k < 32; k++) { const q = r(); wires.push(q < 0.65 ? PAL[0] : q < 0.85 ? PAL[1] : q < 0.93 ? PAL[2] : PAL[3]); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      const u = (x + Math.sin(2 * Math.PI * 2 * y / W + 1.3) * 0.5 + W) % W, k = Math.floor(u / 2) % 32, t = u - 2 * Math.floor(u / 2);
+      H.set(x, y, Math.sqrt(Math.max(0, 1 - (t - 1) ** 2)) * 1.1);
+      A[i] = shade(wires[k], t < 1 ? 1.06 : 0.9);
+    }
+    for (const sy of [4, 20, 36, 52]) for (let j = 0; j < 4; j++) {
+      const x = 8 + ((sy * 7) % 24) + j * 2, y = sy + j;
+      for (const dx of [0, 1]) { H.add(x + dx, y, 0.5); A[wrap(y, W) * W + wrap(x + dx, W)] = [190, 176, 142]; }
+    }
+    return bake(H, (x, y) => A[y * W + x], 0.9, { gloss: 0.35 });
   };
-  // Mounting plate (galvanised, perforated) behind the gear in cabinets.
+  // Galvanised mounting plate, perforated: hot-dip zinc in spangles (each crystal a facet catching the light its own
+  // way, feathered dendrites, fine grain boundaries), oblong punched slots on a staggered pitch with the dark cabinet
+  // behind and the edges pressed in by the punch, white rust blooming in a few spots.
   T.plate = () => {
-    const im = img(32, 32), r = grain(im, [168, 170, 166], 5181, 4, 3, 8);
-    for (let y = 3; y < 32; y += 6) for (let x = 3; x < 32; x += 6) { put(im, x, y, [80, 82, 80]); put(im, x + 1, y, [80, 82, 80]); }
-    return im;
+    const W = 64, H = field(W, W), r = rng(5181), sp = cells(W, W, 180, 5182), bloom = fbm(5184, W, W, [12], [1]), fl = fbm(5183, W, W, [4, 2], [0.5, 0.3]);
+    const SLOTS = []; for (let j = 0; j < 8; j++) for (let i = 0; i < 4; i++) SLOTS.push([8 + 16 * i + (j % 2 ? 8 : 0), 4 + 8 * j]);
+    const D = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let b = 99;
+      for (const [hx, hy] of SLOTS) {
+        let dx = Math.abs(x + 0.5 - hx), dy = Math.abs(y + 0.5 - hy);
+        if (dx > 32) dx = 64 - dx; if (dy > 32) dy = 64 - dy;
+        b = Math.min(b, Math.hypot(Math.max(0, dx - 2), dy));
+      }
+      const p = sp(x, y), i = y * W + x;
+      D[i] = b;
+      let h = fl(x, y) * 0.12;
+      if (b < 1.6) h = -3; else if (b < 2.6) h -= (2.6 - b) * 0.5;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const i = y * W + x, p = sp(x, y);
+      if (D[i] < 1.6) return [52, 54, 52];
+      let c = shade([186, 189, 186], 0.97 + p.site.v * 0.06);
+      const b = bloom(x, y) + 0.5, near = smooth(5, 2.6, D[i]), low = smooth(20, 63, y);
+      c = mix(c, [206, 206, 198], smooth(0.6, 0.85, b) * 0.15 * Math.max(near, low));
+      return c;
+    }, 0.8, { gloss: 0.2 });
   };
-  // SIS cabinet stripe (red and yellow diagonals) and its module window (I/O cards with green LEDs).
+  // SIS cabinet stripe: red and yellow diagonals sprayed over grey primer on the steel through masking tape (edges a
+  // touch ragged), paint chipped by knocks down to primer and rusty steel, rust run down from the chips, grime below.
   T.sis_stripe = () => {
-    const im = img(32, 32);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, Math.floor((x + y) / 8) % 2 ? [220, 182, 30] : [190, 36, 30]);
-    return im;
+    const W = 64, H = field(W, W), r = rng(5185), peel = fbm(5186, W, W, [6, 3], [0.5, 0.3]), edge = fbm(5187, W, W, [8, 4], [1, 0.5]), fade = fbm(5188, W, W, [32], [1]);
+    const chips = []; for (let i = 0; i < 2; i++) chips.push({ x: r() * W, y: 40 + r() * 20, rad: i ? 1.0 : 1.6, ph: 0, run: 3 + r() * 2, flat: 1.6 + r() * 0.8 });
+    const rel = (c, x, y) => { let dx = x + 0.5 - c.x, dy = y + 0.5 - c.y; if (dx > 32) dx -= 64; if (dx < -32) dx += 64; if (dy > 32) dy -= 64; if (dy < -32) dy += 64; return [dx, dy]; };
+    const chipAt = (x, y) => {
+      for (const c of chips) { const [dx0, dy] = rel(c, x, y), d = Math.hypot(dx0 / c.flat, dy), rr = c.rad * 1.4; if (d < rr) return c.rad > 1.2 && d < rr * 0.5 ? 2 : 1; }
+      return 0;
+    };
+    const runAt = (x, y) => {
+      for (const c of chips) { const [dx, dy] = rel(c, x, y); if (dy > c.rad * 0.5 && dy < c.run && Math.abs(dx + Math.sin(dy * 0.5) * 0.4) < (1 - dy / c.run) + 0.3) return 1 - dy / c.run; }
+      return 0;
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y) * 0.4 - (chipAt(x, y) ? 0.5 : 0));
+    return bake(H, (x, y) => {
+      const ch = chipAt(x, y);
+      if (ch === 2) return [112, 78, 54];
+      if (ch === 1) return chipAt(x, y - 1) === 0 ? [96, 92, 86] : [140, 136, 128];
+      const sum = wrap(x + y + 1, W), band = Math.floor(sum / 16) % 2 === 1, f = sum % 16, cov = Math.max(0, Math.min(1, Math.min(f, 16 - f) / 1.414 + 0.5));
+      const own = band ? [214, 172, 44] : [170, 42, 34], oth = band ? [170, 42, 34] : [214, 172, 44];
+      let c = shade(mix(oth, own, cov), 1 + fade(x, y) * 0.06);
+      const run = runAt(x, y);
+      if (run > 0) c = mix(c, [128, 72, 40], run * 0.6);
+      return mix(c, [96, 86, 72], smooth(36, 63, y) * 0.08);
+    }, 0.6, { gloss: 0.15 });
   };
+  // SIS logic solver window: eight I/O cards in the rack behind the glass (old layout doubled), anodised fronts with a
+  // white label, captive screws and an ejector lever each, status LEDs lit green or amber with a halo on the front,
+  // the room reflected faintly in the glass.
   T.sis_modules = () => {
-    const im = img(32, 32), r = rng(5191);
-    rect(im, 0, 0, 32, 32, [40, 44, 48]);
+    const W = 64, H = field(W, W), A = new Array(W * W), E = new Array(W * W), r = rng(5191), brush = PCART.vnoise(rng(5192), 2, W, 3);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { H.set(x, y, -2); A[y * W + x] = shade([44, 48, 52], wrap(x, 8) === 1 ? 0.85 : 1); }
+    const box = (x0, y0, w, h, z, col) => { for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) { H.set(x, y, z); A[y * W + x] = typeof col === 'function' ? col(x, y) : col; } };
     for (let i = 0; i < 8; i++) {
-      const x = 1 + i * 4;
-      rect(im, x, 2, 3, 28, [70, 76, 82]); rect(im, x, 2, 3, 3, [196, 198, 192]);
-      for (let k = 0; k < 4; k++) put(im, x + 1, 8 + k * 3, r() < 0.8 ? [80, 230, 90] : [240, 170, 40]);
+      const x = 2 + i * 8;
+      box(x, 4, 6, 56, 1.5, (px, py) => shade([72, 78, 84], 1 + (brush(px, py) - 0.5) * 0.1 + (px === x ? 0.12 : 0)));
+      box(x, 4, 6, 6, 1.8, [198, 200, 194]);
+      for (const [ly, w] of [[6, 4], [8, 3]]) for (let k = 0; k < w; k++) A[ly * W + x + 1 + k] = [70, 70, 72];
+      for (const sy of [11, 52]) { H.add(x + 2, sy, 0.6); H.add(x + 3, sy, 0.6); A[sy * W + x + 2] = [176, 178, 180]; A[sy * W + x + 3] = [120, 122, 124]; }
+      box(x + 1, 55, 4, 4, 2.4, [50, 52, 56]);
+      for (let k = 0; k < 4; k++) {
+        const ly = 16 + 6 * k, col = r() < 0.8 ? [100, 240, 116] : [248, 180, 56];
+        for (let v = -1; v <= 2; v++) for (let u = -1; u <= 2; u++) { const px = x + 2 + u, py = ly + v; A[py * W + px] = mix(A[py * W + px], col, 0.22); }
+        for (let v = 0; v < 2; v++) for (let u = 0; u < 2; u++) E[(ly + v) * W + x + 2 + u] = u + v === 0 ? mix(col, [255, 255, 255], 0.4) : col;
+      }
+    }
+    const im = bake(H, (x, y) => A[y * W + x], 0.8, { gloss: 0.2, emit: (x, y) => E[y * W + x] });
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const g = Math.exp(-(((x + y * 0.5 - 30) / 7) ** 2)) * 0.1 + Math.exp(-(((x + y * 0.5 - 44) / 2) ** 2)) * 0.06;
+      if (!E[y * W + x]) put(im, x, y, mix(get(im, x, y), [196, 204, 212], g));
     }
     return im;
   };
-  // Small white engraved label.
-  T.label = () => { const im = img(16, 16); grain(im, [230, 228, 220], 5201, 2, 2, 4); for (let x = 2; x < 14; x++) if (x % 3) put(im, x, 8, [40, 40, 40]); return im; };
-  // Process switch setpoint window: white scale strip with a red pointer line.
+  // Engraved traffolyte label: white laminate on a black core, the letters routed through to the black, a black
+  // hairline where the edge was cut, yellowing and grime toward the bottom edge.
+  T.label = () => {
+    const W = 64, H = field(W, W), A = new Array(W * W), tone = fbm(5202, W, W, [32, 8], [1, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const e = Math.min(x, y, 63 - x, 63 - y), i = y * W + x;
+      H.set(x, y, e < 1 ? 0.4 : 1.2);
+      A[i] = e < 1 ? [62, 62, 60] : shade(mix([234, 232, 224], [218, 210, 188], smooth(36, 63, y) * 0.5), 1 + tone(x, y) * 0.03);
+    }
+    text('ПОЗ 12-А1', 10, 28, 1, 2, 5, (x, y) => { H.set(x, y, 0.2); A[y * W + x] = [36, 36, 36]; });
+    return bake(H, (x, y) => A[y * W + x], 0.8, { gloss: 0.1 });
+  };
+  // Process switch setpoint window: printed white scale strip (ticks of the old layout, numbered under the long ones),
+  // the red setpoint needle standing off the scale with its shadow, the dark adjusting slot below, glass reflection.
   T.ps_scale = () => {
-    const im = img(16, 16); rect(im, 0, 0, 16, 16, [236, 234, 224]);
-    for (let x = 1; x < 16; x += 2) rect(im, x, 2, 1, x % 4 === 1 ? 4 : 2, [20, 20, 20]);
-    rect(im, 7, 1, 1, 12, [200, 30, 24]); rect(im, 2, 11, 12, 2, [60, 60, 60]);
+    const W = 64, H = field(W, W), A = new Array(W * W), tone = fbm(5206, W, W, [32, 8], [1, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { H.set(x, y, 0); A[y * W + x] = shade(mix([238, 236, 226], [226, 220, 200], y / 80), 1 + tone(x, y) * 0.03); }
+    const ink = (x, y) => { A[y * W + x] = [24, 24, 24]; };
+    for (let t = 1; t < 16; t += 2) {
+      const cx = t * 4 + 1, len = t % 4 === 1 ? 16 : 8;
+      for (let y = 8; y < 8 + len; y++) { ink(cx, y); ink(cx + 1, y); }
+      if (t % 4 === 1) text(String((t - 1) / 2), cx - 1, 27, 1, 1, 4, ink);
+    }
+    for (let y = 44; y < 52; y++) for (let x = 8; x < 56; x++) { H.set(x, y, y === 44 || y === 51 || x === 8 || x === 55 ? -0.8 : -1.6); A[y * W + x] = [58, 58, 58]; }
+    for (let y = 4; y < 52; y++) for (const x of [29, 30]) { H.set(x, y, 2.2); A[y * W + x] = x === 29 ? [214, 52, 40] : [176, 34, 28]; }
+    const im = bake(H, (x, y) => {
+      const c = A[y * W + x];
+      return (x === 31 || x === 32) && y > 5 && y < 54 && H.at(x, y) < 1 ? shade(c, 0.72) : c;
+    }, 0.8, { gloss: 0.15 });
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) put(im, x, y, mix(get(im, x, y), [250, 252, 255], Math.exp(-(((x * 0.8 + y - 26) / 5) ** 2)) * 0.14));
     return im;
   };
-  // Valve-tube glow seen through the ventilation grille of the tube-tier modules.
+  // Valve heaters seen from above through the slotted cover of the tube-tier modules: four glass envelopes with dark
+  // anode plates, the cathodes glowing orange through the anode slit and at its ends, silver getter flash on the
+  // domes, warm light spilled on the chassis floor; the cover slats every 8 px catch the room light on their edges.
   T.tubes = () => {
-    const im = img(32, 32), r = rng(5211);
-    rect(im, 0, 0, 32, 32, [22, 22, 24]);
-    for (const x of [3, 11, 19, 27]) for (let y = 4; y < 28; y++) for (let k = -2; k <= 2; k++) put(im, x + k, y, add([255, 150, 60], -Math.abs(k) * 50 - (y > 22 ? 60 : 0) + (r() - 0.5) * 20));
-    for (let x = 0; x < 32; x += 3) rect(im, x, 0, 1, 32, [60, 62, 64]);
-    return im;
+    const W = 64, H = field(W, W), A = new Array(W * W), E = new Array(W * W), fl = fbm(5212, W, W, [8, 4], [1, 0.5]);
+    const TX = [7, 23, 39, 55];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x, s = wrap(x, 8);
+      if (s < 3) { H.set(x, y, 3 + (s === 1 ? 0.35 : 0)); A[i] = shade([64, 66, 68], 1 + fl(x, y) * 0.05); continue; }
+      let best = 99, cx = 0;
+      for (const t of TX) { const d = Math.abs(x + 0.5 - t); if (d < best) { best = d; cx = t; } }
+      const u = (x + 0.5 - cx) / 5;
+      H.set(x, y, -2);
+      if (Math.abs(u) < 1 && y >= 8 && y < 56) {
+        const g = Math.sqrt(1 - u * u);
+        let c = null;
+        if (y < 12) c = mix([70, 70, 76], [176, 178, 186], g * 0.7);
+        else if (y >= 52) c = [44, 38, 32];
+        else if (y >= 16 && y < 46) {
+          if (Math.abs(u) < 0.18) E[i] = mix([255, 170, 70], [255, 120, 40], Math.abs(y - 31) / 16);
+          c = Math.abs(u) < 0.75 ? shade([80, 74, 68], 0.7 + g * 0.4) : [70, 44, 30];
+        } else {
+          const end = y < 16 ? smooth(11, 16, y) : smooth(52, 46, y);
+          E[i] = mix([150, 64, 22], [255, 156, 60], end * g);
+        }
+        if (!E[i]) A[i] = c;
+        if (Math.abs(u + 0.55) < 0.12) { if (E[i]) E[i] = mix(E[i], [255, 236, 200], 0.4); else A[i] = mix(A[i], [230, 230, 236], 0.5); }
+        H.set(x, y, -1 + g);
+        continue;
+      }
+      A[i] = mix([34, 32, 30], [120, 60, 26], Math.exp(-(Math.abs(u) - 1) * 1.4) * (y > 6 && y < 58 ? 0.55 : 0.2));
+    }
+    return bake(H, (x, y) => A[y * W + x], 0.6, { gloss: 0.2, emit: (x, y) => E[y * W + x] });
   };
 
   const MAT = Object.assign({}, PLANT.MAT, {

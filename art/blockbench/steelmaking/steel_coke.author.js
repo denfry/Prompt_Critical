@@ -28,43 +28,175 @@
   const TEX = 'steelmaking/';
   const T = {};
 
-  // ---------------------------------------------------------------- textures (32 px per block)
-  // Silica (dinas) brick of the coke battery: pale yellow, 8x4 px, grey joints, heat darkening at the top.
-  T.dinas = () => {
-    const im = img(32, 32), r = rng(8101);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const row = Math.floor(y / 4), joint = y % 4 === 3 || (x + (row % 2) * 4) % 8 === 7;
-      put(im, x, y, joint ? add([150, 144, 128], (r() - 0.5) * 8) : add([214, 196, 140], (r() - 0.5) * 16 - (y < 6 ? 14 : 0)));
+  // ---------------------------------------------------------------- textures (relief, 4 px per model unit)
+  // Painted like the bloomery pilot: a height field lit from the top left plus an albedo, baked into the pixels.
+  const { wrap, smooth, cells, fbm, field, bake, shade, lumps } = PCART.relief;
+  const wd = (d, n) => d - n * Math.round(d / n);
+  const streaks = (r, w, h, g, sx) => { const n = vnoise(r, w / sx, h, g); return (x, y) => n(x / sx, y); };
+  const lerp = (a, b, t) => a + (b - a) * t;
+  // Scale the finished texture so its mean colour stays near the old one (the cavity shading darkens it a little).
+  const fit = (im, avg) => {
+    const n = im.w * im.h, s = [0, 0, 0];
+    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) s[c] += im.d[i * 4 + c];
+    const k = s.map((v, c) => Math.max(0.8, Math.min(1.25, avg[c] / (v / n))));
+    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) im.d[i * 4 + c] = Math.min(255, im.d[i * 4 + c] * k[c]);
+    return im;
+  };
+  // Brushed enamel on steel, 64 px: brush furrows along x, paint chipped to primer and bare metal at knocks with
+  // rust bleeding down from each, optional tar or oil weeping from the top edge (o.tar: dark runs with a bulb).
+  const enamel = (base, seed, avg, o = {}) => () => {
+    const W = 64, r = rng(seed), H = field(W, W), R = field(W, W), Dk = field(W, W), CH = new Uint8Array(W * W);
+    const brush = streaks(r, W, W, 6, 8), warp = fbm(seed + 1, W, W, [16, 8], [1, 0.5]), tint = fbm(seed + 2, W, W, [8, 4], [1, 0.6]), jag = fbm(seed + 3, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (brush(x, y) - 0.5) * 0.3 + warp(x, y) * 0.12);
+    const list = [];
+    for (let i = 0; i < (o.chips || 5); i++) list.push([r() * W, r() * W, 1 + r() * 1.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) { k = 2; break; }
+        if (d < 1.45) k = 1;
+      }
+      CH[y * W + x] = k;
+      if (k === 2) H.add(x, y, -1.4); else if (k === 1) H.add(x, y, -0.7);
     }
-    return im;
+    for (const [cx, cy, s] of list) if (s > 1.6) {
+      const len = 6 + r() * 14;
+      for (let t = 0; t < len; t++) for (let dx = -1; dx <= 1; dx++) R.add(cx + dx + Math.round((r() - 0.5) * 0.8), cy + s + t, (1 - t / len) * (dx === 0 ? 0.55 : 0.25));
+    }
+    for (let i = 0; i < (o.tar ? 4 : 0); i++) {
+      const x0 = Math.floor(r() * W), len = 8 + r() * 18, w = 1;
+      for (let t = 0; t < len; t++) for (let dx = 0; dx < w; dx++) { Dk.add(x0 + dx, t, 1); H.add(x0 + dx, t, 0.6); }
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= w; dx++) if (Math.hypot(dx - (w - 1) / 2, dy) < 1.8) { Dk.add(x0 + dx, len + dy, 1); H.add(x0 + dx, len + dy, 0.8); }
+    }
+    const im = bake(H, (x, y) => {
+      const k = CH[wrap(y, W) * W + wrap(x, W)];
+      let c = k === 2 ? shade([128, 130, 132], 1 + (tint(x, y)) * 0.2) : k === 1 ? [116, 110, 104] : shade(base, 1 + tint(x, y) * 0.16);
+      const rs = Math.min(1, R.at(x, y)); if (rs > 0.05) c = mix(c, [124, 76, 46], Math.min(0.8, rs));
+      const dk = Math.min(1, Dk.at(x, y)); if (dk > 0) c = mix(c, [32, 26, 20], 0.85 * dk);
+      return c;
+    }, 0.9, { gloss: 0.3, cavity: 0.14 });
+    return fit(im, avg);
   };
-  // Soot-black steel of the BOF shell and ram, with a dull sheen.
-  T.soot_steel = () => { const im = img(32, 32), r = grain(im, [42, 40, 40], 8111, 5, 8, 8); for (let k = 0; k < 16; k++) put(im, r() * 32, r() * 32, [86, 70, 58]); return im; };
-  // Molten metal / mouth glow.
-  T.melt = () => { const im = img(32, 32), r = rng(8121), n = vnoise(r, 32, 32, 6); for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add(mix([255, 140, 30], [255, 236, 150], n(x, y)), (r() - 0.5) * 14)); return im; };
-  // Water-cooled panels of the EAF: green, tube runs, scale.
+
+  // Silica (dinas) brick of the coke battery, 64 px a block: 230 x 65 mm bricks (16 x 4 px with the thin refractory
+  // joint) laid in stretcher bond, each brick its own firing (cream to buff), iron specks, a spalled face or two,
+  // the top darkened by the heat of the ovens.
+  T.dinas = () => {
+    const W = 64, r = rng(8101), H = field(W, W), M = field(W, W), Sp = field(W, W);
+    const face = fbm(8102, W, W, [16, 8, 4], [1, 0.6, 0.4]), tone = {};
+    for (let row = 0; row < 16; row++) for (let c = 0; c < 4; c++) tone[row * 4 + c] = { t: r() - 0.5, spall: r() < 0.06, tilt: (r() - 0.5) * 0.1 };
+    const info = (x, y) => {
+      const row = y >> 2, xo = wrap(x + (row % 2) * 8, W), c = xo >> 4;
+      return { joint: (y & 3) === 3 || (xo & 15) === 15, b: tone[row * 4 + c], bx: (xo & 15) - 7.5, by: (y & 3) - 1.5 };
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const i = info(x, y);
+      H.set(x, y, i.joint ? -1.6 : face(x, y) * 0.6 + i.b.tilt * i.bx - (i.b.spall ? 0.9 : 0));
+    }
+    for (let k = 0; k < 40; k++) { const cx = r() * W, cy = r() * W; if (!info(cx, cy).joint) { H.add(cx, cy, -0.6); M.add(cx, cy, 1); } }
+    const heat = (y) => smooth(16, 0, y);
+    const im = bake(H, (x, y) => {
+      const i = info(x, y);
+      if (i.joint) return shade([150, 144, 128], 0.95 + face(x, y) * 0.2);
+      let c = shade([214, 196, 140], 1 + i.b.t * 0.2 + face(x, y) * 0.12);
+      if (i.b.spall) c = mix(c, [200, 184, 134], 0.6);
+      if (M.at(x, y) > 0.5) c = [138, 98, 62];
+      return mix(c, [150, 118, 76], heat(y) * 0.28);
+    }, 0.8, { cavity: 0.18 });
+    return fit(im, [190, 176, 133]);
+  };
+  // Soot-black steel of the BOF shell and ram: rolled plate under a skin of soot, rubbed bright where hands and
+  // chains went, rust specks at the chipped places with a run below each.
+  T.soot_steel = () => {
+    const W = 64, r = rng(8111), H = field(W, W), R = field(W, W);
+    const roll = streaks(r, W, W, 2, 8), fl = fbm(8112, W, W, [16, 8, 4], [1, 0.6, 0.3]), rub = fbm(8113, W, W, [8, 4], [1, 0.6]), soot = fbm(8114, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, fl(x, y) * 0.7 + (roll(x, y) - 0.5) * 0.25);
+    for (let i = 0; i < 7; i++) {
+      const cx = r() * W, cy = r() * W, pr = 0.7 + r() * 1.1;
+      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) { const d = Math.hypot(x, y); if (d < pr) { H.add(cx + x, cy + y, -1.1 * (1 - d / pr)); R.add(cx + x, cy + y, 1); } }
+      const len = 4 + r() * 10; for (let t = 0; t < len; t++) R.add(cx, cy + pr + t, 0.5 * (1 - t / len));
+    }
+    const im = bake(H, (x, y) => {
+      let c = shade([38, 36, 36], 1 + soot(x, y) * 0.35 + (roll(x, y) - 0.5) * 0.1);
+      c = mix(c, [64, 62, 62], smooth(0.05, 0.3, rub(x, y)) * 0.6);
+      const rs = Math.min(1, R.at(x, y)); return rs > 0.05 ? mix(c, [92, 66, 50], Math.min(0.8, rs)) : c;
+    }, 0.8, { gloss: 0.25, cavity: 0.12 });
+    return fit(im, [42, 40, 39]);
+  };
+  // Molten metal and mouth glow, self-lit (no baked shading): a bright skin with the cooler oxide plates drifting on
+  // it, hot seams where they part.
+  T.melt = () => {
+    const W = 64, im = img(W, W), C = cells(W, W, 14, 8121, 1, 1), flow = fbm(8122, W, W, [16, 8, 4], [1, 0.6, 0.3]), warp = fbm(8123, W, W, [8, 4], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const c = C(x + warp(x, y) * 6, y + warp(y, x) * 6), plate = smooth(0.5, 6, c.gap) * (0.35 + c.site.v * 0.45), t = Math.max(0, Math.min(1, 0.5 + flow(x, y) * 0.9));
+      put(im, x, y, mix(mix([255, 150, 40], [255, 238, 156], t), [235, 100, 22], plate * 0.7));
+    }
+    return fit(im, [253, 182, 83]);
+  };
+  // Water-cooled membrane panel of the EAF wall: vertical tubes (8 px pitch) joined by fins, a weld bead across, green
+  // GOST enamel burnt brown with heat, splashes of slag stuck on the tubes.
   T.eaf_panel = () => {
-    const im = img(32, 32), r = grain(im, [70, 108, 78], 8131, 4, 6, 8);
-    for (let x = 0; x < 32; x += 4) for (let y = 0; y < 32; y++) { put(im, x, y, add(get(im, x, y), 22)); put(im, x + 3, y, add(get(im, x + 3, y), -22)); }
-    for (let k = 0; k < 14; k++) put(im, r() * 32, r() * 32, [120, 100, 80]);
-    return im;
+    const W = 64, r = rng(8131), H = field(W, W), Sl = field(W, W);
+    const wear = fbm(8132, W, W, [8, 4], [1, 0.6]), sl = lumps(W, 9, 8133, 3, 6, 0.6), fl = fbm(8134, W, W, [16, 8, 4], [1, 0.6, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const tx = x % 8 - 3.5, q = Math.abs(tx) / 3;
+      let h = q < 1 ? Math.sqrt(1 - q * q) * 1.8 : -0.8;
+      if (y >= 31 && y < 35) h += Math.sin((x + (y - 31) * 1.5) * 1.3) * 0.45 * (1 - Math.abs(y - 33) / 3);
+      H.set(x, y, h + fl(x, y) * 0.3);
+    }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const l = sl(x, y); if (l.h > 1.5 && wear(x, y) > -0.1) { Sl.set(x, y, l.h); H.add(x, y, Math.min(1.6, l.h * 0.5)); } }
+    const im = bake(H, (x, y) => {
+      let c = shade([72, 112, 80], 1 + wear(x, y) * 0.3);
+      c = mix(c, [112, 88, 62], smooth(0.0, 0.3, wear(x, y) + smooth(40, 0, y) * 0.3) * 0.45);
+      if (Sl.at(x, y) > 0) c = mix(c, [128, 118, 100], 0.85);
+      return c;
+    }, 0.8, { gloss: 0.3, cavity: 0.16 });
+    return fit(im, [69, 107, 77]);
   };
-  // Graphite electrode / green electrode mass: grey-black with fine sparkle.
-  T.graphite = () => { const im = img(32, 32), r = grain(im, [52, 54, 58], 8141, 6, 4, 4); for (let k = 0; k < 24; k++) put(im, r() * 32, r() * 32, [120, 124, 130]); return im; };
-  // Weathered concrete of the quench tower, streaked by water.
+  // Graphite electrode and green electrode mass: turned on the lathe (fine rings, slightly wandering), dull grey-black
+  // with a faint sheen, open pores where the coke grains pulled out.
+  T.graphite = () => {
+    const W = 64, r = rng(8141), H = field(W, W), lathe = fbm(8142, W, W, [16, 8], [1, 0.5]), tint = fbm(8143, W, W, [8, 4], [1, 0.6]), grains = fbm(8144, W, W, [32, 16, 8], [1, 0.6, 0.4]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, Math.sin((y + lathe(x, y) * 3) * 2 * Math.PI / 3) * 0.18 + grains(x, y) * 0.5);
+    for (let i = 0; i < 26; i++) { const cx = r() * W, cy = r() * W, pr = 0.7 + r() * 1.1; for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) { const d = Math.hypot(x, y); if (d < pr) H.add(cx + x, cy + y, -1.2 * (1 - d / pr)); } }
+    const im = bake(H, (x, y) => shade([56, 58, 62], 1 + tint(x, y) * 0.25 + grains(x, y) * 0.2), 0.8, { gloss: 0.3, cavity: 0.2 });
+    return fit(im, [53, 55, 59]);
+  };
+  // Weathered cast concrete of the quench tower: horizontal formwork boards 125 mm high with their joints and the
+  // grain of the wood printed in, two tie holes, aggregate pits, damp streaks running down from the joints, lime bloom.
   T.wet_concrete = () => {
-    const im = img(32, 32), r = grain(im, [140, 138, 130], 8151, 5, 7, 8);
-    for (let k = 0; k < 8; k++) { const x = Math.floor(r() * 32); for (let y = 0; y < 32; y++) if (r() < 0.8) put(im, x, y, add(get(im, x, y), -20)); }
-    return im;
+    const W = 64, r = rng(8151), H = field(W, W), St = field(W, W), grain = streaks(r, W, W, 3, 12), pit = fbm(8152, W, W, [32, 16], [1, 0.6]), tint = fbm(8153, W, W, [8, 4], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const b = y >> 3, off = (b * 0.37) % 1;
+      H.set(x, y, (grain(x + off * 12, y) - 0.5) * 0.35 + pit(x, y) * 0.5 + ((y & 7) === 0 ? -0.7 : 0) - (((y & 7) === 7) ? 0.15 : 0) + (b % 3) * 0.12);
+    }
+    for (const [cx, cy] of [[16, 28], [48, 28]]) for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) { const d = Math.hypot(x, y); if (d < 2.4) { H.add(cx + x, cy + y, -2 * (1 - d / 2.4)); St.add(cx + x, cy + y, 0.6); } }
+    for (let i = 0; i < 6; i++) { const x0 = Math.floor(r() * W), y0 = (Math.floor(r() * 8) << 3) + 1, len = 12 + r() * 30; for (let t = 0; t < len; t++) for (let dx = 0; dx < 2; dx++) St.add(x0 + dx, y0 + t, 0.5 * (1 - t / len)); }
+    for (let i = 0; i < 30; i++) { const cx = r() * W, cy = r() * W; H.add(cx, cy, -0.8); St.add(cx, cy, 0.3); }
+    const im = bake(H, (x, y) => {
+      let c = shade([142, 140, 132], 1 + tint(x, y) * 0.16 + pit(x, y) * 0.1);
+      const s = Math.min(1, St.at(x, y)); c = mix(c, [96, 98, 92], s * 0.7);
+      if ((y & 7) === 0) c = mix(c, [176, 174, 164], 0.3);
+      return c;
+    }, 0.8, { cavity: 0.18 });
+    return fit(im, [136, 134, 126]);
   };
-  // Grating deck.
-  T.grating = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, (x % 3 === 0 || y % 4 === 0) ? [120, 122, 120] : [36, 36, 38]); return im; };
-  // Coke-oven gas pipe yellow with tar stains.
-  T.tar_yellow = () => {
-    const im = img(32, 32), r = grain(im, [196, 164, 48], 8161, 4, 5, 8);
-    for (let k = 0; k < 6; k++) { const x = Math.floor(r() * 32), y0 = Math.floor(r() * 20); for (let j = 0; j < 10; j++) put(im, x, y0 + j, [64, 50, 30]); }
-    return im;
+  // Hot-dip galvanised grating deck, 8-unit tile: load bars 2 px thick at 8 px pitch seen from above (bright top, small
+  // spangle), twisted cross rods every 8 px, the floor in the openings dark.
+  T.grating = () => {
+    const W = 32, r = rng(8171), H = field(W, W), sp = fbm(8172, W, W, [8, 4], [1, 0.7]), dirt = fbm(8173, W, W, [4, 2], [1, 0.6]);
+    const SP = cells(W, W, 8, 8174), bar = (x) => (x & 7) < 2, rod = (y) => (y & 7) < 1;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, bar(x) ? 1.4 - (x & 1) * 0.3 : rod(y) ? 0.7 : -2.4);
+    const im = bake(H, (x, y) => {
+      if (!bar(x) && !rod(y)) return shade([36, 36, 38], 1 + dirt(x, y) * 0.3);
+      const spangle = (SP(x, y).site.v - 0.5) * 0.14;
+      return shade([124, 126, 124], 1 + spangle + sp(x, y) * 0.18 - Math.max(0, dirt(x, y)) * 0.25);
+    }, 0.7, { gloss: 0.4, cavity: 0.1 });
+    return fit(im, [80, 81, 81]);
   };
+  // Coke-oven gas pipe: GOST 14202 yellow enamel, with tar weeping from the top of the run.
+  T.tar_yellow = enamel([198, 166, 50], 8161, [188, 157, 47], { chips: 3, tar: true });
 
   const MAT = Object.assign({}, PLANT.MAT, {
     dinas: { tex: TEX + 'dinas', P: 16 }, sst: { tex: TEX + 'soot_steel', P: 16 }, melt: { tex: TEX + 'melt', P: 16 },

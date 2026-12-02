@@ -22,31 +22,97 @@
   const T = {};
   const AY = 27, AZ = 8;
 
-  // Tank plate: grey-blue paint over riveted seams every half block, wet and coal-black low down.
-  T.tank = () => {
-    const im = img(32, 32), r = grain(im, [82, 92, 100], 1801, 3, 5, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const i = (y * 32 + x) * 4;
-      put(im, x, y, mix([im.d[i], im.d[i + 1], im.d[i + 2]], [30, 32, 34], Math.max(0, (y - 16) / 16) * 0.5));
+  // Relief painters (art restyle): height field + albedo, lit from the top left, 4 px per model unit (64 px a tile).
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
+  const W = 64;
+  const stretch = (seed, w, h, g, sx, sy) => { const n = PCART.vnoise(rng(seed), w / sx, h / sy, g); return (x, y) => n(x / sx, y / sy); };
+  // A round rivet head (dome) on the height field, with the rust that weeps from under it in the albedo mask.
+  const dome = (F, cx, cy, rad, v) => {
+    for (let y = Math.floor(cy - rad - 1); y <= cy + rad + 1; y++) for (let x = Math.floor(cx - rad - 1); x <= cx + rad + 1; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * Math.sqrt(1 - q * q));
     }
-    for (let k = 1; k < 32; k += 4) { rivet(im, k, 1, [82, 92, 100]); rivet(im, 1, k, [82, 92, 100]); }
-    return im;
+  };
+
+  // Tank plate: rolled steel painted grey-blue, a lap seam along the top edge of the tile and a butt strap down the
+  // left edge, both riveted (rust weeps under every head), mill scale flecks, paint chipped at the seams, wet and
+  // coal-black low down where the slurry splashes and runs.
+  T.tank = () => {
+    const r = rng(1801), H = field(W, W), R = field(W, W), K = field(W, W);
+    const roll = stretch(1802, W, W, 16, 8, 1), fine = fbm(1803, W, W, [16, 8, 4], [0.5, 0.35, 0.2]), runs = stretch(1804, W, W, 8, 1, 6);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (roll(x, y) - 0.5) * 0.5 + fine(x, y));
+    // lap seam: the upper plate's edge stands 1 px proud for rows 3..4, the shadow line below it
+    for (let x = 0; x < W; x++) { H.add(x, 2, 0.5); H.add(x, 3, 1.1); H.add(x, 4, 1.1); H.add(x, 5, -0.5); for (let y = 0; y < 3; y++) H.add(x, y, 0.5); }
+    // butt strap on the left edge: a raised bar 6 px wide with its own edge shadow
+    for (let y = 0; y < W; y++) { for (let x = 1; x <= 6; x++) H.add(x, y, 0.9); H.add(0, y, -0.4); H.add(7, y, -0.5); }
+    const heads = [];
+    for (let x = 4; x < W; x += 8) heads.push([x + (r() - 0.5) * 0.6, 0.9]);
+    for (let y = 8; y < W; y += 8) heads.push([3.5, y + (r() - 0.5) * 0.6]);
+    for (let x = 12; x < W; x += 8) heads.push([x + (r() - 0.5) * 0.6, 7.5]);
+    for (const [hx, hy] of heads) {
+      dome(H, hx, hy, 2.2, 1.3);
+      // rust weeps from under the head and runs down
+      if (r() < 0.45) continue;
+      const len = 3 + r() * 7;
+      for (let t = 0; t < len; t += 0.6) for (let j = -1; j <= 1; j++) R.add(hx + j + Math.round((r() - 0.5) * 0.4), hy + 2 + t, (1 - t / len) * (j === 0 ? 0.32 : 0.1));
+    }
+    // paint chips along the seam edges, bare steel in the middle and a rust rim
+    for (let i = 0; i < 14; i++) {
+      const cx = r() < 0.5 ? 2 + r() * 6 : r() * W, cy = r() < 0.5 ? r() * 8 : r() * W, s = 1 + r() * 1.8;
+      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) {
+        const d = Math.hypot(x, y * 1.3) / s + (r() - 0.5) * 0.5;
+        if (d < 1) { K.set(cx + x, cy + y, 2); H.add(cx + x, cy + y, -0.45); } else if (d < 1.5 && !K.at(cx + x, cy + y)) K.set(cx + x, cy + y, 1);
+      }
+    }
+    const scale = fbm(1805, W, W, [6, 3], [1, 0.6]);
+    return bake(H, (x, y) => {
+      let c = shade([84, 94, 102], 1 + fine(x, y) * 0.12);
+      const wet = smooth(22, 62, y) * (0.35 + 0.65 * runs(x, y)) * 0.62;
+      c = PCART.mix(c, [30, 32, 34], Math.min(0.62, wet));
+      if (scale(x, y) > 0.55) c = shade(c, 0.9);
+      const rust = Math.min(0.85, R.at(x, y) * 1.2);
+      if (rust > 0.04) c = PCART.mix(c, [118, 64, 36], rust);
+      const k = K.at(x, y);
+      if (k === 2) c = [92, 84, 80]; else if (k === 1) c = PCART.mix(c, [118, 64, 36], 0.6);
+      return c;
+    }, 0.5);
   };
   // Bed strata seen at the open compartment, by depth inside a block: washed coal (black, glossy), middlings
-  // (grey-brown), refuse shale (grey); used as a side texture with UV picking the band.
+  // (grey-brown), refuse shale (grey); used as a side texture with UV picking the band. Broken lumps 2 to 8 cm
+  // across, each a facet of its own; the water makes everything darker and the coal shiny.
   T.bed = () => {
-    const im = img(32, 32), r = rng(1811);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const c = y < 11 ? [26, 25, 26] : y < 21 ? [70, 62, 54] : [104, 102, 98];
-      put(im, x, y, add(c, (r() - 0.5) * (y < 11 ? 30 : 18) + (r() < 0.05 ? 40 : 0)));
+    const cC = cells(W, W, 230, 1811), cM = cells(W, W, 150, 1812, 1, 1.2), cR = cells(W, W, 90, 1813, 1, 1.7);
+    const edge = stretch(1814, W, W, 8, 1, 1), H = field(W, W), A = [];
+    const band = (x, y) => { const e = (edge(x, y) - 0.5) * 7; return y + e < 22 ? 0 : y + e < 42 ? 1 : 2; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const b = band(x, y), c = (b === 0 ? cC : b === 1 ? cM : cR)(x, y);
+      let h = 1.6 - c.d * (b === 2 ? 0.16 : 0.22) + c.site.v * 0.9;
+      if (c.gap < (b === 0 ? 1.1 : 1.4)) h -= 1.8;           // dark crevice between two lumps
+      if (b === 2) h += Math.sin((x * 0.5 + c.site.u * 6)) * 0.12; // shale splits into leaves
+      H.set(x, y, h);
+      let col;
+      if (b === 0) col = shade([34, 33, 34], 0.85 + c.site.v * 0.55);
+      else if (b === 1) col = c.site.u < 0.55 ? shade([32, 30, 30], 0.8 + c.site.v * 0.5) : shade([118, 104, 90], 0.85 + c.site.v * 0.4);
+      else col = c.site.u < 0.25 ? shade([116, 102, 82], 0.85 + c.site.v * 0.3) : shade([124, 122, 118], 0.85 + c.site.v * 0.4);
+      A.push(col);
     }
-    return im;
+    return bake(H, (x, y) => A[wrap(y, W) * W + wrap(x, W)], 0.6, { gloss: 0.3, cavity: 0.2 });
   };
-  // Washed coal under the water surface: dark, a sheen and ripples.
+  // Washed coal under the water surface: pulsating water standing in crossed ripples a hand's width across, a dark
+  // slurry colour, the sky reflected as soft glints on the ripple crests and a thin scum of coal slime in the troughs.
   T.water = () => {
-    const im = img(32, 32), r = rng(1821);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add([30, 40, 46], Math.sin(x * 0.7 + Math.sin(y * 0.4) * 2) * 6 + (r() - 0.5) * 8));
-    return im;
+    const H = field(W, W), n = fbm(1821, W, W, [32, 16, 8], [1.6, 1.0, 0.5]), scum = fbm(1822, W, W, [16, 8], [1, 0.6]);
+    const waves = [[4, 1, 0.35, 0.4], [-1, 3, 0.3, 2.1]];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = n(x, y);
+      for (const [a, b, amp, ph] of waves) h += Math.sin((a * x + b * y) / W * Math.PI * 2 + ph + n(x, y) * 2.2) * amp;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const trough = smooth(0.2, -0.9, H.at(x, y)), s = Math.max(0, scum(x, y) - 0.15);
+      let c = PCART.mix([34, 46, 52], [24, 32, 36], trough);
+      return PCART.mix(c, [62, 60, 52], Math.min(0.5, s * 0.9 * trough));
+    }, 0.7, { gloss: 0.4, cavity: 0.08 });
   };
 
   const MAT = {

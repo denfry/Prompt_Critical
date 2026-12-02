@@ -10,41 +10,232 @@
 // breaker one 3x3x1 segment about the middle block; transformer tank segments about the middle block of 3x3x3;
 // fan partial a disc at z -0.5..1.5 about (8, 8); tower segments 3x3x3 about the middle block.
 (function () {
-  const { rng, img, put, get, add, mix, rect, grain, vnoise } = PCART;
+  const { rng, img, put, mix } = PCART;
+  const { smooth, fbm, field, blurred, bake, shade } = PCART.relief;
   const { P, lamp, cabinet, flange, motor, insulatorY, drum } = FUTK;
   const D = 'm3grid/', T = {};
 
-  T.tank = FUTK.enamel([146, 146, 134], 31101, 2);         // RAL 7032 pebble grey
-  T.gen = FUTK.enamel([196, 196, 186], 31102, 0);          // RAL 7035 light grey
-  T.bushing = () => {                                      // brown glazed porcelain, glossy streak
-    const im = img(16, 16), r = rng(31111);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(mix([96, 50, 32], [150, 92, 62], x === 5 || x === 6 ? 0.8 : 0), (r() - 0.5) * 8));
-    return im;
-  };
-  T.polymer = () => { const im = img(16, 16); grain(im, [118, 124, 128], 31121, 3, 4, 8); return im; };
-  T.glass = () => {                                        // toughened glass discs, green
-    const im = img(16, 16), r = rng(31131);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(mix([60, 120, 104], [140, 200, 180], x % 8 === 2 ? 0.7 : 0), (r() - 0.5) * 10));
-    return im;
-  };
-  // Lattice face of a tower panel: corner angles, X bracing and a strut, transparent between.
-  T.lattice = () => {
-    const im = img(32, 32), r = rng(31141), c = () => add([150, 154, 156], (r() - 0.5) * 16);
-    for (let k = 0; k < 32; k++) {
-      for (const w of [0, 1]) { put(im, k + w, k, c()); put(im, 31 - k - w, k, c()); }
-      put(im, k, 0, c()); put(im, k, 1, add([110, 114, 116], 0)); put(im, k, 16, c());
+  // ---------------------------------------------------------------- relief painting (art restyle, 4 px per unit)
+  // Height field plus albedo, lit from the top left and baked in (PCART.relief). A tiled texture of period 16 units is
+  // 64 px; the dials and doors mapped whole keep their layout at twice the old 32 px coordinates.
+  const wd = (d, n) => d - n * Math.round(d / n);
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
     }
-    for (let k = 0; k < 16; k++) { put(im, 8 + k / 2, 16 + k, c()); put(im, 23 - k / 2, 16 + k, c()); }
+  }
+  // What water carries down from (x, y): rust, dirt or oil in a soft run that narrows, wanders and fades over len px.
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // Paint knocked off in flakes [x, y, size]: 2 inside (bare metal), 1 on the torn rim (primer), 0 on the paint.
+  function chips(W, list, seed) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    return (x, y) => {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) return 2;
+        if (d < 1.45) k = 1;
+      }
+      return k;
+    };
+  }
+  // A soft straight mark (scuff, scratch) into a mask.
+  function stroke(F, x0, y0, a, len, wid, v) {
+    for (let t = 0; t < len; t += 0.5) dab(F, x0 + Math.cos(a) * t, y0 + Math.sin(a) * t, wid, v * Math.sin(Math.PI * (t + 0.5) / (len + 1)));
+  }
+  // Enamel over sheet steel: the faint wave of the sheet under the coat, knocks chipped through the red-brown primer
+  // to the steel, and what the place leaves on it: rust bled from the chips and run down (outdoors), rain dirt in
+  // streaks, oil weeping in dark runs, greasy finger marks, boot and trolley scuffs, paint chalked by the sun.
+  function enamel(o) {
+    const W = 64, r = rng(o.seed), H = field(W, W), R = field(W, W), O = field(W, W), D = field(W, W), S = field(W, W), K = field(W, W);
+    const wave = fbm(o.seed + 1, W, W, [32, 16], [1, 0.5]), peel = fbm(o.seed + 2, W, W, [4, 2], [1, 0.6]);
+    const tone = fbm(o.seed + 3, W, W, [32, 16, 8], [1, 0.5, 0.25]);
+    const flakes = [];
+    for (const s of o.chips || []) {
+      const cx = r() * W, cy = r() * W;
+      flakes.push([cx, cy, s]);
+      if (o.rust) { dab(R, cx, cy, s * 1.9, 0.45 * o.rust); smear(R, cx, cy + s, (4 + r() * 10) * o.rust, 0.5 + s * 0.35, 0.9 * o.rust, r); }
+    }
+    const chip = chips(W, flakes, o.seed + 4);
+    for (let i = 0; i < (o.runs || 0); i++) smear(D, r() * W, r() * W, 16 + r() * 34, 0.7 + r() * 1.3, 0.7, r);
+    for (let i = 0; i < (o.oil || 0); i++) smear(O, r() * W, r() * W, 8 + r() * 18, 1.6 + r() * 1.6, 1.1, r);
+    for (let k = 0; k < (o.smudge || 0); k++) { const cx = r() * W, cy = r() * W; for (let i = 0; i < 4; i++) dab(S, cx + (r() - 0.5) * 9, cy + (r() - 0.5) * 6, 1.3 + r() * 0.9, 0.5); }
+    for (let k = 0; k < (o.scuffs || 0); k++) stroke(K, r() * W, r() * W, (r() - 0.5) * 0.7 + (r() < 0.5 ? 0 : Math.PI), 5 + r() * 10, 0.8, 0.7);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = chip(x, y);
+      H.set(x, y, wave(x, y) * (o.wave || 0.8) + peel(x, y) * 0.12 - (k ? 0.5 : 0) - (k === 2 ? 0.3 : 0) + Math.min(1, O.at(x, y)) * 0.12);
+    }
+    return bake(H, (x, y) => {
+      const k = chip(x, y);
+      let c = k === 2 ? (o.metal || [100, 98, 96]) : k === 1 ? [122, 64, 46] : shade(o.base, 1 + tone(x, y) * (o.mottle || 0.05));
+      if (!k && o.chalk) c = mix(c, o.chalkTo || [214, 212, 204], o.chalk * smooth(-0.2, 0.5, tone(x, y)));
+      const d = Math.min(1, D.at(x, y)); if (d > 0.02) c = mix(c, o.dirt || [104, 96, 82], d * 0.32);
+      const s = Math.min(1, S.at(x, y)); if (s > 0.02) c = shade(c, 1 - s * 0.1);
+      const kk = Math.min(1, K.at(x, y)); if (kk > 0.02) c = mix(c, o.scuffCol || [74, 72, 70], kk * 0.45);
+      const oo = Math.min(1, O.at(x, y)); if (oo > 0.02) c = mix(shade(c, 1 - 0.25 * oo), [62, 52, 36], 0.2 * oo);
+      const rr = Math.min(1, R.at(x, y)); if (rr > 0.04) c = mix(c, [122, 68, 40], rr * (k === 2 ? 0.85 : 0.55));
+      return c;
+    }, o.k || 0.8, { gloss: o.gloss == null ? 0.15 : o.gloss, cavity: 0.12 });
+  }
+  const box = (M, x, y, w, h, v) => { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) M[j * 64 + i] = v; };
+
+  // Power transformer tank, RAL 7032 pebble grey on 10 mm plate, twenty years outdoors: chalked in clouds, rain dirt
+  // in long streaks, knocks rusted through and bled down, oil weeping from the gaskets in dark runs.
+  T.tank = () => enamel({ seed: 31101, base: [156, 156, 143], chips: [1.8, 1.3, 1, 0.8], rust: 1.2, runs: 8, oil: 2, chalk: 0.14, chalkTo: [196, 196, 186], mottle: 0.07, wave: 1 });
+  // Turbogenerator frame, RAL 7035 in hard gloss over filler in the turbine hall: only the filler's wave catches the
+  // light, a knock or two at the feet, an oil smear from the bearings, a greasy hand mark.
+  T.gen = () => enamel({ seed: 31102, base: [200, 200, 191], chips: [1, 0.7], rust: 0.1, oil: 1, smudge: 1, gloss: 0.3, wave: 1.3, metal: [116, 114, 110] });
+
+  // Glazed porcelain: a hard glossy glaze, darker where it pooled as it fired, dark iron specks and pinholes in it,
+  // a film of dust where rain does not wash it.
+  function glaze(seed, light, dark, specks, film, filmCol) {
+    const W = 64, r = rng(seed), H = field(W, W), Pk = field(W, W);
+    const pool = fbm(seed + 1, W, W, [32, 16, 8], [1, 0.6, 0.25]), dust = fbm(seed + 2, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+    for (let i = 0; i < specks; i++) dab(Pk, r() * W, r() * W, 0.7 + r() * 0.4, 1);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, pool(x, y) * 1.1 - Pk.at(x, y) * 0.4);
+    return bake(H, (x, y) => {
+      let c = mix(light, dark, smooth(-0.4, 0.45, pool(x, y)));
+      if (Pk.at(x, y) > 0.5) c = shade(c, 0.6);
+      const f = smooth(0.1, 0.45, dust(x, y)) * film;
+      return f > 0 ? mix(c, filmCol, f) : c;
+    }, 0.9, { gloss: 0.55, cavity: 0.1 });
+  }
+  // Transformer bushings: deep brown glaze, glossy, the dust of the yard settled on it.
+  T.bushing = () => glaze(31111, [112, 60, 38], [74, 36, 22], 4, 0.2, [110, 100, 88]);
+
+  // Silicone rubber housing of the polymer arresters and the SF6 breaker columns: matte grey, the faint parting line
+  // of the mould running down it, a brown-grey pollution layer laid by rain in streaks.
+  T.polymer = () => {
+    const W = 64, r = rng(31121), H = field(W, W), Dt = field(W, W);
+    const soft = fbm(31122, W, W, [32, 16, 8], [1, 0.6, 0.3]), film = fbm(31123, W, W, [16, 8], [1, 0.5]);
+    for (let i = 0; i < 7; i++) smear(Dt, r() * W, r() * W, 20 + r() * 30, 1.2 + r(), 0.6, r);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, soft(x, y) * 0.6 + (x === 21 ? 0.12 : 0));
+    return bake(H, (x, y) => {
+      let c = shade([124, 130, 134], 1 + soft(x, y) * 0.06);
+      const d = Math.min(1, Dt.at(x, y) + smooth(0.15, 0.5, film(x, y)) * 0.4); if (d > 0.02) c = mix(c, [112, 104, 92], d * 0.35);
+      return c;
+    }, 0.7, { gloss: 0.06, cavity: 0.12 });
+  };
+
+  // Toughened glass of the insulator discs, green: deep bottle green where the glass is thick, lighter where light
+  // comes through, sharp glints off the polished surface, a grey film of dust and the white of dried rain spots.
+  T.glass = () => {
+    const W = 64, r = rng(31131), H = field(W, W), Sp = field(W, W);
+    const depth = fbm(31132, W, W, [64, 32, 16], [1, 0.6, 0.2]), ripple = fbm(31133, W, W, [16, 8], [1, 0.4]), dust = fbm(31134, W, W, [16, 8], [1, 0.5]);
+    for (let i = 0; i < 8; i++) dab(Sp, r() * W, r() * W, 0.8 + r() * 0.6, 0.8);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, ripple(x, y) * 0.5 + depth(x, y) * 0.4);
+    return bake(H, (x, y) => {
+      let c = mix([78, 140, 122], [28, 80, 66], smooth(-0.45, 0.45, depth(x, y)));
+      const f = smooth(0.2, 0.5, dust(x, y)); if (f > 0) c = mix(c, [134, 140, 130], f * 0.25);
+      const s = Math.min(1, Sp.at(x, y)); if (s > 0.3) c = mix(c, [196, 206, 200], 0.35);
+      return c;
+    }, 0.8, { gloss: 0.8, cavity: 0.08 });
+  };
+
+  // Lattice face of a tower panel, the whole panel (layout of the old 32 px face at twice the size): the top chord
+  // and the mid strut, an X brace corner to corner and the K legs below the strut, every member a galvanised angle
+  // whose heel catches the light and whose toe falls into shade, bolts and a gusset where members cross, rust bled
+  // from the bolt holes down the member. Transparent between (cutout).
+  T.lattice = () => {
+    const W = 64, r = rng(31141), M = field(W, W), Bo = field(W, W), R = field(W, W);
+    const tone = fbm(31142, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+    const on = (x, y) => { x = Math.round(x); if (x >= 0 && x < W) M.set(x, y, 1); };
+    for (let t = 0; t < W; t++) for (let w = 0; w < 4; w++) { on(t + w, t); on(W - 1 - t - w, t); }
+    for (let x = 0; x < W; x++) for (const y of [0, 1, 2, 3, 32, 33, 34]) on(x, y);
+    for (let t = 0; t < 32; t++) for (let w = 0; w < 2; w++) { on(16 + t / 2 + w, 32 + t); on(47 - t / 2 - w, 32 + t); }
+    const bolts = [[5, 2], [58, 2], [29, 33], [34, 33], [17, 33.5], [46, 33.5]];
+    for (const [x, y] of bolts) { dab(Bo, x, y, 1.4, 1); if (r() < 0.7) smear(R, x, y + 1, 6 + r() * 10, 0.6, 0.8, r); }
+    for (let y = 29; y < 38; y++) for (let x = 26; x < 38; x++) M.set(x, y, 1);
+    const edge = blurred(M, 1), H = field(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, edge(x, y) * 1.6 + Math.min(1, Bo.at(x, y)) * 0.8);
+    const im = bake(H, (x, y) => {
+      const t = tone(x, y);
+      let c = shade(mix([156, 160, 160], [122, 124, 122], smooth(-0.15, -0.45, t) * 0.7), 1 + t * 0.06);
+      if (Bo.at(x, y) > 0.3) c = [128, 130, 128];
+      const rr = Math.min(1, R.at(x, y)); if (rr > 0.05) c = mix(c, [126, 76, 46], rr * 0.6);
+      return c;
+    }, 0.8, { cavity: 0.15 });
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) if (M.at(x, y) < 0.5) im.d[(y * W + x) * 4 + 3] = 0;
     return im;
   };
-  T.lamp_blue = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, mix([170, 210, 255], [40, 90, 200], Math.hypot(x - 7.5, y - 7.5) / 9)); return im; };
-  T.earth = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, ((x + y) >> 2) % 2 ? [220, 190, 40] : [50, 140, 60]); return im; };
-  T.rotor = () => {                                        // rotor body: slot wedges along the barrel
-    const im = img(16, 16), r = rng(31151);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(y % 4 === 0 ? [150, 120, 70] : [72, 74, 78], (r() - 0.5) * 8));
+
+  // Blue signal lens, lit from behind (glow): the moulded glass brightest where the bulb shines through and falling
+  // off to a deep saturated blue toward the rim, the faint unevenness of the moulding in it, one hot glint.
+  T.lamp_blue = () => {
+    const W = 64, im = img(W, W), f = fbm(31151, W, W, [32, 16], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x + 0.5 - 30, y + 0.5 - 30) / 42, t = Math.min(1, d + f(x, y) * 0.18);
+      let c = mix([176, 214, 255], [44, 94, 204], smooth(0.02, 0.95, t));
+      c = mix(c, [236, 246, 255], smooth(2.6, 1, Math.hypot(x + 0.5 - 23, y + 0.5 - 21)) * 0.7);
+      put(im, x, y, c);
+    }
     return im;
   };
-  T.soot = () => { const im = img(16, 16), r = rng(31161); grain(im, [36, 34, 32], 31162, 6, 8, 4); for (let k = 0; k < 20; k++) put(im, r() * 16, r() * 16, [90, 84, 78]); return im; };
+
+  // Earthing conductor, 32 px for its 8-unit period: steel strip brushed in yellow and green bands (PUE marking), the
+  // band edges a little ragged from the brush, paint worn off the corners to rusty steel, dirt on it.
+  T.earth = () => {
+    const W = 32, r = rng(31161), H = field(W, W), R = field(W, W);
+    const jag = fbm(31162, W, W, [8, 4], [1, 0.5]), brush = fbm(31163, W, W, [4, 2], [1, 0.5]), dirt = fbm(31164, W, W, [16, 8], [1, 0.5]);
+    const band = (x, y) => (((x + y + jag(x, y) * 3) % 16) + 16) % 16 < 8;
+    const chip = chips(W, [[r() * W, r() * W, 1.3], [r() * W, r() * W, 0.9]], 31165);
+    for (let i = 0; i < 2; i++) dab(R, r() * W, r() * W, 2, 0.5);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, brush(x, y) * 0.3 - (chip(x, y) ? 0.5 : 0));
+    return bake(H, (x, y) => {
+      const k = chip(x, y);
+      if (k === 2) return mix([96, 92, 88], [118, 70, 44], 0.6);
+      let c = band(x, y) ? [222, 190, 44] : [54, 142, 64];
+      if (k === 1) c = shade(c, 0.8);
+      const d = smooth(0.1, 0.5, dirt(x, y)); if (d > 0) c = mix(c, [110, 100, 80], d * 0.3);
+      const rr = Math.min(1, R.at(x, y)); if (rr > 0.05) c = mix(c, [122, 70, 44], rr * 0.3);
+      return c;
+    }, 0.8, { gloss: 0.15, cavity: 0.12 });
+  };
+
+  // Turbogenerator rotor barrel: a dark forging turned on the lathe (fine marks round the barrel, across its length),
+  // the axial slots closed by aluminium-bronze wedges every 16 px with a hairline of shadow along each side, so the
+  // facets of the barrel each show one wedge along their middle.
+  T.rotor = () => {
+    const W = 64, H = field(W, W), r = rng(31171);
+    const turn = fbm(31172, W, W / 16, [1, 2], [1, 0.5]), tone = fbm(31173, W, W, [32, 16], [1, 0.5]);
+    const wedge = (y) => { const v = ((y - 14) % 16 + 16) % 16; return v < 4 ? v : -1; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const v = wedge(y);
+      H.set(x, y, turn(x, y / 16) * 0.25 + tone(x, y) * 0.3 + (v === 0 || v === 3 ? -0.6 : v > 0 ? -0.15 : 0));
+    }
+    return bake(H, (x, y) => {
+      const v = wedge(y);
+      if (v === 0 || v === 3) return [40, 40, 42];
+      if (v > 0) return shade([164, 132, 78], 1 + tone(x, y) * 0.1);
+      return shade([78, 80, 84], 1 + turn(x, y / 16) * 0.12 + tone(x, y) * 0.05);
+    }, 0.8, { gloss: 0.25, cavity: 0.1 });
+  };
+
+  // Soot and burnt housing of a failed arrester: the polymer blistered and charred into a crust with fine shrinkage
+  // cracks, glossy where it melted and ran, grey ash and fused zinc oxide specks thrown over it.
+  T.soot = () => {
+    const W = 64, r = rng(31181), H = field(W, W), K = field(W, W), G = field(W, W);
+    const blister = fbm(31182, W, W, [16, 8, 4], [1, 0.7, 0.4]), ash = fbm(31183, W, W, [8, 4], [1, 0.6]);
+    const walk = (x, y, a, n, d) => { for (let s = 0; s < n; s++) { K.set(x, y, 1); a += (r() - 0.5) * 0.5; x += Math.cos(a); y += Math.sin(a); if (d < 1 && r() < 0.04) walk(x, y, a + 1.3, n / 2, d + 1); } };
+    for (let i = 0; i < 4; i++) walk(r() * W, r() * W, r() * Math.PI * 2, 10 + r() * 14, 0);
+    for (let i = 0; i < 3; i++) smear(G, r() * W, r() * W, 10 + r() * 12, 1.3, 1.4, r);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, blister(x, y) * 1.4 - K.at(x, y) * 0.5 + Math.min(1, G.at(x, y)) * 0.3);
+    return bake(H, (x, y) => {
+      if (K.at(x, y)) return [27, 25, 23];
+      if (G.at(x, y) > 0.4) return [26, 23, 20];
+      let c = shade([40, 38, 36], 1 + blister(x, y) * 0.35);
+      const a = ash(x, y); if (a > 0.36) c = mix(c, [104, 100, 94], 0.55);
+      return c;
+    }, 0.6, { gloss: 0.2, cavity: 0.2 });
+  };
 
   const MATX = {
     tank: { tex: D + 'tank', P: 16 }, gen: { tex: D + 'gen', P: 16 }, bush: { tex: D + 'bushing', P: 16 }, poly: { tex: D + 'polymer', P: 16 },

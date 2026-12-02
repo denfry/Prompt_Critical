@@ -13,15 +13,150 @@
   const { rng, img, put, get, add, mix, rect, grain } = PCART;
   const { P, lamp, cabinet, vessel, drum, flange, motor, gauge, ladder } = FUTK;
   const D = 'shared/', T = {};
+  // ---- relief helpers (art restyle): painted or bare metal as a height field plus an albedo, lit from the top left.
+  const { wrap, ramp, smooth, cells, fbm, field, bake, shade, lumps } = PCART.relief;
+  const vn = PCART.vnoise, clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const wd = (d, n) => d - n * Math.round(d / n);
+  // Value noise stretched sx along x and sy along y (marks of rolling, drawing, brushing); wraps on W.
+  const stretch = (seed, W, sx, sy, g) => { const n = vn(rng(seed), Math.max(1, W / sx), Math.max(1, W / sy), g); return (x, y) => n(x / sx, y / sy); };
+  // A round boss (v > 0) or dent (v < 0) with a smooth profile on a field or a mask.
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  }
+  // What water carries down from (x, y): a soft run that narrows, wanders and fades over len px.
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // Weld bead along a row (y0) or a column (x0): fish-scale ripples on the crown, a dark toe on both sides.
+  function weld(F, D, W, at, amp, wid, horiz, ph) {
+    const rip = fbm(ph || 7, W, W, [6, 3], [1, 0.5]);
+    for (let t = 0; t < W; t++) for (let j = -Math.ceil(wid * 1.8); j <= Math.ceil(wid * 1.8); j++) {
+      const q = j / wid, x = horiz ? t : at + j, y = horiz ? at + j : t;
+      F.add(x, y, amp * (0.78 + 0.22 * Math.sin(t * 1.15 + rip(x, y) * 5)) * Math.exp(-q * q * 1.5));
+      if (D && Math.abs(Math.abs(q) - 1.4) < 0.4) D.add(x, y, 0.35);
+    }
+  }
+  // Raised round-head bolt or rivet with rust bleeding under it.
+  function bolt(F, M, cx, cy, rad, h, rust, r) { dab(F, cx, cy, rad, h); if (M && r() < rust) smear(M, cx + 0.5, cy + rad * 0.6, 7 + r() * 9, rad * 0.8, 1.1, r); }
+  // Metal sheet. o: W, seed, base, bare (colour showing where paint is knocked off), rust, k (relief strength),
+  // roll (rolling marks), peel (orange peel), tone (mottling of the paint), gloss, cavity, hseams/vseams [at, amp, wid],
+  // bolts [x, y], laps [y, step, spacing] (an overlapped sheet edge, sawtooth), chips (count), dents (count), extra(F, M, B, D, r, W).
+  function metal(o) {
+    const W = o.W, r = rng(o.seed), F = field(W, W), M = field(W, W), B = field(W, W), D = field(W, W);
+    const roll = stretch(o.seed + 1, W, o.sx || 12, 1, 3), toneN = fbm(o.seed + 2, W, W, [W / 2, W / 4, W / 8], [1, 0.6, 0.35]);
+    const fine = fbm(o.seed + 3, W, W, [3, 1.5], [1, 0.6]), wear = fbm(o.seed + 4, W, W, [10, 5], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) F.set(x, y, (roll(x, y) - 0.5) * (o.roll == null ? 0.9 : o.roll) + fine(x, y) * (o.peel == null ? 0.12 : o.peel * 0.4));
+    for (const [at, amp, wid] of o.hseams || []) weld(F, D, W, at, amp, wid, true, at + 3);
+    for (const [at, amp, wid] of o.vseams || []) weld(F, D, W, at, amp, wid, false, at + 5);
+    for (const [at, st, L] of o.laps || []) for (let t = 0; t < L; t++) for (let x = 0; x < W; x++) F.add(x, at + t, st * (1 - t / L) * (t === 0 ? 1.3 : 1));
+    for (const [x, y] of o.bolts || []) bolt(F, M, x, y, o.boltR || 2.4, 1.6, o.boltRust == null ? 0.5 : o.boltRust, r);
+    for (let i = 0; i < (o.dents || 0); i++) dab(F, r() * W, r() * W, 3 + r() * 5, -(0.4 + r() * 0.5));
+    const chips = [];
+    for (let i = 0; i < (o.chips || 0); i++) chips.push([r() * W, r() * W, 0.9 + r() * 1.5]);
+    const jag = fbm(o.seed + 5, W, W, [6, 3, 1.5], [1, 0.6, 0.3]);
+    for (const [cx, cy, s] of chips) {
+      for (let y = Math.floor(cy - s * 2); y <= cy + s * 2; y++) for (let x = Math.floor(cx - s * 2); x <= cx + s * 2; x++) {
+        const d = Math.hypot(x + 0.5 - cx, (y + 0.5 - cy) * 1.2) / s + jag(x, y) * 0.9;
+        if (d < 1) { B.set(x, y, 2); F.add(x, y, -0.2); } else if (d < 1.5 && B.at(x, y) < 1) B.set(x, y, 1);
+      }
+      if (o.rust !== false && r() < 0.7) smear(M, cx, cy + s * 0.5, 6 + r() * 10, s * 0.8, 1.0, r);
+    }
+    if (o.extra) o.extra(F, M, B, D, r, W);
+    const rustC = o.rust || [122, 66, 34], bare = o.bare || shade(o.base, 0.8), ta = o.tone == null ? 0.1 : o.tone;
+    return bake(F, (x, y) => {
+      let c = shade(o.base, 1 + toneN(x, y) * ta * 2 + (wear(x, y) - 0.0) * 0.04);
+      const d = D.at(x, y); if (d > 0) c = shade(c, 1 - Math.min(0.3, d * 0.35));
+      const b = B.at(x, y); if (b >= 2) c = mix(bare, shade(bare, 0.85), clamp01(wear(x, y) + 0.5)); else if (b >= 1) c = mix(c, shade(o.base, 0.55), 0.7);
+      const m = clamp01(M.at(x, y)); if (m > 0.05) c = mix(c, rustC, Math.min(0.85, m * 0.9));
+      return o.colour ? o.colour(c, x, y) : c;
+    }, o.k == null ? 0.7 : o.k, { gloss: o.gloss, cavity: o.cavity });
+  }
 
-  T.enamel_blue = FUTK.enamel([46, 84, 150], 42101, 0);
-  T.heater_bands = () => { const im = img(16, 16), r = rng(42102); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(x % 4 < 3 ? [150, 130, 90] : [60, 60, 62], (r() - 0.5) * 8)); return im; };
-  T.coil = () => { const im = img(16, 16), r = rng(42103); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, y % 4 < 2 ? add([90, 70, 60], (r() - 0.5) * 12) : [40, 30, 28]); return im; };
-  T.coil_hot = () => { const im = img(16, 16), r = rng(42104); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, y % 4 < 2 ? add([230, 110, 40], (r() - 0.5) * 30) : [90, 30, 20]); return im; };
-  T.catalyst_tubes = () => { const im = img(16, 16), r = rng(42105); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, x % 4 < 2 ? add([120, 110, 100], (r() - 0.5) * 10) : [40, 30, 28]); return im; };
-  T.catalyst_hot = () => { const im = img(16, 16), r = rng(42106); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, x % 4 < 2 ? add([236, 120, 50], (r() - 0.5) * 30) : [90, 30, 20]); return im; };
-  T.coke = () => { const im = img(16, 16); grain(im, [40, 40, 42], 42107, 6, 6, 4); return im; };
-  T.wood_vane = () => { const im = img(16, 16), r = rng(42108); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([150, 112, 70], Math.sin(x * 1.4) * 6 + (r() - 0.5) * 10)); return im; };
+  // Blue enamel on steel plate: gloss paint, a few chips down to the primer with rust bleeding from them.
+  T.enamel_blue = () => metal({
+    W: 64, seed: 42101, base: [46, 84, 150], bare: [118, 112, 104], k: 0.6, roll: 0.15, peel: 0.5, tone: 0.07, gloss: 0.25, chips: 3, rust: [120, 72, 40],
+    extra: (F, M, B, D, r, W) => { for (let i = 0; i < 4; i++) smear(D, r() * W, r() * W, 10 + r() * 14, 1.2, 0.7, r); },
+  });
+  // Band heaters clamped round a vessel (a 0.5 m tile): brushed stainless bands with a rounded edge and a clamp ear with
+  // its bolt, the wool blanket showing fibrous and dark between the bands.
+  T.heater_bands = () => {
+    const W = 32, r = rng(42102), F = field(W, W), fib = stretch(42103, W, 1, 3, 1), bru = stretch(42104, W, 1, 8, 1);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = ((x % 8) + 0.5) / 8, band = t < 0.75;
+      F.set(x, y, band ? 1.4 * Math.sin(Math.PI * t / 0.75) ** 0.6 + (bru(x, y) - 0.5) * 0.25 : (fib(x, y) - 0.5) * 0.9);
+    }
+    for (let b = 0; b < 4; b++) { dab(F, b * 8 + 3, 9, 1.9, 1.0); dab(F, b * 8 + 3, 9, 0.8, -0.9); dab(F, b * 8 + 3, 25, 1.9, 1.0); dab(F, b * 8 + 3, 25, 0.8, -0.9); }
+    const tone = fbm(42105, W, W, [8, 4], [1, 0.6]);
+    return bake(F, (x, y) => { const band = ((x % 8) + 0.5) / 8 < 0.75; return band ? mix([138, 120, 82], [158, 140, 98], clamp01(0.5 + tone(x, y))) : mix([56, 56, 58], [74, 72, 70], clamp01(0.5 + tone(x, y))); }, 0.7, { gloss: 0.3 });
+  };
+  // Heating coil: thick resistance wire wound on a former (one turn every 16 px, 11 px of round wire and a dark gap),
+  // oxide-grey and slightly bronzed, the wire shaded round; hot, it glows orange with a yellow core and a dull red gap.
+  const coilTex = (seed, hot) => () => {
+    const W = 64, r = rng(seed), F = field(W, W), n = fbm(seed + 1, W, W, [8, 4, 2], [1, 0.6, 0.4]), st = stretch(seed + 2, W, 12, 1, 3);
+    const prof = (y) => { const t = ((y % 16) + 0.5) / 16; return t < 0.55 ? Math.sin(Math.PI * t / 0.55) : 0; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) F.set(x, y, prof(y) * 3.2 + n(x, y) * 0.3 + (st(x, y) - 0.5) * 0.2);
+    return bake(F, (x, y) => {
+      const p = prof(y), t = clamp01(0.5 + n(x, y));
+      if (hot) return p > 0.05 ? mix([170, 58, 24], [226, 132, 48], clamp01(p * 1.1) * (0.6 + t * 0.5)) : [66, 22, 16];
+      return p > 0.05 ? mix([84, 66, 58], [116, 92, 76], t) : [38, 29, 27];
+    }, hot ? 0.4 : 0.7, { gloss: hot ? 0 : 0.2, emit: hot ? (x, y) => { const p = prof(y); return p > 0.3 ? mix([196, 84, 30], [244, 170, 70], clamp01((p - 0.35) * 1.4)) : null; } : null });
+  };
+  T.coil = coilTex(42110, false); T.coil_hot = coilTex(42120, true);
+  // Catalyst tubes seen side by side: HK-40 alloy tubes, 10 px wide at a 16 px pitch with shadow between them, the oxide
+  // scale dark brown-grey with drawn marks along the tube; hot, they glow orange, brightest down the middle.
+  const tubeTex = (seed, hot) => () => {
+    const W = 64, F = field(W, W), n = fbm(seed + 1, W, W, [8, 4, 2], [1, 0.6, 0.4]), st = stretch(seed + 2, W, 1, 10, 3), sc = fbm(seed + 3, W, W, [16, 8], [1, 0.6]);
+    const prof = (x) => { const t = ((x % 16) + 0.5) / 16; return t < 0.56 ? Math.sin(Math.PI * t / 0.56) : 0; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) F.set(x, y, prof(x) * 3 + n(x, y) * 0.3 + (st(x, y) - 0.5) * 0.35);
+    return bake(F, (x, y) => {
+      const p = prof(x), t = clamp01(0.5 + sc(x, y));
+      if (hot) return p > 0.05 ? mix([170, 58, 24], [226, 132, 48], clamp01(p) * (0.7 + t * 0.4)) : [64, 22, 16];
+      return p > 0.05 ? mix([104, 96, 88], [134, 124, 112], t) : [34, 26, 24];
+    }, hot ? 0.4 : 0.7, { gloss: hot ? 0 : 0.12, emit: hot ? (x, y) => { const p = prof(x); return p > 0.3 ? mix([196, 84, 30], [244, 170, 70], clamp01((p - 0.3) * 1.3)) : null; } : null });
+  };
+  T.catalyst_tubes = tubeTex(42130, false); T.catalyst_hot = tubeTex(42140, true);
+  // Petroleum coke: black porous lumps with a silvery metallic sheen on the fresh faces, gas pores, dust in the cracks.
+  T.coke = () => {
+    const W = 64, r = rng(42107), c = lumps(W, 26, 42150, 6, 13, 0.6), F = field(W, W), pores = fbm(42151, W, W, [3, 1.5], [1, 0.7]), dust = fbm(42152, W, W, [16, 8], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const p = c(x, y); F.set(x, y, p.h * 0.9 + pores(x, y) * 0.5); }
+    for (let i = 0; i < 70; i++) dab(F, r() * W, r() * W, 0.9 + r() * 1.6, -0.9);
+    return bake(F, (x, y) => {
+      const p = c(x, y);
+      let col = mix([28, 28, 30], [58, 58, 62], p.site.v * 0.8 + pores(x, y) * 0.3);
+      col = mix(col, [74, 72, 70], clamp01(0.5 + dust(x, y)) * p.crev * 0.8);
+      return col;
+    }, 0.65, { gloss: 0.5, cavity: 0.3 });
+  };
+  // Weathered wooden vane boards (a 1 m tile of 8 boards, 12 cm each, nailed at two heights), grain running down the board
+  // with a knot or two, silver-grey weathering in the grain, a gap and shadow between the boards.
+  T.wood_vane = () => {
+    const W = 64, r = rng(42108), F = field(W, W), grain = stretch(42160, W, 1, 24, 2), g2 = stretch(42161, W, 2, 10, 1), tone = fbm(42162, W, W, [16, 8], [1, 0.6]);
+    const knots = []; for (let i = 0; i < 3; i++) knots.push([r() * W, r() * W, 2 + r() * 2]);
+    const bt = (x) => ((x % 8) + 0.5) / 8, bd = (x) => Math.floor(x / 8);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = (grain(x, y) - 0.5) * 0.7 + (g2(x, y) - 0.5) * 0.3; const t = bt(x);
+      h += t < 0.12 ? -1.6 : (t > 0.88 ? -0.6 : 0.2);
+      F.set(x, y, h);
+    }
+    for (const [kx, ky, s] of knots) dab(F, kx, ky, s, 0.7);
+    for (let b = 0; b < 8; b++) for (const y of [8, 40]) { dab(F, b * 8 + 4, y + (b % 2) * 3, 1.3, -0.7); }
+    return bake(F, (x, y) => {
+      const t = bt(x), per = bd(x), gr = grain(x, y);
+      let c = mix([196, 148, 92], [150, 108, 66], clamp01(gr * 1.4 - 0.1 + tone(x, y) * 0.5));
+      c = mix(c, [150, 138, 120], clamp01(0.5 + tone(x + per * 9, y)) * 0.28);
+      if (t < 0.12) c = shade(c, 0.45);
+      for (const [kx, ky, s] of knots) if (Math.hypot(x + 0.5 - kx, y + 0.5 - ky) < s * 0.7) c = shade(c, 0.6);
+      return c;
+    }, 0.65, { cavity: 0.2 });
+  };
 
   const MATX = {
     enb: { tex: D + 'enamel_blue', P: 16 }, hband: { tex: D + 'heater_bands', P: 8 }, coil: { tex: D + 'coil', P: 16 }, coilh: { tex: D + 'coil_hot', P: 16 },

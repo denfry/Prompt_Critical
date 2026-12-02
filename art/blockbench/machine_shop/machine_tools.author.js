@@ -18,42 +18,162 @@
   const path = require('path');
   const { rng, img, put, add, mix, rect, grain, writePng } = PCART;
   const T = {};
+  // ------------------------------------------------------------ painters of the art restyle (4 px per model unit)
+  // PCART.relief carries the height field and the lighting; the helpers below are the marks that machine paint and
+  // sheet metal share: round dents, runs of oil and rust from a bolt or a chip, brush streaks, chipped enamel.
+  const RL = (() => {
+    const { rng } = PCART, { fbm, field, bake, shade } = PCART.relief;
+    const wd = (d, n) => d - n * Math.round(d / n);
+    function dab(F, cx, cy, rad, v) {
+      const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+      for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+        const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+        if (q < 1) F.add(x, y, v * (1 - q * q));
+      }
+    }
+    function smear(F, x, y, len, wid, v, r) {
+      for (let t = 0; t < len; t += 0.7) {
+        const w = wid * (1 - 0.4 * t / len);
+        dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+        if (r() < 0.12) x += (r() - 0.5) * 1.4;
+      }
+    }
+    const streaks = (r, w, h, g, sx) => { const n = PCART.vnoise(r, w / sx, h, g); return (x, y) => n(x / sx, y); };
+    // Paint knocked off in flakes: 2 inside (bare metal), 1 on the rim (primer), 0 on the paint.
+    function chips(W, list, seed) {
+      const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+      return (x, y) => {
+        let k = 0;
+        for (const [cx, cy, s] of list) {
+          const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+          if (d < 1) return 2;
+          if (d < 1.45) k = 1;
+        }
+        return k;
+      };
+    }
+    // Enamel over cast or rolled metal: the faint wave of the filler, orange peel, a few flakes knocked through the
+    // primer with rust bleeding out of the bare metal and running down, oil weeping in dark runs, brush furrows when
+    // o.brush. o: chips (count), oil (runs), rust (0..1), gloss, primer, sand (casting tooth amplitude).
+    function enamel(W, seed, base, o = {}) {
+      const s = W / 64, r = rng(seed), H = field(W, W), R = field(W, W), G = field(W, W);
+      const wave = fbm(seed + 1, W, W, [W / 2, W / 4], [1, 0.5]), peel = fbm(seed + 2, W, W, [W / 8, W / 16], [1, 0.8]);
+      const tint = fbm(seed + 3, W, W, [W / 4, W / 8, W / 16], [1, 0.6, 0.3]), brush = streaks(r, W, W, 2, 8), sand = fbm(seed + 4, W, W, [W / 2], [1]);
+      const fl = [], nch = o.chips == null ? 4 : o.chips;
+      for (let i = 0; i < nch; i++) {
+        const sz = (0.9 + r() * r() * 1.8) * s, cx = r() * W, cy = r() * W;
+        fl.push([cx, cy, sz]);
+        if (o.rust !== 0) { dab(R, cx, cy, sz * 2.2, 0.5); smear(R, cx, cy + sz, (5 + r() * 9) * s, 0.6 + sz * 0.4, 0.9, r); }
+      }
+      for (let i = 0; i < (o.oil || 0); i++) smear(G, r() * W, r() * W, (10 + r() * 18) * s, (1 + r()) * s, 1.1, r);
+      const chip = chips(W, fl, seed + 5), primer = o.primer || [122, 118, 110], bare = [106, 102, 98];
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const k = chip(x, y);
+        H.set(x, y, wave(x, y) * 0.8 + peel(x, y) * 0.18 + (o.brush ? (brush(x, y) - 0.5) * 0.3 : 0) + sand(x, y) * (o.sand || 0) - (k ? 0.8 : 0) - (k === 2 ? 0.3 : 0));
+      }
+      return bake(H, (x, y) => {
+        const k = chip(x, y);
+        let c = k === 2 ? bare : k === 1 ? primer : shade(base, (1 + tint(x, y) * 0.1) * (1 + wave(x, y) * 0.04));
+        const rust = Math.min(1, R.at(x, y));
+        if (rust > 0.05) c = mix2(c, [116, 62, 36], rust * (k === 2 ? 0.6 : 0.4));
+        const g = Math.min(1, G.at(x, y));
+        if (g > 0.05) c = mix2(shade(c, 1 - 0.18 * g), [60, 50, 34], 0.15 * g);
+        return c;
+      }, 0.8, { gloss: o.gloss == null ? 0.2 : o.gloss, cavity: 0.12 });
+    }
+    const mix2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    return { wd, dab, smear, streaks, chips, enamel, mix2 };
+  })();
 
-  // Machine tool enamel: the grey-green of Soviet shop machines, oil-darkened low down, chipped to primer.
-  T['machine_shop/paint'] = () => {
-    const im = img(32, 32), r = grain(im, [104, 122, 114], 2201, 3, 4, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const i = (y * 32 + x) * 4;
-      put(im, x, y, mix([im.d[i], im.d[i + 1], im.d[i + 2]], [52, 54, 50], Math.max(0, (y - 22) / 10) * 0.35));
-    }
-    for (let k = 0; k < 2; k++) { const x = Math.floor(r() * 31), y = Math.floor(r() * 31); put(im, x, y, [112, 74, 60]); }
-    return im;
-  };
-  // Scraped ways and machined faces: bright steel with the crescent flaking of hand scraping.
+  const { wrap, smooth, fbm, field, bake, shade, cells } = PCART.relief;
+  const { dab, smear, streaks, enamel, mix2, wd } = RL;
+
+  // Machine tool enamel: the grey-green of Soviet shop machines over cast iron, with a few chips knocked through the
+  // primer and rust bleeding from them, and cutting oil weeping in dark runs.
+  T['machine_shop/paint'] = () => enamel(64, 2201, [104, 122, 114], { chips: 3, oil: 5, sand: 0.1 });
+  // Scraped ways and machined faces: bright steel with the crescent flaking of hand scraping, which runs at 45 degrees
+  // one way in a patch and the other way in the next, oil caught in some of the hollows, a few scratches.
   T['machine_shop/scraped'] = () => {
-    const im = img(32, 32), r = grain(im, [176, 180, 184], 2211, 3, 3, 8);
-    for (let y = 1; y < 32; y += 4) for (let x = (y % 8 === 1 ? 0 : 2); x < 32; x += 4) {
-      put(im, x, y, [206, 210, 214]); put(im, x + 1, y, [196, 200, 204]); put(im, x + 1, y + 1, [150, 154, 158]);
+    const W = 64, r = rng(2211), H = field(W, W), O = field(W, W), S = field(W, W);
+    const patch = fbm(2212, W, W, [32, 16], [1, 0.6]), tone = fbm(2213, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+    for (let i = 0; i < 110; i++) {
+      const cx = r() * W, cy = r() * W, a = (patch(cx, cy) > 0 ? 1 : -1) * Math.PI / 4 + (r() - 0.5) * 0.3, len = 2.2 + r() * 1.6, curve = 0.6 + r() * 0.5;
+      const oily = r() < 0.3;
+      for (let t = -1; t <= 1.001; t += 0.25) {
+        const x = cx + Math.cos(a) * t * len - Math.sin(a) * t * t * curve, y = cy + Math.sin(a) * t * len + Math.cos(a) * t * t * curve;
+        dab(H, x, y, 0.95, -0.22 * (1 - 0.5 * Math.abs(t)));
+        if (oily) dab(O, x, y, 1.2, 0.5);
+      }
     }
-    return im;
+    for (let i = 0; i < 7; i++) { const x0 = r() * W, y0 = r() * W, a = r() * Math.PI, len = 8 + r() * 16; for (let t = 0; t < len; t++) S.set(x0 + Math.cos(a) * t, y0 + Math.sin(a) * t, 1); }
+    return bake(H, (x, y) => {
+      let c = shade([176, 180, 184], 1 + tone(x, y) * 0.1);
+      if (S.at(x, y)) c = shade(c, 1.1);
+      const o = Math.min(1, O.at(x, y));
+      return o > 0.05 ? mix2(shade(c, 1 - 0.16 * o), [120, 112, 92], 0.18 * o) : c;
+    }, 0.7, { gloss: 0.3, cavity: 0.08 });
   };
-  // T-slotted table top: machined grey with three dark slots per block width.
+  // T-slotted table top: ground cast iron with a slot every 250 mm (4 units, 16 px) running along x, each with its
+  // chamfered lips, fine grinding marks along the slots, oil in the low corners, rust at the lips, a few scratches.
   T['machine_shop/tslot'] = () => {
-    const im = img(32, 32), r = grain(im, [150, 154, 158], 2221, 3, 3, 8);
-    for (const y of [4, 15, 26]) { rect(im, 0, y, 32, 2, [40, 42, 44]); rect(im, 0, y - 1, 32, 1, [196, 200, 204]); }
-    return im;
-  };
-  // Vitrified grinding wheel: grey alumina grit with a dressed face.
-  T['machine_shop/wheel'] = () => { const im = img(32, 32), r = grain(im, [176, 172, 164], 2231, 10, 4, 4); for (let k = 0; k < 80; k++) put(im, Math.floor(r() * 32), Math.floor(r() * 32), [120, 116, 110]); return im; };
-  // Cutter: ground high-speed steel, dark straw temper colours at the teeth.
-  T['machine_shop/cutter'] = () => {
-    const im = img(16, 16);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const d = Math.hypot(x + 0.5 - 8, y + 0.5 - 8) / 8, a = Math.atan2(y - 7.5, x - 7.5);
-      const tooth = Math.cos(a * 12) > 0.3 && d > 0.75;
-      put(im, x, y, d > 1 ? [60, 60, 62] : tooth ? [176, 150, 90] : d < 0.3 ? [60, 62, 66] : [160, 164, 168]);
+    const W = 64, r = rng(2221), H = field(W, W), O = field(W, W), Ru = field(W, W);
+    const grind = streaks(r, W, W, 2, 8), tone = fbm(2222, W, W, [32, 16, 8], [1, 0.6, 0.3]), slot = new Int8Array(W);
+    for (let y = 0; y < W; y++) { const q = wrap(y - 7, 16); slot[y] = q < 1 ? 1 : q < 3 ? 2 : q < 4 ? 3 : q === 15 ? 3 : 0; }
+    const profile = [0, -2.6, -2.6, -2.6, -0.5, -0.5, -0.5, -0.5];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const q = wrap(y - 7, 16);
+      let h = (grind(x, y) - 0.5) * 0.18 + tone(x, y) * 0.3;
+      if (q < 2) h += -2.6; else if (q === 2 || q === 15) h += -0.3;
+      H.set(x, y, h);
     }
-    return im;
+    for (let i = 0; i < 6; i++) { const x0 = r() * W, y0 = r() * W, a = (r() - 0.5) * 0.5, len = 8 + r() * 16; for (let t = 0; t < len; t++) H.add(x0 + Math.cos(a) * t, y0 + Math.sin(a) * t, -0.08); }
+    for (let i = 0; i < 4; i++) smear(O, r() * W, 7 + 16 * Math.floor(r() * 4) + 2, 10 + r() * 10, 1.4, 0.9, r);
+    for (let i = 0; i < 5; i++) dab(Ru, r() * W, 7 + 16 * Math.floor(r() * 4) + (r() < 0.5 ? -1 : 3), 1.6, 0.6);
+    return bake(H, (x, y) => {
+      const q = wrap(y - 7, 16);
+      let c = q < 2 ? [34, 36, 38] : shade([150, 154, 158], 1 + tone(x, y) * 0.1 + (grind(x, y) - 0.5) * 0.06);
+      if (q === 2 || q === 15) c = shade(c, 1.05);
+      const o = Math.min(1, O.at(x, y)), ru = Math.min(1, Ru.at(x, y));
+      if (o > 0.05) c = shade(c, 1 - 0.2 * o);
+      return ru > 0.1 ? mix2(c, [112, 66, 40], Math.min(0.6, ru * 0.6)) : c;
+    }, 0.7, { gloss: 0.25, cavity: 0.08 });
+  };
+  // Vitrified grinding wheel, dressed: aluminium oxide grit bonded in a glassy matrix, a faint helix left by the
+  // diamond dresser along x, small pores, dark glaze where the work rubs, iron dust in the pores.
+  T['machine_shop/wheel'] = () => {
+    const W = 64, r = rng(2231), H = field(W, W), D = field(W, W);
+    const grit = cells(W, W, 380, 2232), dress = streaks(r, W, W, 2, 16), tone = fbm(2233, W, W, [32, 16, 8], [1, 0.6, 0.3]), glaze = fbm(2234, W, W, [32, 16], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const c = grit(x, y); H.set(x, y, Math.min(1, c.d / 2.2) * 0.35 * (0.7 + c.site.v * 0.3) + (dress(x, y) - 0.5) * 0.12 - (c.gap < 0.5 ? 0.12 : 0)); }
+    for (let i = 0; i < 38; i++) { const x = r() * W, y = r() * W, p = 0.8 + r() * 0.8; dab(H, x, y, p, -1); if (r() < 0.4) dab(D, x, y, p, 0.8); }
+    return bake(H, (x, y) => {
+      const c = grit(x, y);
+      let col = shade([176, 172, 164], 1 + tone(x, y) * 0.12 + (c.site.u - 0.5) * 0.08);
+      col = shade(col, 1 - 0.12 * smooth(0.05, 0.4, glaze(x, y)));
+      return D.at(x, y) > 0.1 ? mix2(col, [96, 74, 60], Math.min(0.6, D.at(x, y))) : col;
+    }, 0.5, { cavity: 0.08 });
+  };
+  // Side and face cutter seen end on (32 px, radial): the ground face with its turning rings, twelve teeth round the rim
+  // with the straw heat tint of the sharpening along their edges, the bore with its keyway.
+  T['machine_shop/cutter'] = () => {
+    const W = 32, H = field(W, W), r = rng(2241), tone = fbm(2242, W, W, [8, 4], [1, 0.6]);
+    const geo = (x, y) => { const dx = x + 0.5 - 16, dy = y + 0.5 - 16, d = Math.hypot(dx, dy) / 16, a = Math.atan2(dy, dx); return { d, a, ph: ((a * 12 / (2 * Math.PI)) % 1 + 1) % 1, key: Math.abs(dx) < 1.2 && dy < 0 && d < 0.42 }; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const { d, ph, key } = geo(x, y);
+      let h = Math.sin(d * 60) * 0.06 + (tone(x, y) - 0.5) * 0.2;
+      if (d > 0.74 && d <= 1) h += ph < 0.55 ? -0.2 * (1 - ph / 0.55) - 0.3 : -1.6 * (ph - 0.55) / 0.45 + 0.1;
+      if (d < 0.3 || key) h -= 1.4;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const { d, ph, key } = geo(x, y);
+      if (d > 1) return [60, 60, 62];
+      if (key) return [44, 46, 50];
+      if (d < 0.3) return d > 0.26 ? [118, 120, 124] : [44, 46, 50];
+      let c = shade([160, 164, 168], 1 + (tone(x, y) - 0.5) * 0.14);
+      if (d > 0.74) { c = ph < 0.55 ? shade(c, 0.78) : c; if (ph < 0.12 || (ph > 0.5 && ph < 0.62)) c = mix2(c, [176, 150, 90], 0.55); }
+      if (d > 0.7 && d < 0.74) c = shade(c, 0.7);
+      return c;
+    }, 0.9, { gloss: 0.4, cavity: 0.1 });
   };
 
   const MAT = {
@@ -283,6 +403,12 @@
     paint, ids: Object.keys(BUILDS),
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'machine_shop', id, BUILDS[id].java),
+    // headless runner (art/tools/pcart_headless.js): realize and save are swapped for its own at call time
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'machine_shop', id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) {
       return PCART.realize(root, lathe().merge(latheSpindle(), 0, 0, 0, 'ls_').merge(drillPress(), 40, 0, 0, 'd_').merge(drillSpindle(), 40, 0, 0, 'ds_')
         .merge(mill(), 60, 0, 0, 'm_').merge(millArbor(), 60, 0, 0, 'ma_').merge(shaper(), 0, 0, 30, 's_').merge(shaperRam(), 0, 0, 30, 'sr_')

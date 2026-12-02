@@ -23,54 +23,119 @@
   const TEX_REL = PCART.ASSETS + '/textures/block/shaft';
   const T = {};
 
-  // Red-oxide riveted steel, weathered: rust blooms, rain streaks, a rivet every 4 px along the plate seams.
+  // Relief painters (art restyle): 4 px per model unit, height field + albedo, lit from the top left, baked in.
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
+  const W = 64;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  // Tileable rust or tar runs: a few sources, each a streak that fades downwards.
+  const runs = (seed, n, l0, l1, S) => {
+    const r = rng(seed), s = [];
+    for (let i = 0; i < n; i++) s.push({ x: r() * S, y: r() * S, l: l0 + r() * (l1 - l0), w: 0.7 + r() * 0.9 });
+    return (x, y) => {
+      let m = 0;
+      for (const q of s) {
+        let dx = Math.abs(x - q.x); if (dx > S / 2) dx = S - dx;
+        if (dx > q.w + 1) continue;
+        const dy = wrap(y - q.y, S); if (dy > q.l) continue;
+        m = Math.max(m, (1 - dx / (q.w + 1)) * (1 - dy / q.l));
+      }
+      return m;
+    };
+  };
+  // Tileable 1-D profile along y (rolling marks, board tone).
+  const prof1 = (seed, S, cell) => { const n = PCART.vnoise(rng(seed), 1, S, cell); return (y) => n(0, wrap(y, S)); };
+
+  // Dome of a rivet head into a height field (wraps).
+  const dome = (H, cx, cy, rad, hgt) => {
+    for (let y = Math.floor(cy - rad); y <= Math.ceil(cy + rad); y++) for (let x = Math.floor(cx - rad); x <= Math.ceil(cx + rad); x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d < rad) H.add(x, y, Math.sqrt(1 - (d / rad) * (d / rad)) * hgt);
+    }
+  };
+
+  // Red-oxide primed riveted steel of the headframe legs and girders: two plates a tile with a lap seam and a double
+  // row of rivets either side of it, primer chalked and blooming to rust, rust running down from every rivet head and
+  // from the seam, faint rolling marks.
   T.steel = () => {
-    const im = img(32, 32), r = grain(img(32, 32), [0, 0, 0], 801, 0, 0, 8);
-    const g = img(32, 32);
-    grain(g, [128, 52, 36], 802, 5, 10, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const i = (y * 32 + x) * 4;
-      let c = [g.d[i], g.d[i + 1], g.d[i + 2]];
-      if (r() < 0.04) c = mix(c, [86, 46, 30], 0.6);
-      if (x % 16 === 15) c = add(c, -26);
-      put(im, x, y, c);
+    const H = field(W, W), bloom = fbm(1802, W, W, [18, 6], [1.1, 0.5]), rows = prof1(1803, W, 2), r = rng(1801);
+    const riv = [];
+    for (let i = 0; i < 2; i++) for (const dx of [-5, 5]) for (let y = 3; y < W; y += 8) riv.push([31.5 + i * 32 + dx, y + 0.5]);
+    const runsAt = (x, y) => { let m = 0; for (const [cx, cy] of riv) { const dy = wrap(y - cy, W), dx = Math.abs(x + 0.5 - cx); if (dy > 0 && dy < 7 && dx < 1.4) m = Math.max(m, (1 - dx / 1.4) * (1 - dy / 7)); } return m; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const xx = x % 32;
+      H.set(x, y, (rows(y) - 0.5) * 0.25 + bloom(x, y) * 0.3 + (xx === 31 ? -1.2 : xx > 27 ? 0.6 : 0));
     }
-    for (let y = 1; y < 32; y += 4) for (const x of [2, 13, 18, 29]) {
-      put(im, x, y, [168, 82, 60]); put(im, x + 1, y, [140, 64, 46]); put(im, x, y + 1, [120, 52, 38]); put(im, x + 1, y + 1, [70, 30, 22]);
-    }
-    return im;
+    for (const [cx, cy] of riv) dome(H, cx, cy, 2.2, 0.9);
+    return bake(H, (x, y) => {
+      const xx = x % 32, b = bloom(x, y);
+      let col = mix([132, 54, 38], [112, 48, 34], smooth(-0.3, 0.3, b));
+      col = mix(col, [150, 96, 66], smooth(0.2, 0.5, b) * 0.25);
+      if (b < -0.28) col = mix(col, [100, 58, 32], 0.4);
+      if (xx === 31) col = [58, 28, 22];
+      const rr = runsAt(x, y);
+      if (rr > 0.1) col = mix(col, [124, 62, 30], rr * 0.7);
+      return shade(col, 1 + (r() - 0.5) * 0.03);
+    }, 1.0, { cavity: 0.2 });
   };
-  // Woven wire mesh of the cage sides, 4 px pitch, the holes clear.
+
+  // Woven wire mesh of the cage sides: 5 mm wire on an 8 px pitch crimped over and under at every crossing, galvanised
+  // grey dulled to red where wet, holes clear.
   T.mesh = () => {
-    const im = img(32, 32), r = rng(811);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const wx = x % 4 === 0, wy = y % 4 === 0;
-      if (!wx && !wy) { put(im, x, y, [0, 0, 0, 0]); continue; }
-      const over = wx && wy ? ((x + y) % 8 === 0 ? 14 : -14) : 0;
-      put(im, x, y, add([118, 120, 118], over + (r() - 0.5) * 16));
-    }
-    return im;
+    const H = field(W, W), rust = fbm(1812, W, W, [12], [1]), r = rng(1811), P = 8, TH = 2.4;
+    const cd = (v) => Math.abs((((v % P) + P) % P) - P / 2 + 0.5);
+    const rod = (d) => d < TH / 2 ? Math.sqrt(Math.max(0, 1 - Math.pow(d / (TH / 2), 2))) : 0;
+    const over = (x, y) => (Math.floor(x / P) + Math.floor(y / P)) % 2 === 0;
+    const hAt = (x, y) => { const a = rod(cd(x)), b = rod(cd(y)); return over(x, y) ? Math.max(a * 1.6, b * 0.9) : Math.max(a * 0.9, b * 1.6); };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, hAt(x, y));
+    return bake(H, (x, y) => {
+      let col = mix([124, 126, 124], [98, 100, 98], rust(x, y));
+      if (rust(x, y) > 0.66) col = mix(col, [130, 76, 48], 0.5);
+      return shade(col, 1 + (r() - 0.5) * 0.04);
+    }, 1.2, { cavity: 0.05, emit: (x, y) => rod(cd(x)) <= 0 && rod(cd(y)) <= 0 ? [0, 0, 0, 0] : null });
   };
-  // Cage gate: vertical flat bars with two cross straps, clear between the bars.
+
+  // Cage gate: vertical flat bars on an 8 px pitch, two painted cross straps riveted over them, clear between the
+  // bars; bare rolled steel on the bars, red-oxide paint worn on the straps.
   T.gate = () => {
-    const im = img(32, 32), r = rng(821);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const bar = x % 4 < 1, strap = y % 16 < 2;
-      if (!bar && !strap) { put(im, x, y, [0, 0, 0, 0]); continue; }
-      put(im, x, y, add(strap ? [150, 60, 40] : [96, 98, 100], (r() - 0.5) * 12 + (strap && y % 16 === 0 ? 16 : 0)));
+    const H = field(W, W), r = rng(1821), wear = fbm(1822, W, W, [10], [1]), rows = prof1(1823, W, 2);
+    const bar = (x) => (((x % 8) + 8) % 8) < 2, strap = (y) => (y % 32) < 4;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      if (strap(y)) H.set(x, y, 1.6 - (y % 32 === 3 ? 0.5 : 0)); else if (bar(x)) H.set(x, y, 1.0 + (x % 8 === 0 ? 0.2 : 0));
     }
-    return im;
+    for (let i = 0; i < 2; i++) for (let x = 1; x < W; x += 8) dome(H, x + 0.5, i * 32 + 2, 1.3, 0.8);
+    return bake(H, (x, y) => {
+      const sp = strap(y);
+      let col;
+      if (sp) { col = mix([154, 62, 42], [118, 52, 36], smooth(-0.1, 0.3, wear(x, y))); if (wear(x, y) < -0.22) col = [96, 94, 92]; }
+      else col = shade([100, 102, 104], 0.94 + rows(y) * 0.12);
+      return shade(col, 1 + (r() - 0.5) * 0.03);
+    }, 1.0, { cavity: 0.15, emit: (x, y) => !bar(x) && !strap(y) ? [0, 0, 0, 0] : null });
   };
-  // Cage sheet, painted grey-green, scuffed bright where tubs and boots hit it.
+
+  // Cage sheet, painted grey-green over steel plate: faint orange peel, bolt heads down both edges with rust
+  // streaks under them, bright scuffs and bare steel along the lower third where tubs and boots hit it.
   T.sheet = () => {
-    const im = img(32, 32), r = grain(im, [84, 98, 90], 831, 4, 6, 8);
-    for (let k = 0; k < 14; k++) {
-      const x0 = Math.floor(r() * 30), y0 = 20 + Math.floor(r() * 12);
-      for (let i = 0; i < 3; i++) put(im, x0 + i, y0, [150, 150, 146]);
-    }
-    for (let y = 2; y < 32; y += 6) for (const x of [1, 30]) { put(im, x, y, [130, 140, 134]); put(im, x, y + 1, [50, 58, 54]); }
-    return im;
+    const H = field(W, W), peel = fbm(1832, W, W, [3, 7], [0.5, 0.4]), tone = fbm(1833, W, W, [20], [1]), r = rng(1831), scuff = [], sr = rng(1834);
+    for (let i = 0; i < 9; i++) scuff.push({ x: sr() * 52, y: 40 + sr() * 20, l: 4 + sr() * 9, a: (sr() - 0.5) * 0.5 });
+    const sc = (x, y) => { let m = 0; for (const q of scuff) { const t = (x - q.x) / q.l; if (t < 0 || t > 1) continue; const d = Math.abs(y - q.y - q.a * (x - q.x)); if (d < 0.9) m = Math.max(m, 1 - d / 0.9); } return m; };
+    const bolts = []; for (let y = 3; y < W; y += 12) for (const x of [3, 60]) bolts.push([x + 0.5, y + 0.5]);
+    const bruns = (x, y) => { let m = 0; for (const [cx, cy] of bolts) { const dy = wrap(y - cy, W), dx = Math.abs(x + 0.5 - cx); if (dy > 0 && dy < 9 && dx < 1.3) m = Math.max(m, (1 - dx / 1.3) * (1 - dy / 9)); } return m; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y) * 0.22 - (sc(x, y) > 0.3 ? 0.4 : 0));
+    for (const [cx, cy] of bolts) dome(H, cx, cy, 2.2, 1.2);
+    return bake(H, (x, y) => {
+      let col = mix([82, 98, 90], [92, 108, 100], smooth(-0.3, 0.3, tone(x, y)));
+      const s = sc(x, y);
+      if (s > 0.3) col = mix([150, 150, 146], [112, 96, 82], 1 - s);
+      const b = bruns(x, y);
+      if (b > 0.1) col = mix(col, [120, 66, 40], b * 0.75);
+      return shade(col, 1 + (r() - 0.5) * 0.03);
+    }, 1.0, { cavity: 0.15, gloss: 0.1 });
   };
+
+  // Brightness trim against the old textures (kept within 15 percent of them).
+  const GAIN = { gate: 1.18, mesh: 1.15 };
+  for (const n of Object.keys(GAIN)) { const f0 = T[n]; T[n] = () => { const im = f0(); for (let i = 0; i < im.d.length; i += 4) for (let j = 0; j < 3; j++) im.d[i + j] = im.d[i + j] * GAIN[n]; return im; }; }
+
   const MAT = {
     hsteel: { tex: 'shaft/steel', P: 16 }, sheet: { tex: 'shaft/sheet', P: 16 }, mesh: { tex: 'shaft/mesh', P: 16 },
     gate: { tex: 'shaft/gate', P: 16 },
@@ -238,7 +303,13 @@
   window.HFR = {
     paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
-    exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
+    ids: Object.keys(BUILDS),
+    // synchronous through PCART.realize/save at call time: the headless runner swaps in its own
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'mining', id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) {
       return PCART.realize(root, top().merge(sheave(), 0, 0, 0, 'sh_'), 'headframe_preview');
     },

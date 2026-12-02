@@ -9,26 +9,103 @@
 // in an open guard: it is the partial primary_pump/partial/coupling, spun about z through x 8, y 7.
 // Points used by code (PrimaryPumpBlockEntity): gland (8, 7, 9.4).
 (function () {
+  // ------------------------------------------------------------ painters of the art restyle (4 px per model unit)
+  // PCART.relief carries the height field and the lighting; the helpers below are the marks that machine paint and
+  // sheet metal share: round dents, runs of oil and rust from a bolt or a chip, brush streaks, chipped enamel.
+  const RL = (() => {
+    const { rng } = PCART, { fbm, field, bake, shade } = PCART.relief;
+    const wd = (d, n) => d - n * Math.round(d / n);
+    function dab(F, cx, cy, rad, v) {
+      const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+      for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+        const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+        if (q < 1) F.add(x, y, v * (1 - q * q));
+      }
+    }
+    function smear(F, x, y, len, wid, v, r) {
+      for (let t = 0; t < len; t += 0.7) {
+        const w = wid * (1 - 0.4 * t / len);
+        dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+        if (r() < 0.12) x += (r() - 0.5) * 1.4;
+      }
+    }
+    const streaks = (r, w, h, g, sx) => { const n = PCART.vnoise(r, w / sx, h, g); return (x, y) => n(x / sx, y); };
+    // Paint knocked off in flakes: 2 inside (bare metal), 1 on the rim (primer), 0 on the paint.
+    function chips(W, list, seed) {
+      const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+      return (x, y) => {
+        let k = 0;
+        for (const [cx, cy, s] of list) {
+          const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+          if (d < 1) return 2;
+          if (d < 1.45) k = 1;
+        }
+        return k;
+      };
+    }
+    // Enamel over cast or rolled metal: the faint wave of the filler, orange peel, a few flakes knocked through the
+    // primer with rust bleeding out of the bare metal and running down, oil weeping in dark runs, brush furrows when
+    // o.brush. o: chips (count), oil (runs), rust (0..1), gloss, primer, sand (casting tooth amplitude).
+    function enamel(W, seed, base, o = {}) {
+      const s = W / 64, r = rng(seed), H = field(W, W), R = field(W, W), G = field(W, W);
+      const wave = fbm(seed + 1, W, W, [W / 2, W / 4], [1, 0.5]), peel = fbm(seed + 2, W, W, [W / 8, W / 16], [1, 0.8]);
+      const tint = fbm(seed + 3, W, W, [W / 4, W / 8, W / 16], [1, 0.6, 0.3]), brush = streaks(r, W, W, 2, 8), sand = fbm(seed + 4, W, W, [W / 2], [1]);
+      const fl = [], nch = o.chips == null ? 4 : o.chips;
+      for (let i = 0; i < nch; i++) {
+        const sz = (0.9 + r() * r() * 1.8) * s, cx = r() * W, cy = r() * W;
+        fl.push([cx, cy, sz]);
+        if (o.rust !== 0) { dab(R, cx, cy, sz * 2.2, 0.5); smear(R, cx, cy + sz, (5 + r() * 9) * s, 0.6 + sz * 0.4, 0.9, r); }
+      }
+      for (let i = 0; i < (o.oil || 0); i++) smear(G, r() * W, r() * W, (10 + r() * 18) * s, (1 + r()) * s, 1.1, r);
+      const chip = chips(W, fl, seed + 5), primer = o.primer || [122, 118, 110], bare = [106, 102, 98];
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const k = chip(x, y);
+        H.set(x, y, wave(x, y) * 0.8 + peel(x, y) * 0.18 + (o.brush ? (brush(x, y) - 0.5) * 0.3 : 0) + sand(x, y) * (o.sand || 0) - (k ? 0.8 : 0) - (k === 2 ? 0.3 : 0));
+      }
+      return bake(H, (x, y) => {
+        const k = chip(x, y);
+        let c = k === 2 ? bare : k === 1 ? primer : shade(base, (1 + tint(x, y) * 0.1) * (1 + wave(x, y) * 0.04));
+        const rust = Math.min(1, R.at(x, y));
+        if (rust > 0.05) c = mix2(c, [116, 62, 36], rust * (k === 2 ? 0.6 : 0.4));
+        const g = Math.min(1, G.at(x, y));
+        if (g > 0.05) c = mix2(shade(c, 1 - 0.18 * g), [60, 50, 34], 0.15 * g);
+        return c;
+      }, 0.8, { gloss: o.gloss == null ? 0.2 : o.gloss, cavity: 0.12 });
+    }
+    const mix2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    return { wd, dab, smear, streaks, chips, enamel, mix2 };
+  })();
   const path = require('path');
   const { rng, img, put, add, writePng } = PCART;
   const mk = () => Object.assign(new PCART.Model(PLANT.MAT, { parts: PLANT.PARTS }), { particle: 'plant/green' });
 
-  // coupling face, radial: a ring of bolt heads on the flange, the bore
+  // coupling face (32 px), radial: a ground steel flange with turning rings, a chamfered rim, eight hex bolt heads on the
+  // pitch circle, the bore with its keyway, a film of rust at the rim.
   function paint(root) {
-    const im = img(16, 16), r = rng(1501);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const d = Math.hypot(x + 0.5 - 8, y + 0.5 - 8) / 8;
-      let c = add([140, 144, 148], (r() - 0.5) * 8);
-      if (d > 0.9) c = [90, 92, 96];
-      if (Math.abs(d - 0.66) < 0.1 && (Math.round(Math.atan2(y + 0.5 - 8, x + 0.5 - 8) / (Math.PI / 4)) + 8) % 1 === 0) c = [60, 60, 62];
-      if (d < 0.24) c = [52, 52, 54];
-      put(im, x, y, c);
+    const { field, fbm, bake, shade } = PCART.relief, { mix2 } = RL;
+    const W = 32, H = field(W, W), tone = fbm(1502, W, W, [8, 4], [1, 0.6]);
+    const geo = (x, y) => { const dx = x + 0.5 - 16, dy = y + 0.5 - 16; return { d: Math.hypot(dx, dy) / 16, dx, dy }; };
+    const bolt = (x, y) => { for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4 + 0.2, q = Math.hypot(x + 0.5 - 16 - Math.cos(a) * 10.4, y + 0.5 - 16 - Math.sin(a) * 10.4); if (q < 1.9) return q < 0.8 ? 2 : 1; } return 0; };
+    const key = (x, y) => { const { d, dx, dy } = geo(x, y); return Math.abs(dx) < 1.2 && dy < 0 && d < 0.42; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const { d } = geo(x, y); let h = Math.sin(d * 50) * 0.05 + (tone(x, y) - 0.5) * 0.15;
+      if (d > 0.9) h -= 0.7; else if (d > 0.84) h -= 0.25;
+      if (d < 0.24 || key(x, y)) h -= 1.4;
+      const b = bolt(x, y); if (b) h += 0.7;
+      H.set(x, y, h);
     }
-    for (let k = 0; k < 8; k++) {
-      const a = k * Math.PI / 4;
-      put(im, 7.5 + 5.2 * Math.cos(a), 7.5 + 5.2 * Math.sin(a), [40, 40, 42]);
-    }
-    writePng(im, path.join(root, PCART.ASSETS, 'textures/block/primary_pump/coupling.png'));
+    const im = bake(H, (x, y) => {
+      const { d } = geo(x, y);
+      if (d > 1) return [60, 60, 62];
+      if (key(x, y) || d < 0.24) return [48, 48, 50];
+      const b = bolt(x, y); if (b) return b === 2 ? [150, 150, 150] : [64, 64, 66];
+      let c = shade([140, 144, 148], 1 + (tone(x, y) - 0.5) * 0.12);
+      if (d > 0.9) c = mix2([92, 90, 88], [112, 68, 44], 0.35);
+      else if (d > 0.84) c = shade(c, 1.1);
+      if (d < 0.3) c = shade(c, 1.1);
+      return c;
+    }, 0.9, { gloss: 0.3, cavity: 0.1 });
+    PCART.writePng(im, path.join(root, PCART.ASSETS, 'textures/block/primary_pump/coupling.png'));
     return 1;
   }
 
@@ -76,5 +153,11 @@
     paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'mechanics', id, BUILDS[id].java),
+    // headless runner (art/tools/pcart_headless.js): realize and save are swapped for its own at call time
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'mechanics', id, BUILDS[id].java); }
+      return out;
+    },
   };
 })();

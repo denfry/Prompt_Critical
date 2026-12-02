@@ -16,45 +16,290 @@
 // cleanroom_panel is a full block (faces on the boundary cull).
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, rect, vnoise, grain, writePng } = PCART;
+  const { rng, img, put, get, add, mix, vnoise, writePng } = PCART;
+  const { wrap, smooth, fbm, field, blurred, bake, shade, lumps } = PCART.relief;
   const TEX = 'electronics/';
   const T = {};
 
-  // ---------------------------------------------------------------- textures (32 px per block)
-  // Brushed stainless steel: vertical grain, cool grey.
+  // ---------------------------------------------------------------- textures (64 px per block)
+  // Painted like the bloomery pilot (smithy.author.js): 4 px per model unit, so every tile here (P 16) is 64 px, a
+  // height field lit from the top left and baked into the albedo; glass and the self-lit faces are painted plain.
+  // All of them tile by world position, so every mark wraps. ss and glass are shared by many machines.
+  const W = 64;
+  const wd = (d, n) => d - n * Math.round(d / n);           // shortest offset on a wrapped period n
+  const pal = (P, t) => { t = Math.max(0, Math.min(1, t)) * (P.length - 1); const i = Math.min(P.length - 2, Math.floor(t)); return mix(P[i], P[i + 1], t - i); };
+  // Value noise stretched sx times along x (sx divides W): polishing and extrusion lines.
+  const stretched = (seed, sx, g) => { const n = vnoise(rng(seed), W / sx, W, g); return (x, y) => n(wrap(x, W) / sx, wrap(y, W)); };
+  // A round dent (v < 0) or boss with a smooth profile, on a height field or a mask.
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  }
+  // What water carries down from (x, y): a stain wid px wide that narrows, wanders a little and fades over len px.
+  function run(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // A fine straight scratch into the mask S.
+  function scratch(S, x0, y0, a, len) { for (let t = 0; t < len; t += 0.5) S.set(x0 + Math.cos(a) * t, y0 + Math.sin(a) * t, 1); }
+  // Paint knocked off in flakes [x, y, size], each outline torn by noise: 2 inside (bare steel), 1 on the rim where
+  // the primer shows, 0 on the paint.
+  function chips(list, seed, sy = 1.3) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    return (x, y) => {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * sy) / s + jag(x, y) * 0.6;
+        if (d < 1) return 2;
+        if (d < 1.45) k = 1;
+      }
+      return k;
+    };
+  }
+  // What a pane reflects: a broad soft sheen of the lit hall behind the viewer, skewed along the diagonal, and the
+  // soft straight band of a window frame (constant width on u = x + y, so it runs on across blocks). Both 0..1, both wrap.
+  function sheen(seed) {
+    const r = rng(seed), vary = fbm(seed + 1, W, W, [32, 16], [1, 0.5]);
+    const c0 = r() * W, c1 = c0 + W * (0.3 + r() * 0.2);
+    return (x, y) => {
+      const u = x + y, v = vary(x, y);
+      const broad = Math.exp(-((wd(u - c0, W) / (10 + v * 10)) ** 2)) * (0.55 + v);
+      const q = Math.abs(wd(u - c1, W)), q2 = Math.abs(wd(u - c1 - 5, W));
+      const edge = Math.max(0, 1 - q / 3) ** 2 + 0.3 * Math.max(0, 1 - q2 / 2) ** 2;
+      return { broad: Math.max(0, broad), edge: Math.min(1, edge) };
+    };
+  }
+  // Cloth wipes on glass: bands of concentric streaks, seen only where the pane catches the light.
+  function wipes(seed, n) {
+    const r = rng(seed), S = field(W, W);
+    for (let i = 0; i < n; i++) {
+      const cx = r() * W, cy = r() * W, rad = 12 + r() * 16, a0 = r() * Math.PI * 2, span = 0.5 + r() * 0.8;
+      for (let k = 0; k < 7; k++) {
+        const v = r() < 0.5 ? 0 : 0.4 + r() * 0.6, rk = rad + k;
+        if (v) for (let t = 0; t < span; t += 0.5 / rk) S.set(cx + Math.cos(a0 + t) * rk, cy + Math.sin(a0 + t) * rk, v * Math.sin(Math.PI * t / span));
+      }
+    }
+    return S;
+  }
+
+  // Stainless steel of the vessels (12Kh18N10T sheet, 2B finish): an even milky grey with a soft cloud in the
+  // reflectance, one faint roll line term, the gentle oil-can waviness of rolled shell plate, handling scratches and
+  // greasy finger smudges. No weld in this shared tile: it is stretched over round lids and tiles on every block.
   T.ss = () => {
-    const im = img(32, 32), r = rng(9101);
-    for (let x = 0; x < 32; x++) { const c = (r() - 0.5) * 10; for (let y = 0; y < 32; y++) put(im, x, y, add([186, 190, 194], c + (r() - 0.5) * 6)); }
-    return im;
+    const r = rng(9101), H = field(W, W), S = field(W, W), F = field(W, W);
+    const can = fbm(9102, W, W, [64, 32], [1, 0.5]), cloud = fbm(9103, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+    const pol1 = stretched(9104, 16, 1);
+    for (let i = 0; i < 8; i++) scratch(S, r() * W, r() * W, (r() - 0.5) * 0.35, 5 + r() * 11);
+    for (let i = 0; i < 2; i++) { const cx = r() * W, cy = r() * W; for (let k = 0; k < 4; k++) dab(F, cx + (r() - 0.5) * 6, cy + (r() - 0.5) * 4, 1.4 + r(), 0.6); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.add(x, y, can(x, y) * 0.9 - S.at(x, y) * 0.06);
+    return bake(H, (x, y) => {
+      let c = shade([186, 190, 194], 1 + cloud(x, y) * 0.05 + (pol1(x, y) - 0.5) * 0.03);
+      if (S.at(x, y)) c = mix(c, [214, 218, 222], 0.22);
+      if (F.at(x, y) > 0.05) c = mix(c, [150, 148, 140], Math.min(0.12, F.at(x, y) * 0.12));
+      return c;
+    }, 0.5, { gloss: 0.2, cavity: 0.1 });
   };
-  // Cleanroom wall panel: white enamel sandwich panel with a seam frame and rivets.
+
+  // Cleanroom wall panel: a steel sandwich panel in white polyester powder coat, the slight oil-can waviness of the
+  // thin skin, and the vertical joint to the next panel every metre (a 1 px sealed gap with a grey-white silicone
+  // bead that holds a little dust). The coat's orange peel is below a pixel at this scale and is left out.
   T.clean = () => {
-    const im = img(32, 32), r = grain(im, [232, 234, 232], 9111, 2, 2, 8);
-    for (let i = 0; i < 32; i++) { put(im, i, 0, [196, 198, 198]); put(im, 0, i, [196, 198, 198]); put(im, i, 31, [210, 212, 212]); put(im, 31, i, [210, 212, 212]); }
-    for (const [x, y] of [[3, 3], [28, 3], [3, 28], [28, 28]]) put(im, x, y, [170, 172, 172]);
-    return im;
+    const H = field(W, W);
+    const can = fbm(9112, W, W, [64, 32], [1, 0.6]), tone = fbm(9114, W, W, [32, 16], [1, 0.5]), dust = fbm(9115, W, W, [8, 4], [1, 0.5]);
+    const jd = (x) => Math.abs(wd(x, W));                 // 0 on the joint (px 0)
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = jd(x);
+      H.set(x, y, d < 0.5 ? -1.2 : d < 1.5 && x % W === 1 ? 0.25 : can(x, y) * 0.7);
+    }
+    return bake(H, (x, y) => {
+      if (jd(x) < 0.5) return shade([196, 198, 194], 1 - smooth(0, 0.5, dust(x, y)) * 0.06);
+      return shade([236, 238, 236], 1 + tone(x, y) * 0.02);
+    }, 0.55, { gloss: 0.12, cavity: 0.12 });
   };
-  // Dark tinted glass with a reflection streak.
+
+  // Window and hood glass, a slightly green soda-lime pane in front of a dim interior: what lies behind shows only as
+  // soft darker and lighter masses, the pane reflects the lit hall, cloth wipes show where it catches the light, and
+  // a few specks of dust sit on it.
   T.glass = () => {
-    const im = img(16, 16), r = rng(9121);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(mix([60, 76, 88], [30, 40, 48], y / 16), (r() - 0.5) * 4 + (Math.abs(x - y - 2) < 1.2 ? 40 : 0)));
+    const r = rng(9121), sh = sheen(9122), wp = wipes(9123, 1), deep = fbm(9124, W, W, [64], [0.3]), im = img(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const s = sh(x, y), lit = Math.min(1, s.broad + s.edge);
+      let c = mix([28, 37, 43], [58, 73, 79], 0.3 + 0.4 * (1 - y / W) * 0.5 + deep(x, y) * 0.3);
+      c = mix(c, [150, 168, 176], s.broad * 0.32);
+      c = mix(c, [226, 236, 240], s.edge * 0.6);
+      put(im, x, y, mix(c, [190, 196, 196], wp.at(x, y) * (0.01 + lit * 0.07)));
+    }
     return im;
   };
-  // Viewport glow of a hot zone (Czochralski melt, Siemens rods).
-  T.view_glow = () => { const im = img(16, 16), r = rng(9131); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const d = Math.hypot(x - 7.5, y - 7.5) / 8; put(im, x, y, add(mix([255, 240, 190], [240, 120, 30], d), (r() - 0.5) * 10)); } return im; };
-  T.view_dark = () => { const im = img(16, 16), r = rng(9141); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([30, 32, 36], (r() - 0.5) * 6 + (x + y === 10 ? 40 : 0))); return im; };
-  // Wafer saw screen: green text lines on black.
-  T.screen = () => { const im = img(16, 16), r = rng(9151); rect(im, 0, 0, 16, 16, [10, 16, 14]); for (let y = 2; y < 14; y += 2) for (let x = 2; x < 2 + Math.floor(r() * 12); x++) put(im, x, y, [90, 230, 120]); return im; };
-  // Frost on cold piping and the cold box casing (light blue-white crystals).
-  T.frost = () => { const im = img(32, 32), r = grain(im, [214, 226, 234], 9161, 8, 6, 4); for (let k = 0; k < 60; k++) put(im, r() * 32, r() * 32, [250, 252, 255]); return im; };
-  // Cold box casing: blue-grey painted panels with insulation fill ports.
+
+  // Through a sight glass into a hot zone (the Czochralski melt, the Siemens rods): incandescent, yellow-white where
+  // it is hottest, orange to red toward the cooler walls of the chamber, the shimmer of convecting gas, and the room
+  // faintly reflected in the glass. Self-lit.
+  T.view_glow = () => {
+    const sh = sheen(9132), heat = fbm(9133, W, W, [64, 32], [1, 0.35]), conv = fbm(9134, W, W, [16, 8], [1, 0.4]), im = img(W, W);
+    const HOT = [[132, 34, 10], [204, 78, 18], [240, 128, 34], [254, 182, 72], [255, 224, 148], [255, 246, 216]];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      put(im, x, y, mix(pal(HOT, 0.82 + heat(x, y) * 1.1 + conv(x, y) * 0.1), [255, 255, 255], sh(x, y).edge * 0.2));
+    }
+    return im;
+  };
+  // The same sight glass cold: the chamber dark behind it, the crucible and heater only dim masses, the room
+  // reflected in the glass, a cloth wipe and dust.
+  T.view_dark = () => {
+    const r = rng(9141), sh = sheen(9142), wp = wipes(9143, 1), deep = fbm(9144, W, W, [64], [0.3]), im = img(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const s = sh(x, y), lit = Math.min(1, s.broad + s.edge);
+      let c = mix([18, 19, 22], [40, 40, 42], 0.35 + deep(x, y) * 0.3);
+      c = mix(c, [96, 104, 112], s.broad * 0.16);
+      c = mix(c, [200, 208, 214], s.edge * 0.6);
+      put(im, x, y, mix(c, [150, 154, 156], wp.at(x, y) * (0.02 + lit * 0.1)));
+    }
+    return im;
+  };
+
+  // Process display, a green phosphor monitor: a page of readings in a 3 x 5 character font (labels at normal
+  // intensity, values bright), the phosphor's soft bloom round the strokes, the tube darker toward its corners and the
+  // room faintly reflected in its face. Other machines map the top half to two thirds of it as their display
+  // (uv 0 0 16 8..12), so the page starts at the top. Self-lit.
+  const FONT = {
+    0: '111101101101111', 1: '010110010010111', 2: '111001111100111', 3: '111001011001111', 4: '101101111001001',
+    5: '111100111001111', 6: '111100111101111', 7: '111001010010010', 8: '111101111101111', 9: '111101111001111',
+    A: '010101111101101', C: '011100100100011', E: '111100110100111', F: '111100110100100', I: '111010010010111',
+    L: '100100100100111', M: '101111101101101', N: '110101101101101', P: '110101110100100', R: '110101110101101',
+    T: '111010010010010', U: '101101101101111', V: '101101101101010', '.': '000000000000010', '/': '001001010100100',
+    '%': '101001010100101', '>': '100010001010100', '#': '111111111111111',
+  };
+  // Text lines sit at y 2-6, 10-14, 18-22, 26-30, 34-38 (pitch 8), so the crops the machines use (uv rows 0..8 and
+  // 0..10 of 16, i.e. px 0..32 and 0..40, and the Czochralski window x 8..18, y 16..25) never cut a glyph row. Value
+  // digits of the third line fall at x 11-13 and 15-17. A level bar (y 40-43) fills the reactor-hall window.
+  const PAGE = [
+    [['LINE 2', 1], ['   RUN', 2]],
+    [['F ', 1], ['18', 2], [' L/M', 1]],
+    [['P ', 1], ['82', 2], [' MPA', 1]],
+    [['N ', 1], ['1450', 2], [' RPM', 1]],
+    [['LVL', 1], [' 61', 2], [' %', 1]],
+    [['ALM', 1], [' 0', 2]],
+    [['>', 2], ['#', 3]],
+  ];
+  T.screen = () => {
+    const G = field(W, W), im = img(W, W), sh = sheen(9152), LV = [0, 0.35, 1, 0.8];
+    PAGE.forEach((line, row) => {
+      let col = 0;
+      for (const [s, lv] of line) for (const ch of s) {
+        const g = FONT[ch];
+        if (g) for (let j = 0; j < 5; j++) for (let i = 0; i < 3; i++) if (g[j * 3 + i] === '1') G.set(3 + col * 4 + i, 2 + row * 8 + j, LV[lv]);
+        col++;
+      }
+    });
+    for (let x = 36; x < 52; x++) for (let y = 40; y < 44; y++) if (x === 36 || x === 51 || y === 40 || y === 43 || x < 46) G.set(x, y, x < 46 && y > 40 && y < 43 ? LV[2] : LV[1]);
+    const glow = blurred(G, 1);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const v = G.at(x, y), edge = smooth(0.7, 1, Math.max(Math.abs(x + 0.5 - W / 2), Math.abs(y + 0.5 - W / 2)) / (W / 2));
+      let c = mix([7, 14, 10], [3, 6, 5], edge);
+      c = mix(c, [26, 100, 48], Math.min(0.45, glow(x, y) * 0.5));
+      if (v) c = mix([44, 160, 76], [140, 250, 164], v);
+      put(im, x, y, add(c, sh(x, y).broad * 5));
+    }
+    return im;
+  };
+
+  // Hoar frost on the cold lines and the cold box: rime grown into rounded nodules over the pipe, thick in places and
+  // so thin in others that the grey paint shows through; the crevices take the blue of the shade, and crystal facets
+  // on the lit side of a nodule glint.
+  T.frost = () => {
+    const L = lumps(W, 420, 9162, 0.6, 1.6, 0.5), H = field(W, W), thick = fbm(9163, W, W, [64, 32], [1, 0.4]), fuzz = fbm(9164, W, W, [4, 2], [0.6, 0.4]);
+    const cover = (x, y) => smooth(-0.62, -0.12, thick(x, y));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (L(x, y).h * 0.15 + fuzz(x, y) * 0.25) * cover(x, y) + thick(x, y) * 0.9);
+    const glint = (x, y) => {
+      const p = L(x, y);
+      return cover(x, y) > 0.7 && p.site.u > 0.82 && Math.abs(p.sdx + p.site.rad * 0.4) < 0.7 && Math.abs(p.sdy + p.site.rad * 0.4) < 0.7 ? [252, 253, 255] : null;
+    };
+    return bake(H, (x, y) => {
+      const p = L(x, y), cv = cover(x, y);
+      const paint = shade([158, 168, 176], 1 + thick(x, y) * 0.06 + fuzz(x, y) * 0.04);
+      const rime = mix([226, 233, 242], [244, 246, 249], 0.3 + (1 - p.crev) * 0.7 * 0.7);
+      return mix(paint, rime, smooth(0.05, 0.95, cv) * 0.9 + 0.05);
+    }, 0.3, { cavity: 0.1, emit: glint });
+  };
+
+  // Cold box casing of the air separator: welded carbon-steel plate stiffened by a horizontal channel every metre,
+  // blue-grey enamel over red-oxide primer. A vertical butt weld down the plate, the fillet welds along the channel,
+  // the faint distortion welding left in the plate, a brushed touch-up patch of a slightly different blue, chips
+  // knocked off the channel edges (some rusting), and rust runs below the channel where condensate sits and runs off.
   T.coldbox = () => {
-    const im = img(32, 32), r = grain(im, [120, 146, 170], 9171, 3, 5, 8);
-    for (let i = 0; i < 32; i++) { put(im, i, 15, [96, 118, 140]); put(im, 15, i, [96, 118, 140]); }
-    return im;
+    const r = rng(9171), H = field(W, W), RU = field(W, W), R0 = 34, R1 = 39, SX = 22;
+    const dist = fbm(9172, W, W, [64, 32], [1, 0.5]), peel = fbm(9173, W, W, [4, 2], [1, 0.5]), tone = fbm(9174, W, W, [32, 16], [1, 0.5]);
+    const bw = fbm(9175, W, W, [8, 4], [1, 0.5]), patch = fbm(9176, W, W, [16, 8], [1, 0.5]), brush = stretched(9177, 8, 1);
+    const list = [];
+    for (let i = 0; i < 3; i++) list.push([r() * W, r() < 0.6 ? R0 + 0.5 : R1 - 0.5, 1 + r() * 1.5]);
+    const chip = chips(list, 9178, 1.3);
+    for (const [x, y, s] of list) if (s > 1.4) run(RU, x, R1 + 1, 5 + r() * 12, 0.5 + s * 0.4, 0.8, r);
+    run(RU, r() * W, R1 + 1, 24, 2.6, 0.35, r);
+    for (let i = 0; i < 2; i++) run(RU, r() * W, R1 + 1, 4 + r() * 12, 0.3 + r() * 1.0, 0.6, r);
+    const touch = (x, y) => Math.hypot(wd(x + 0.5 - 46, W) / 11, wd(y + 0.5 - 14, W) / 7) + patch(x, y) * 0.7;
+    const rib = (y) => y >= R0 && y < R1, fillet = (y) => y === R0 - 1 || y === R1;
+    const butt = (x, y) => Math.abs(wd(x - SX, W)) / (0.9 + bw(x, y) * 0.4);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = dist(x, y) * 0.8 + peel(x, y) * 0.06;
+      if (rib(y)) h = 2.2 - (y === R0 || y === R1 - 1 ? 0.35 : 0) + peel(x, y) * 0.06;
+      else if (fillet(y)) h += 0.7 + bw(x, y) * 0.4;
+      else if (butt(x, y) < 1) h += 0.45 * (1 - butt(x, y) ** 2);
+      const k = chip(x, y);
+      H.set(x, y, h - (k === 2 ? 0.35 : k === 1 ? 0.15 : 0));
+    }
+    return bake(H, (x, y) => {
+      let c = shade([120, 146, 170], 1 + tone(x, y) * 0.04);
+      c = mix(c, shade([116, 143, 172], 1 + tone(x, y) * 0.03 + (brush(x, y) - 0.5) * 0.07), smooth(1.0, 0.9, touch(x, y) + patch(x, y) * 0.7 + (brush(x, y) - 0.5) * 0.1));
+      if (!rib(y) && (fillet(y) || butt(x, y) < 1)) c = shade(c, 0.9);
+      const k = chip(x, y);
+      if (k === 2) return mix([86, 58, 42], [66, 62, 60], smooth(-0.2, 0.3, peel(x, y)));
+      if (k === 1) return mix(c, [124, 76, 58], 0.3 + 0.5 * smooth(-0.3, 0.3, peel(x, y)));
+      const ru = RU.at(x, y);
+      return ru > 0.02 ? mix(c, [126, 80, 50], Math.min(0.55, ru * 0.5)) : c;
+    }, 0.6, { gloss: 0.12, cavity: 0.14 });
   };
-  // Furnace hood soot and the acid tank's PVC (grey, welded seams).
-  T.pvc = () => { const im = img(32, 32), r = grain(im, [118, 124, 128], 9181, 3, 3, 8); for (let x = 0; x < 32; x += 16) for (let y = 0; y < 32; y++) put(im, x, y, [96, 100, 104]); return im; };
+
+  // Acid tank lid of grey PVC sheet: smooth and faintly satin with the long lines of the extrusion, the hot-air welded
+  // seam (the round filler rod in the groove, the melt squeezed out either side and gone a little brown where the gun
+  // lingered), scratches gone white as PVC does, and dried drips of acid and brine in
+  // little groups where a line or the agitator gland dripped.
+  T.pvc = () => {
+    const r = rng(9181), H = field(W, W), S = field(W, W), D = field(W, W), SX = 10;
+    let gx = 0, gy = 0;
+    const wave = fbm(9182, W, W, [64, 32], [1, 0.5]), ext = stretched(9183, 16, 2), tone = fbm(9184, W, W, [32, 16], [1, 0.5]);
+    const fringe = fbm(9185, W, W, [4, 2], [1, 0.6]), scorch = fbm(9186, W, W, [16, 8], [1, 0.5]);
+    for (let i = 0; i < 4; i++) { const x0 = r() * W, y0 = r() * W, a = 0.25 + (r() - 0.5) * 0.4, len = 6 + r() * 10; for (let t = 0; t < len; t += 0.5) if (Math.floor(t / 2.5 + i) % 3) S.set(x0 + Math.cos(a) * t, y0 + Math.sin(a) * t, 0.5 + 0.5 * Math.sin(Math.PI * t / len)); }
+    for (let i = 0; i < 18; i++) {
+      if (i % 6 === 0) { gx = r() * W; gy = r() * W; }
+      const cx = gx + (r() - 0.5) * 12, cy = gy + (r() - 0.5) * 9, rad = 0.6 + r() * r() * 1.4;
+      for (let y = Math.floor(cy - rad - 1); y <= cy + rad + 1; y++) for (let x = Math.floor(cx - rad - 1); x <= cx + rad + 1; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+        if (d < 1) D.add(x, y, 0.25 + 0.3 * smooth(0.5, 1, d));
+      }
+    }
+    const dc = (x) => Math.abs(wd(x + 0.5 - SX - 1, W));   // the rod's crown lies between px SX and SX + 1
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = dc(x);
+      let h = wave(x, y) * 0.6 + (ext(x, y) - 0.5) * 0.055;
+      if (d < 0.5) h += 0.5;
+      else if (d < 1.5) h += 0.2 + fringe(x, y) * 0.1;
+      H.set(x, y, h - S.at(x, y) * 0.05);
+    }
+    return bake(H, (x, y) => {
+      let c = shade([120, 126, 130], 1 + tone(x, y) * 0.03);
+      const d = dc(x);
+      if (d < 1.5) c = mix(c, [118, 108, 92], smooth(0, 0.5, scorch(x, y)) * 0.3 * (1 - d / 1.5));
+      if (S.at(x, y)) c = mix(c, [164, 168, 168], 0.13 * S.at(x, y));
+      const dd = D.at(x, y);
+      return dd > 0 ? mix(c, [176, 174, 160], Math.min(0.55, dd * 0.6)) : c;
+    }, 0.6, { gloss: 0.18, cavity: 0.12 });
+  };
 
   const MAT = Object.assign({}, PLANT.MAT, {
     ss: { tex: TEX + 'ss', P: 16 }, clean: { tex: TEX + 'clean', P: 16 }, glass: { tex: TEX + 'glass', P: 16 },

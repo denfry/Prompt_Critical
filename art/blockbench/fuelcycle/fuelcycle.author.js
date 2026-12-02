@@ -54,16 +54,37 @@
   function paint(root) {
     const { img, put, add, mix, rng, grain, writePng } = PCART;
     const out = (n, im) => writePng(im, require('path').join(root, PCART.ASSETS, 'textures/block/fuelcycle', n + '.png'));
-    let im = img(32, 32), r = rng(401);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const t = Math.sin(x * 0.4 + y * 0.25) * 0.5 + 0.5;
-      put(im, x, y, add(mix([255, 150, 50], [255, 236, 180], t * 0.7 + r() * 0.3), 0));
+    const { wrap, smooth, cells, fbm, field, shade } = PCART.relief, W = 64;
+    // Hot steel at forging heat: a white-yellow glow where the oxide scale has cracked, orange crust between,
+    // convection mottling in the glow, scale plates drifting darker at the cool edge of each plate. Self-lit: stays bright.
+    const hotTex = (seed, cn) => {
+      const im = img(W, W), c = cells(W, W, cn, seed), m = fbm(seed + 1, W, W, [32, 16, 8], [1.2, 0.8, 0.4]), v = PCART.vnoise(rng(seed + 2), 16, W, 8);
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const q = c(x, y);
+        let t = 0.95 + m(x, y) * 0.5 + (v(x / 4, y) - 0.5) * 0.12 - q.d * 0.03 + q.site.v * 0.12;
+        let col = t < 0.5 ? mix([196, 66, 18], [248, 120, 34], t / 0.5) : mix([248, 120, 34], [255, 238, 176], Math.min(1, (t - 0.5) / 0.55));
+        if (q.gap < 0.9) col = mix(col, [200, 78, 20], 0.35 * (1 - q.gap / 0.9));
+        put(im, x, y, col);
+      }
+      return im;
+    };
+    out('hot', hotTex(4010, 24));
+    // Sight glass: dark tinted glass, the window reflected as two soft diagonal bands (a wide one, a thin one), the
+    // edges of the pane brighter where it is seen at a slant, fine hairline scratches and a film of dust.
+    const G = field(W, W), gl = fbm(4111, W, W, [32, 16], [0.06, 0.04]), r = rng(4112), im = img(W, W);
+    const S = new Uint8Array(W * W);
+    for (let i = 0; i < 9; i++) {
+      const x0 = r() * W, y0 = r() * W, a = r() * Math.PI, len = 4 + r() * 10;
+      for (let t = 0; t < len; t++) S[wrap(y0 + Math.sin(a) * t, W) * W + wrap(x0 + Math.cos(a) * t, W)] = 1;
     }
-    out('hot', im);
-    im = img(32, 32); r = rng(411);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.abs(x - y - 4), band = d < 3 ? 0.45 : d < 5 ? 0.2 : 0;
-      put(im, x, y, add(mix([54, 66, 78], [170, 186, 196], band), (r() - 0.5) * 3));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = ((x - y - 8) % W + W) % W, dd = Math.min(d, W - d), d2 = Math.abs(((x - y - 40) % W + W) % W - 0);
+      let band = 0.5 * smooth(8, 2, dd) + 0.22 * smooth(2.5, 0.5, Math.abs(((x - y - 26) % W + W) % W - 0));
+      band += 0.05 * smooth(3, 0.5, Math.min(d2, W - d2));
+      let c = mix(shade([54, 66, 78], 1 + gl(x, y) * 2), [176, 190, 200], Math.min(0.6, band));
+      const e = 99;
+      if (S[y * W + x]) c = mix(c, [150, 164, 174], 0.3);
+      put(im, x, y, c);
     }
     out('glass', im);
     return 2;

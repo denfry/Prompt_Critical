@@ -20,48 +20,190 @@
 // on the ropes.
 (function () {
   const path = require('path');
-  const { rng, img, put, add, mix, rect, grain, writePng } = PCART;
+  const { rng, img, put, mix, vnoise, writePng } = PCART;
   const T = {};
   const C = [8, 8];
 
-  // Central plug from above: grey steel with the channel holes on a square lattice and their numbered rings.
+  // ------------------------------------------------------------------ relief painting, 4 px per model unit
+  // Height field plus albedo, lit from the top left and baked in (PCART.relief). The AM-1's own marks: the steel
+  // top plug drilled for the channels, the blue-grey enamel of the refuelling bridge, a sand-cast lead cask.
+  const { wrap, ramp, smooth, fbm, field, bake, shade, cells } = PCART.relief;
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  // Value noise with cells gx px along x and gy px along y (rolling grain, plank grain, reflections); wraps.
+  function aniso(seed, W, H, gx, gy) {
+    if (gy >= gx) { const s = gy / gx, n = vnoise(rng(seed), W * s, H, gy); return (x, y) => n(x * s, y); }
+    const s = gx / gy, n = vnoise(rng(seed), W, H * s, gx);
+    return (x, y) => n(x, y * s);
+  }
+  // Soft ragged patches (paint chips, flash rust, smudges): 1 in the middle of a patch, 0 outside; .list = sites.
+  function blobs(W, H, seed, n, rmin, rmax, rag = 0.8, sy = 1) {
+    const r = rng(seed), m = new Float32Array(W * H), edge = fbm(seed + 7, W, H, [6, 3], [1, 0.7]), list = [];
+    for (let i = 0; i < n; i++) {
+      const cx = r() * W, cy = r() * H, rad = rmin + r() * (rmax - rmin), R = Math.ceil(rad * 2.2 / Math.min(1, sy));
+      list.push([cx, cy, rad]);
+      for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+        const px = wrap(cx + x, W), py = wrap(cy + y, H), d = Math.hypot(x, y * sy) / rad + edge(px, py) * rag;
+        if (d < 1) m[py * W + px] = Math.max(m[py * W + px], 1 - d);
+      }
+    }
+    const f = (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+    f.list = list;
+    return f;
+  }
+  // Paint flakes knocked out of a coat: angular chips, mostly specks, some gathered round a few knocks; 1 in the
+  // middle, 0 outside; .list = sites.
+  function flakes(W, H, seed, n, rmin, rmax, knocks = 2) {
+    const r = rng(seed), m = new Float32Array(W * H), list = [], hubs = [];
+    for (let i = 0; i < knocks; i++) hubs.push([r() * W, r() * H]);
+    for (let i = 0; i < n; i++) {
+      const hub = hubs.length && r() < 0.6 ? hubs[Math.floor(r() * hubs.length)] : null;
+      const cx = hub ? hub[0] + (r() - 0.5) * W * 0.3 : r() * W, cy = hub ? hub[1] + (r() - 0.5) * H * 0.3 : r() * H;
+      const rad = Math.max(1.3, rmin + (rmax - rmin) * Math.pow(r(), 2.2)), nv = 5 + Math.floor(r() * 3), a0 = r() * 6.283, vr = [];
+      for (let k = 0; k < nv; k++) vr.push(0.45 + r() * 0.75);
+      list.push([cx, cy, rad]);
+      const R = Math.ceil(rad * 1.3) + 1;
+      for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+        const px = Math.floor(cx) + x, py = Math.floor(cy) + y, dx = px + 0.5 - cx, dy = py + 0.5 - cy;
+        const t = (((Math.atan2(dy, dx) - a0) / 6.283) % 1 + 1) % 1 * nv, k = Math.floor(t), f = t - k;
+        const d = Math.hypot(dx, dy) / (rad * (vr[k] * (1 - f) + vr[(k + 1) % nv] * f)), i = wrap(py, H) * W + wrap(px, W);
+        if (d < 1) m[i] = Math.max(m[i], 1 - d);
+      }
+    }
+    const fn = (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+    fn.list = list;
+    return fn;
+  }
+  // Trickles running down from sources [x, y, length, strength] (rust under chips and tie holes); 0..1, wraps.
+  function runs(W, H, seed, src) {
+    const r = rng(seed), m = new Float32Array(W * H);
+    for (const [x0, y0, len, k] of src) {
+      let x = x0;
+      for (let t = 0; t < len; t++) {
+        x += (r() - 0.5) * 0.5;
+        const a = k * Math.pow(1 - t / len, 1.3) * (0.7 + r() * 0.3), wd = 0.4 + 1.1 * (1 - t / len);
+        for (let dx = -2; dx <= 2; dx++) {
+          const px = Math.floor(x) + dx, w = clamp(1 - Math.abs(px + 0.5 - x) / (wd + 0.3)), i = wrap(y0 + t, H) * W + wrap(px, W);
+          if (w > 0) m[i] = Math.max(m[i], a * w);
+        }
+      }
+    }
+    return (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+  }
+  // Round pit into a height field (blowholes, dings): depth at the centre, tag written into P where it bites.
+  function pit(F, P, cx, cy, rad, depth, tag) {
+    const R = Math.ceil(rad) + 1;
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+      const x = Math.floor(cx) + i, y = Math.floor(cy) + j, d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (d < 1) { F.add(x, y, -depth * (1 - d * d)); if (P && tag) P[wrap(y, F.h) * F.w + wrap(x, F.w)] = tag; }
+    }
+  }
+  const RUST = [[62, 38, 26], [92, 54, 32], [126, 70, 38], [150, 92, 50]];
+  // Paint over steel: plate waviness and orange peel in the film, chips through the primer to rusting steel, rust
+  // running down from the bigger chips, grime settling in broad patches, touch-up patches of fresher paint.
+  // o: base, primer, bare (chips down to stainless, no rust), chips [n, rmin, rmax], knocks, run, rust, grime,
+  // grimeCol, peel, brush 'x'|'y', brushAmp, touch, touchCol, gloss, k,
+  // height(x, y) and albedo(c, x, y) for the marks of the one part.
+  function coat(W, H, seed, o) {
+    const r = rng(seed), F = field(W, H), [cn, c0, c1] = o.chips;
+    const wave = fbm(seed + 1, W, H, [W / 2, W / 4], [1, 0.5]), peel = fbm(seed + 2, W, H, [3, 1.5], [1, 0.6]);
+    const brush = o.brush ? (o.brush === 'x' ? aniso(seed + 3, W, H, 22, 1.2) : aniso(seed + 3, W, H, 1.2, 22)) : null;
+    const chip = flakes(W, H, seed + 4, cn, c0, c1, 0), rusty = fbm(seed + 5, W, H, [6, 3], [1, 0.6]);
+    const touch = o.touch ? blobs(W, H, seed + 6, o.touch, W / 9, W / 5, 0.45) : null;
+    const run = runs(W, H, seed + 7, chip.list.filter((c) => c[2] > (c0 + c1) / 2)
+      .map(([x, y, rad]) => [x, y + rad * 0.6, (o.run || 14) * (0.5 + r()), 0.3 + r() * 0.4]));
+    const grime = fbm(seed + 8, W, H, [W / 2, W / 4, 8], [1, 0.6, 0.35]);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const c = chip(x, y);
+      let h = wave(x, y) * 0.9 + peel(x, y) * Math.min(o.peel == null ? 0.03 : o.peel, 0.03) + (brush ? (brush(x, y) - 0.5) * 0.1 : 0);
+      if (c > 0.1) h -= smooth(0.1, 0.2, c) * 0.6 + smooth(0.4, 0.55, c) * 0.25;
+      if (o.height) h += o.height(x, y);
+      F.set(x, y, h);
+    }
+    return bake(F, (x, y) => {
+      const c = chip(x, y);
+      let col = shade(o.base, 1 + wave(x, y) * 0.05 + (brush ? (brush(x, y) - 0.5) * 0.07 * Math.min(o.brushAmp || 0.3, 0.3) : 0) + peel(x, y) * 0.012);
+      if (touch && touch(x, y) > 0.12) col = mix(col, o.touchCol || shade(o.base, 1.07), 0.8);
+      if (c > 0.1) col = c < 0.4 ? (o.primer || [118, 62, 44]) : o.bare ? shade(o.bare, 1 + rusty(x, y) * 0.1) : ramp(RUST, 2 + rusty(x, y) * 3);
+      const ru = run(x, y);
+      if (ru > 0.02) col = mix(col, RUST[2], ru * (o.rust == null ? 0.6 : o.rust));
+      const g = grime(x, y) - 0.08;
+      if (g > 0) col = mix(col, o.grimeCol || [62, 58, 50], clamp(g * (o.grime || 0.6) * 2));
+      return o.albedo ? o.albedo(col, x, y) : col;
+    }, o.k || 0.6, { gloss: o.gloss || 0, cavity: 0.1 });
+  }
+
+  // Central plug from above: a thick steel plate machined flat, the channel holes on a square lattice (12 px pitch),
+  // each counterbored with a ring and a stamped number dot beside it, dust settled in the counterbores, the outer
+  // gap round the plug dark.
   T['power_reactor/plug'] = () => {
-    const im = img(64, 64), r = grain(im, [112, 116, 118], 3201, 4, 5, 8);
-    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-      const d = Math.hypot(x + 0.5 - 32, y + 0.5 - 32) / 32;
-      if (d > 0.95) put(im, x, y, [78, 80, 82]);
-      else if (x % 6 === 2 && y % 6 === 2 && d < 0.9) { put(im, x, y, [30, 30, 32]); put(im, x + 1, y, [52, 52, 54]); put(im, x, y + 1, [52, 52, 54]); }
+    const W = 128, F = field(W, W), K = new Uint8Array(W * W), mill = fbm(3202, W, W, [32, 12, 4], [1, 0.5, 0.25]), dust = fbm(3203, W, W, [16, 5], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x + 0.5 - 64, y + 0.5 - 64) / 64, hx = (x % 12) - 4.5, hy = (y % 12) - 4.5, hd = Math.hypot(hx, hy);
+      let h = mill(x, y) * 0.3, k = 0;
+      if (d < 0.9) {
+        if (hd < 1.9) { h = -3; k = 1; } else if (hd < 3.3) { h = -0.6; k = 2; }
+        if (hx > 4.5 && hx < 6.5 && hy > 3.5 && hy < 5.5) { h -= 0.3; k = 3; }
+      }
+      if (d > 0.95) { h = -1.5 - (d - 0.95) * 20; k = 4; }
+      F.set(x, y, h); K[y * W + x] = k;
     }
-    return im;
+    return bake(F, (x, y) => {
+      const k = K[y * W + x];
+      if (k === 1) return [30, 30, 32];
+      if (k === 4) return [74, 76, 78];
+      let c = shade([116, 120, 122], 1 + mill(x, y) * 0.08);
+      if (k === 2) c = mix(shade(c, 0.9), [128, 122, 108], clamp(dust(x, y) * 2 + 0.3) * 0.5);
+      if (k === 3) c = shade(c, 0.75);
+      return c;
+    }, 0.6, { gloss: 0.15, cavity: 0.15 });
   };
-  // Blue-grey enamel of the refuelling bridge.
-  T['power_reactor/bridge'] = () => {
-    const im = img(32, 32), r = grain(im, [84, 100, 118], 3211, 3, 5, 8);
-    for (let k = 0; k < 10; k++) put(im, r() * 32, r() * 32, [60, 62, 64]);
-    for (let x = 0; x < 32; x++) put(im, x, 31, [60, 72, 86]);
-    return im;
-  };
-  // Lead-filled refuelling cask: heavy cast shell, lifting bands.
+  // Blue-grey enamel of the refuelling bridge: sprayed on the box girders and columns, worn at the edges of the
+  // traffic, chipped to red primer with rust, grease from the trolley wheels gathered low.
+  T['power_reactor/bridge'] = () => coat(64, 64, 3211, {
+    base: [86, 102, 120], primer: [122, 66, 48], chips: [11, 0.6, 3], knocks: 2, run: 14, rust: 0.5, grime: 0.45, grimeCol: [64, 66, 66],
+    peel: 0.2, gloss: 0.12, touch: 1, touchCol: [92, 108, 126],
+  });
+  // Lead-filled refuelling cask: a heavy sand-cast steel shell painted dark grey, the casting's sand grain and a few
+  // shrink pits under the paint, the two lifting bands in yellow, chipped where the slings bite.
   T['power_reactor/cask'] = () => {
-    const im = img(32, 32), r = grain(im, [70, 72, 74], 3221, 4, 6, 8);
-    for (let x = 0; x < 32; x++) for (const y of [4, 5, 26, 27]) put(im, x, y, [196, 162, 44]);
-    return im;
+    const W = 64, band = (y) => (y >= 8 && y < 12) || (y >= 52 && y < 56), sand = fbm(3222, W, W, [2, 1], [1, 0.8]), r = rng(3223);
+    const pits = [];
+    for (let k = 0; k < 14; k++) pits.push([r() * W, r() * W, 0.6 + r() * 1.2]);
+    const inPit = (x, y) => pits.some(([px, py, pr]) => Math.hypot(wrap(x - px + 32, W) - 32, wrap(y - py + 32, W) - 32) < pr);
+    return coat(W, W, 3221, {
+      base: [72, 74, 76], primer: [110, 62, 46], chips: [9, 0.6, 2.6], knocks: 2, run: 10, rust: 0.5, grime: 0.3, grimeCol: [60, 58, 54],
+      peel: 0.1, gloss: 0.05,
+      height: (x, y) => sand(x, y) * 0.35 + (band(y) ? 0.9 : 0) - (inPit(x, y) ? 0.8 : 0),
+      albedo: (c, x, y) => (band(y) && c[2] > 60 && Math.abs(c[0] - c[2]) < 20 ? shade([196, 162, 46], 1 + sand(x, y) * 0.1) : c),
+    });
   };
+  // Trefoil and the plant plate (painted at 128 x 64, the rects stay in the 64 px layout), lettered like the PWR's.
+  const GLYPH = { 'А': ['010', '101', '111', '101', '101'], 'М': ['101', '111', '111', '101', '101'], '-': ['000', '000', '111', '000', '000'], '1': ['010', '110', '010', '010', '111'] };
   T['power_reactor/plates'] = () => {
-    const im = img(64, 32), src = img(64, 32);
-    // trefoil and the plant plate, lettered like the PWR's
-    for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) {
-      const c = 12, dx = x + 0.5 - c, dy = y + 0.5 - c, d = Math.hypot(dx, dy) / c, a = Math.atan2(dy, dx) * 180 / Math.PI;
-      let col = [214, 178, 40];
-      if (d < 0.16 || (d > 0.24 && d < 0.78 && ((((a + 90) % 120) + 120) % 120) < 60)) col = [24, 22, 20];
-      if (x === 0 || y === 0 || x === 23 || y === 23) col = [24, 22, 20];
-      put(im, x, y, col);
+    const im = img(128, 64), F = field(128, 64), peel = fbm(3232, 128, 64, [3, 1.5], [1, 0.6]);
+    for (let y = 0; y < 48; y++) for (let x = 0; x < 48; x++) {
+      const dx = x + 0.5 - 24, dy = y + 0.5 - 24, d = Math.hypot(dx, dy) / 24, a = Math.atan2(dy, dx) * 180 / Math.PI;
+      let col = [212, 178, 44];
+      if (d < 0.16 || (d > 0.24 && d < 0.78 && ((((a + 90) % 120) + 120) % 120) < 60)) col = [26, 24, 22];
+      const e = Math.min(x, y, 47 - x, 47 - y);
+      if (e < 2) col = [26, 24, 22];
+      put(im, x, y, shade(col, 1 + peel(x, y) * 0.05)); F.set(x, y, e < 1 ? 0.6 : 1);
     }
-    rect(im, 26, 0, 38, 12, [226, 222, 208]);
-    const glyph = { 'А': ['010', '101', '111', '101', '101'], 'М': ['101', '111', '111', '101', '101'], '-': ['000', '000', '111', '000', '000'], '1': ['010', '110', '010', '010', '111'] };
-    let x0 = 36;
-    for (const ch of 'АМ-1') { glyph[ch].forEach((row, j) => [...row].forEach((b, i) => { if (b === '1') put(im, x0 + i, 3 + j, [30, 30, 30]); })); x0 += 4; }
-    return im;
+    for (let y = 0; y < 24; y++) for (let x = 52; x < 128; x++) {
+      const e = Math.min(x - 52, y, 127 - x, 23 - y);
+      put(im, x, y, shade([226, 222, 208], 1 + peel(x, y) * 0.06 - (e < 1 ? 0.1 : 0))); F.set(x, y, e < 1 ? 0.6 : 1);
+    }
+    for (const [sx, sy] of [[54, 2], [125, 2], [54, 21], [125, 21]]) { put(im, sx, sy, [150, 150, 146]); F.add(sx, sy, 0.6); }
+    let x0 = 72;
+    for (const ch of 'АМ-1') {
+      GLYPH[ch].forEach((row, j) => [...row].forEach((b, i) => {
+        if (b === '1') for (let v = 0; v < 2; v++) for (let u = 0; u < 2; u++) { put(im, x0 + i * 2 + u, 6 + j * 2 + v, [30, 30, 30]); F.add(x0 + i * 2 + u, 6 + j * 2 + v, 0.15); }
+      }));
+      x0 += 8;
+    }
+    const out = bake(F, (x, y) => PCART.get(im, x, y), 0.6, { gloss: 0.3, cavity: 0.1 });
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 128; x++) if (!((x < 48 && y < 48) || (x >= 52 && y < 24))) out.d[(y * 128 + x) * 4 + 3] = 0;
+    return out;
   };
 
   const MAT = {

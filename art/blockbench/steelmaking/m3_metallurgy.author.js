@@ -15,30 +15,148 @@
   const { P, lamp, cabinet, vessel, drum, flange, motor, gauge, ladder, insulatorY } = FUTK;
   const D = 'm3met/', T = {};
 
-  T.tank7033 = FUTK.enamel([112, 120, 104], 32101, 2);
+  // ---------------------------------------------------------------- textures (relief, 4 px per model unit)
+  // Painted like the bloomery pilot: a height field lit from the top left plus an albedo, baked into the pixels.
+  const { wrap, smooth, cells, fbm, field, bake, shade, lumps } = PCART.relief;
+  const wd = (d, n) => d - n * Math.round(d / n);
+  const streaks = (r, w, h, g, sx) => { const n = vnoise(r, w / sx, h, g); return (x, y) => n(x / sx, y); };
+  const lerp = (a, b, t) => a + (b - a) * t;
+  // Scale the finished texture so its mean colour stays near the old one (the cavity shading darkens it a little).
+  const fit = (im, avg) => {
+    const n = im.w * im.h, s = [0, 0, 0];
+    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) s[c] += im.d[i * 4 + c];
+    const k = s.map((v, c) => Math.max(0.8, Math.min(1.25, avg[c] / (v / n))));
+    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) im.d[i * 4 + c] = Math.min(255, im.d[i * 4 + c] * k[c]);
+    return im;
+  };
+  // Brushed enamel on steel, 64 px: brush furrows along x, paint chipped to primer and bare metal at knocks with
+  // rust bleeding down from each, optional tar or oil weeping from the top edge (o.tar: dark runs with a bulb).
+  const enamel = (base, seed, avg, o = {}) => () => {
+    const W = 64, r = rng(seed), H = field(W, W), R = field(W, W), Dk = field(W, W), CH = new Uint8Array(W * W);
+    const brush = streaks(r, W, W, 6, 8), warp = fbm(seed + 1, W, W, [16, 8], [1, 0.5]), tint = fbm(seed + 2, W, W, [8, 4], [1, 0.6]), jag = fbm(seed + 3, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (brush(x, y) - 0.5) * 0.3 + warp(x, y) * 0.12);
+    const list = [];
+    for (let i = 0; i < (o.chips || 5); i++) list.push([r() * W, r() * W, 1 + r() * 1.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) { k = 2; break; }
+        if (d < 1.45) k = 1;
+      }
+      CH[y * W + x] = k;
+      if (k === 2) H.add(x, y, -1.4); else if (k === 1) H.add(x, y, -0.7);
+    }
+    for (const [cx, cy, s] of list) if (s > 1.6) {
+      const len = 6 + r() * 14;
+      for (let t = 0; t < len; t++) for (let dx = -1; dx <= 1; dx++) R.add(cx + dx + Math.round((r() - 0.5) * 0.8), cy + s + t, (1 - t / len) * (dx === 0 ? 0.55 : 0.25));
+    }
+    for (let i = 0; i < (o.tar ? 4 : 0); i++) {
+      const x0 = Math.floor(r() * W), len = 8 + r() * 18, w = 1;
+      for (let t = 0; t < len; t++) for (let dx = 0; dx < w; dx++) { Dk.add(x0 + dx, t, 1); H.add(x0 + dx, t, 0.6); }
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= w; dx++) if (Math.hypot(dx - (w - 1) / 2, dy) < 1.8) { Dk.add(x0 + dx, len + dy, 1); H.add(x0 + dx, len + dy, 0.8); }
+    }
+    const im = bake(H, (x, y) => {
+      const k = CH[wrap(y, W) * W + wrap(x, W)];
+      let c = k === 2 ? shade([128, 130, 132], 1 + (tint(x, y)) * 0.2) : k === 1 ? [116, 110, 104] : shade(base, 1 + tint(x, y) * 0.16);
+      const rs = Math.min(1, R.at(x, y)); if (rs > 0.05) c = mix(c, [124, 76, 46], Math.min(0.8, rs));
+      const dk = Math.min(1, Dk.at(x, y)); if (dk > 0) c = mix(c, [32, 26, 20], 0.85 * dk);
+      return c;
+    }, 0.9, { gloss: 0.3, cavity: 0.14 });
+    return fit(im, avg);
+  };
+
+  T.tank7033 = enamel([112, 120, 104], 32101, [110, 118, 102], { chips: 3 });
+  // Plate with a lap seam every 2 m: the plate edge steps up, a row of snap-head rivets along it, rust under each
+  // head, dark paint worn to the steel on the rivet crowns.
   T.riveted = () => {
-    const im = img(32, 32), r = grain(im, [84, 86, 88], 32111, 4, 6, 8);
-    for (const y of [1, 17]) for (let x = 1; x < 32; x += 4) PCART.rivet(im, x, y, [84, 86, 88]);
-    for (let x = 0; x < 32; x++) { put(im, x, 15, add(get(im, x, 15), -20)); put(im, x, 31, add(get(im, x, 31), -20)); }
-    return im;
+    const W = 64, r = rng(32111), H = field(W, W), R = field(W, W), Wr = field(W, W);
+    const flake = fbm(32112, W, W, [16, 8, 4], [1, 0.6, 0.3]), roll = streaks(r, W, W, 2, 8), tint = fbm(32113, W, W, [8, 4], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, flake(x, y) * 0.5 + (roll(x, y) - 0.5) * 0.3 + (y < 32 ? 0 : 0.9) - (y % 32 < 3 ? 0.9 * (3 - y % 32) / 3 : 0));
+    for (const y0 of [6, 38]) for (let x0 = 4; x0 < W; x0 += 8) {
+      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) {
+        const q = Math.hypot(x, y) / 2.5;
+        if (q < 1) { H.add(x0 + x, y0 + y, 1.6 * Math.sqrt(1 - q * q)); if (q < 0.55) Wr.add(x0 + x, y0 + y, 1); }
+      }
+      for (let t = 0; t < 5 + r() * 5; t++) R.add(x0, y0 + 3 + t, 0.45 * (1 - t / 9));
+    }
+    const im = bake(H, (x, y) => {
+      let c = shade([84, 86, 88], 1 + tint(x, y) * 0.25);
+      if (Wr.at(x, y) > 0.5) c = mix(c, [124, 128, 132], 0.5);
+      const rs = Math.min(1, R.at(x, y)); return rs > 0.05 ? mix(c, [110, 66, 40], Math.min(0.8, rs)) : c;
+    }, 0.85, { gloss: 0.25 });
+    return fit(im, [84, 86, 88]);
   };
-  T.crust = () => { const im = img(32, 32), r = grain(im, [150, 148, 142], 32121, 8, 10, 8); for (let k = 0; k < 6; k++) { let x = r() * 32, y = r() * 32; for (let i = 0; i < 12; i++) { put(im, x, y, [70, 68, 66]); x += r() - 0.3; y += r() - 0.5; } } return im; };
-  T.frozen = () => { const im = img(32, 32); grain(im, [222, 224, 226], 32131, 4, 6, 8); return im; };
-  T.cu_el = () => { const im = img(16, 16), r = rng(32141); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([40, 120, 170], Math.sin(x * 0.8 + y * 0.3) * 8 + (r() - 0.5) * 8)); return im; };
-  T.ni_el = () => { const im = img(16, 16), r = rng(32142); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([60, 150, 96], Math.sin(x * 0.8 + y * 0.3) * 8 + (r() - 0.5) * 8)); return im; };
-  T.anode = () => { const im = img(16, 16); grain(im, [126, 76, 50], 32151, 6, 8, 4); return im; };
-  T.cathode = () => { const im = img(16, 16), r = rng(32152); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([196, 118, 80], (r() - 0.5) * 14 + (y % 5 === 0 ? 10 : 0))); return im; };
-  T.bag = () => { const im = img(16, 16), r = rng(32153); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([206, 200, 182], ((x + y) % 2 ? 6 : -6) + (r() - 0.5) * 8)); return im; };
-  T.wire = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([150, 152, 150], ((x + y) % 4 < 2 ? 18 : -22))); return im; };
+  // Furnace slag crust: a heap of cooled clinker lumps, dark in the crevices.
+  T.crust = () => {
+    const W = 64, H = field(W, W), L = lumps(W, 38, 32121, 4, 8, 0.6), tint = fbm(32122, W, W, [8, 4], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, L(x, y).h * 0.8);
+    const im = bake(H, (x, y) => { const l = L(x, y); return mix(shade([152, 150, 144], 0.9 + l.site.v * 0.22 + tint(x, y) * 0.2), [60, 58, 56], l.crev * 0.35); }, 0.4, { cavity: 0.15 });
+    return fit(im, [147, 145, 139]);
+  };
+  // Frozen bath crust (cryolite): pale plates cracked along their edges, each plate tilted a little.
+  T.frozen = () => {
+    const W = 64, H = field(W, W), C = cells(W, W, 17, 32131), tint = fbm(32132, W, W, [8, 4], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const c = C(x, y); H.set(x, y, c.site.v * 0.9 + (c.sdx * 0.04 + c.sdy * 0.03) - Math.max(0, 2 - c.gap) * 0.7); }
+    const im = bake(H, (x, y) => { const c = C(x, y); return mix(shade([226, 228, 230], 0.96 + c.site.u * 0.06 + tint(x, y) * 0.1), [160, 168, 180], smooth(2.2, 0, c.gap) * 0.7); }, 0.6, { gloss: 0.3 });
+    return fit(im, [221, 223, 225]);
+  };
+  // Liquid in a cell or tank seen from above: soft swells only, a sheen where it faces the light, a few islands of
+  // scum (o.foam) and a darker colour where it is deeper.
+  const liquid = (base, seed, avg, o = {}) => () => {
+    const W = 64, H = field(W, W), sw = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]), deep = fbm(seed + 1, W, W, [4, 2], [1, 0.8]), sc = fbm(seed + 2, W, W, [8, 4], [1, 0.7]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, sw(x, y) * (o.amp || 1.2));
+    const im = bake(H, (x, y) => {
+      let c = shade(base, 1 + deep(x, y) * 0.28);
+      if (o.foam && sc(x, y) > o.foam) c = mix(c, o.scum, smooth(o.foam, o.foam + 0.08, sc(x, y)) * 0.7);
+      return c;
+    }, 0.6, { gloss: o.gloss == null ? 0.5 : o.gloss, cavity: 0.06 });
+    return fit(im, avg);
+  };
+  T.cu_el = liquid([40, 120, 170], 32141, [40, 120, 170]);
+  T.ni_el = liquid([60, 150, 96], 32142, [60, 150, 96]);
+  // Cast copper anode plate: shrink wrinkles of the pour, pits of gas, brown oxide on the highs.
+  T.anode = () => {
+    const W = 64, r = rng(32151), H = field(W, W), fl = fbm(32152, W, W, [16, 8, 4, 2], [1.2, 0.8, 0.5, 0.3]), ox = fbm(32153, W, W, [8, 4], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, fl(x, y) * 1.3);
+    for (let i = 0; i < 14; i++) { const cx = r() * W, cy = r() * W, pr = 0.8 + r() * 1.2; for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) { const d = Math.hypot(x, y); if (d < pr) H.add(cx + x, cy + y, -1.4 * (1 - d / pr)); } }
+    const im = bake(H, (x, y) => mix([164, 98, 64], [92, 54, 38], smooth(-0.1, 0.25, ox(x, y) + fl(x, y) * 0.4)), 0.8, { gloss: 0.3 });
+    return fit(im, [125, 75, 49]);
+  };
+  // Electrolytic cathode copper: a crop of small nodules, dark in the gaps.
+  T.cathode = () => {
+    const W = 64, H = field(W, W), L = lumps(W, 100, 32161, 2.6, 4.2, 0.8);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, L(x, y).h * 1.2);
+    const im = bake(H, (x, y) => { const l = L(x, y); return mix(shade([204, 124, 86], 0.92 + l.site.v * 0.16), [118, 68, 48], l.crev * 0.6); }, 0.8, { gloss: 0.5, cavity: 0.18 });
+    return fit(im, [198, 120, 82]);
+  };
+  // Woven polypropylene sack: plain weave of flat tape (4 px pitch), pressed folds, dust in the creases.
+  T.bag = () => {
+    const W = 64, H = field(W, W), fold = fbm(32171, W, W, [8, 4, 2], [1.6, 0.8, 0.4]), tint = fbm(32172, W, W, [8, 4], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const u = (x % 4) < 2, v = (y % 4) < 2, over = u !== v;
+      H.set(x, y, fold(x, y) * 1.4 + (over ? 0.35 : -0.15) * (0.7 + (Math.sin(x * 0.5 + y * 0.2) + 1) * 0.15));
+    }
+    const im = bake(H, (x, y) => shade([208, 202, 184], 1 + tint(x, y) * 0.14), 0.7, { cavity: 0.2 });
+    return fit(im, [206, 200, 182]);
+  };
+  // Drawn wire wound on a drum, 8-unit tile: wires side by side on the lay, round in section, lubricant dark in the grooves.
+  T.wire = () => {
+    const W = 32, r = rng(32181), H = field(W, W), tone = [0, 1, 2, 3].map(() => r() * 0.14 - 0.07), wob = fbm(32182, W, W, [4, 2], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const s = wrap(x + y + wob(x, y) * 1.5, 32) % 8; H.set(x, y, Math.sin(Math.PI * (s + 0.5) / 8) * 1.1); }
+    const im = bake(H, (x, y) => { const s = wrap(x + y, 32); return mix([104, 106, 104], shade([156, 158, 156], 1 + tone[Math.floor(s / 8)]), smooth(0.2, 1.1, H.at(x, y))); }, 0.7, { gloss: 0.3, cavity: 0.1 });
+    return fit(im, [148, 150, 148]);
+  };
+  // Flotation froth: bubbles of every size, a bright film at the crown, mineral-loaded ones brown and heavy.
   T.froth = () => {
-    const im = img(16, 16), r = rng(32161);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([150, 146, 128], (r() - 0.5) * 20));
-    for (let k = 0; k < 26; k++) { const x = r() * 15, y = r() * 15; put(im, x, y, [236, 234, 220]); put(im, x + 1, y + 1, [96, 92, 80]); }
-    return im;
+    const W = 64, H = field(W, W), C = cells(W, W, 36, 32191), tint = fbm(32192, W, W, [8, 4], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const c = C(x, y), u = c.d / (c.d + c.gap * 0.5 + 0.01); H.set(x, y, Math.sqrt(Math.max(0, 1 - u * u)) * 3 * (0.7 + c.site.v * 0.5)); }
+    const im = bake(H, (x, y) => { const c = C(x, y); return mix(shade([156, 152, 134], 0.94 + tint(x, y) * 0.2), [118, 98, 66], c.site.u > 0.72 ? 0.5 : 0); }, 0.7, { gloss: 0.6, cavity: 0.18 });
+    return fit(im, [154, 150, 133]);
   };
-  T.pulp = () => { const im = img(16, 16); grain(im, [70, 70, 66], 32171, 4, 6, 4); return im; };
-  T.medium = () => { const im = img(16, 16), r = rng(32181); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([62, 56, 50], Math.sin(x * 0.9 + y * 0.4) * 6 + (r() - 0.5) * 8)); return im; };
-  T.liquor = () => { const im = img(16, 16), r = rng(32191); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([170, 120, 90], Math.sin(x * 0.7) * 6 + (r() - 0.5) * 8)); return im; };
+  T.pulp = liquid([70, 70, 66], 32201, [70, 70, 66], { gloss: 0.3, amp: 0.9 });
+  T.medium = liquid([62, 56, 50], 32211, [61, 55, 49], { gloss: 0.2, amp: 0.8 });
+  T.liquor = liquid([172, 122, 92], 32221, [170, 120, 90], { gloss: 0.45, foam: 0.12, scum: [214, 184, 150] });
 
   const MATX = {
     t33: { tex: D + 'tank7033', P: 16 }, riv: { tex: D + 'riveted', P: 16 }, crust: { tex: D + 'crust', P: 16 }, frozen: { tex: D + 'frozen', P: 16 },

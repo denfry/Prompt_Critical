@@ -21,20 +21,166 @@
   const TEX = 'power/';
   const T = {};
 
-  T.gt_enamel = () => { const im = img(32, 32), r = grain(im, [190, 194, 190], 14101, 3, 4, 8); for (let x = 0; x < 32; x += 8) for (let y = 0; y < 32; y++) put(im, x, y, [170, 174, 170]); return im; };
-  T.water = () => { const im = img(32, 32), r = rng(14111); for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add(mix([40, 84, 104], [90, 140, 160], (Math.sin(x * 0.5 + y * 0.3) + 1) / 2), (r() - 0.5) * 6)); return im; };
-  T.staff = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, (y % 4 < 2 && x < 8) ? [196, 40, 32] : [236, 236, 230]); for (let y = 0; y < 16; y += 4) rect(im, 8, y, 8, 1, [30, 30, 30]); return im; };
-  T.desk_top = () => {
-    const im = img(32, 32), r = rng(14121);
-    rect(im, 0, 0, 32, 32, [176, 184, 172]);
-    for (let i = 0; i < 4; i++) { rect(im, 3 + i * 7, 4, 5, 5, [30, 30, 32]); rect(im, 4 + i * 7, 5, 3, 3, [210, 210, 200]); }
-    for (let i = 0; i < 12; i++) rect(im, 3 + (i % 6) * 4.5, 14 + Math.floor(i / 6) * 4, 2, 2, [[200, 40, 30], [40, 160, 70], [230, 230, 220], [240, 180, 40]][i % 4]);
-    for (let x = 3; x < 29; x++) put(im, x, 26, [40, 40, 40]);
-    return im;
+  // ---- textures at 4 px per model unit (relief painter, see PCART.relief)
+  const { wrap, smooth, fbm, field, bake, shade, cells } = PCART.relief;
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  // A height field plus an albedo buffer that fixed-layout painters draw into before baking.
+  function sheet(W, base) {
+    const H = field(W, W), A = [];
+    for (let i = 0; i < W * W; i++) A.push(base);
+    return { W, H, A, col: (x, y, c) => { if (x >= 0 && y >= 0 && x < W && y < W) A[y * W + x] = c; }, at: (x, y) => A[wrap(y, W) * W + wrap(x, W)] };
+  }
+  // Streaks that run down the surface: value noise stretched along y, period W in both axes.
+  function streaks(seed, W, gx) { const n = PCART.vnoise(rng(seed), W / 4, W, gx); return (x, y) => n(wrap(x, W) / 4, wrap(y, W)); }
+  // A domed round head (screw, button, rivet) of radius rad: raises the field.
+  function dome(H, cx, cy, rad, hgt) {
+    for (let y = Math.floor(cy - rad - 1); y <= cy + rad + 1; y++) for (let x = Math.floor(cx - rad - 1); x <= cx + rad + 1; x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d < rad) H.add(x, y, Math.sqrt(1 - (d / rad) * (d / rad)) * hgt);
+    }
+  }
+  const wd = (d, W) => d - W * Math.round(d / W);
+
+  // Gas turbine enclosure cladding: pale grey-green stove enamel on rolled sheet, two 0.5 m panels a tile, a butt
+  // joint with a cover groove at x 0 and a lapped joint at x 32, cap screws every 25 cm with rust bleeding below the
+  // heads, soot-grey dirt running down from the seams, oil weeping near the bottom edge of the tile.
+  T.gt_enamel = () => {
+    const W = 64, H = field(W, W), BASE = [190, 194, 190];
+    const peel = fbm(14101, W, W, [3, 1.5], [0.9, 0.5]), tone = fbm(14102, W, W, [16, 6], [1, 0.6]), run = streaks(14103, W, 3), oil = streaks(14104, W, 5);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = peel(x, y) * 0.25;
+      const sx = wrap(x, 32);
+      if (sx >= 30 || sx === 0) h -= 1.6;
+      else if (x >= 32 && x < 35) h += 0.7;
+      H.set(x, y, h);
+    }
+    const heads = [];
+    for (const sxm of [0, 32]) for (let y0 = 8; y0 < W; y0 += 16) for (const dx of [-4, 4]) {
+      const cx = sxm + dx + (dx > 0 ? 0.5 : -0.5); dome(H, wrap(cx, W) + 0.5, y0, 2.2, 0.6); heads.push([wrap(cx, W) + 0.5, y0]);
+    }
+    const r = rng(14105), chips = [];
+    for (let i = 0; i < 6; i++) chips.push([Math.floor(r() * W), Math.floor(r() * W), 0.8 + r() * 1.0]);
+    return bake(H, (x, y) => {
+      let c = shade(BASE, 1 + tone(x, y) * 0.07);
+      const sd = Math.min(wrap(x, 32), 32 - wrap(x, 32));
+      const dirt = clamp01(run(x, y) - 0.38) * clamp01(1 - sd / 8) * 0.9 + clamp01(0.55 - run(x, y)) * 0.08;
+      c = shade(c, 1 - dirt * 0.22); c = [c[0] - dirt * 6, c[1] - dirt * 5, c[2] - dirt * 14];
+      for (const [rx, ry] of heads) {
+        const dy = wd(y - ry, W), dx = wd(x + 0.5 - rx, W);
+        if (dy > 1 && dy < 8 && Math.abs(dx) < 0.8 + run(x, y) * 0.9) { const f = dy / 8 * 0.7; c = [(c[0] * 0.78 + 28) * (1 - f) + BASE[0] * f, (c[1] * 0.66 + 14) * (1 - f) + BASE[1] * f, (c[2] * 0.5 + 4) * (1 - f) + BASE[2] * f]; }
+        if (Math.hypot(dx, dy) < 2.3) c = mix(c, [150, 154, 150], 0.75);
+      }
+      for (const [cx, cy, cr] of chips) if (Math.hypot(wd(x - cx, W), wd(y - cy, W)) < cr) c = mix([108, 108, 106], [120, 70, 40], clamp01(oil(x, y)));
+      if (y > 48) c = mix(c, [150, 148, 130], clamp01(oil(x, y) - 0.55) * 0.5 * smooth(48, 63, y));
+      return c;
+    }, 0.9, { cavity: 0.2, gloss: 0.2 });
   };
-  T.cage_bars = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, x % 3 === 0 ? [196, 160, 70] : [64, 58, 50]); return im; };
-  T.bird = () => { const im = img(16, 16), r = grain(im, [240, 210, 40], 14131, 6, 4, 4); rect(im, 10, 6, 2, 2, [20, 20, 20]); rect(im, 13, 7, 3, 1, [230, 130, 30]); return im; };
-  T.maint = () => { const im = img(32, 32), r = grain(im, [88, 124, 96], 14141, 3, 4, 8); rect(im, 4, 14, 24, 10, [230, 228, 214]); for (let y = 16; y < 23; y += 2) for (let x = 6; x < 26; x++) if (r() < 0.7) put(im, x, y, [60, 60, 60]); return im; };
+  // River or tailrace water seen from above: long swell, short chop, light crests, darker where it is deep.
+  T.water = () => {
+    const W = 64, H = field(W, W), tex = fbm(14111, W, W, [16, 8, 4], [1, 0.6, 0.35]);
+    const waves = [[1, 2, 1.1, 0.3], [3, 1, 0.55, 1.7], [2, -3, 0.4, 4.1], [5, 3, 0.2, 2.2]];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = tex(x, y) * 0.5;
+      for (const [kx, ky, a, ph] of waves) h += Math.sin((kx * x + ky * y) * 2 * Math.PI / W + ph) * a * 0.45;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => mix([46, 92, 112], [96, 148, 168], clamp01(0.5 + H.at(x, y) * 0.3 + tex(x, y) * 0.3)), 0.6, { gloss: 0.4, cavity: 0.05 });
+  };
+  // Tide staff: enamelled steel bar, red and white 0.5 m bands on the left half, black ticks on the right, enamel
+  // chipped to bare steel with a rust halo, and weed and barnacles in the splash zone at the foot.
+  T.staff = () => {
+    const W = 64, S = sheet(W, [236, 236, 230]), H = S.H, peel = fbm(14122, W, W, [3, 1.5], [0.8, 0.4]), run = streaks(14123, W, 3);
+    const weed = fbm(14124, W, W, [6, 3], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      H.set(x, y, peel(x, y) * 0.2);
+      if (x < 32 && wrap(y, 16) < 8) S.col(x, y, [196, 40, 32]);
+      if (x >= 32 && wrap(y, 16) < 2) { S.col(x, y, [30, 30, 30]); H.add(x, y, 0.35); }
+      if (x < 32 && (wrap(y, 16) === 0 || wrap(y, 16) === 8)) H.add(x, y, -0.5);
+    }
+    const r = rng(14125), chips = [];
+    for (let i = 0; i < 7; i++) chips.push([Math.floor(r() * W), Math.floor(r() * 44), 1 + r() * 1.6]);
+    return bake(H, (x, y) => {
+      let c = S.at(x, y);
+      c = shade(c, 1 - clamp01(run(x, y) - 0.45) * 0.12);
+      for (const [cx, cy, cr] of chips) {
+        const d = Math.hypot(x - cx, (y - cy) * 0.8);
+        if (d < cr) c = [112, 112, 110]; else if (d < cr + 1.4) c = mix(c, [130, 66, 34], 0.55);
+      }
+      if (y > 46) { const t = clamp01((y - 46) / 12 * 0.7 + weed(x, y) * 0.7 - 0.1); c = mix(c, [64, 76, 40], t * 0.75); if (weed(x * 2, y * 2) > 0.62 && y > 52) c = [150, 146, 130]; }
+      return c;
+    }, 0.9, { cavity: 0.2, gloss: 0.15 });
+  };
+  // Control desk top: pale green enamelled sheet, four square panel meters (black bezel, cream dial, ticks, needle,
+  // glass glint), twelve push buttons in coloured caps, the engraved mimic line, grime where the hands rest.
+  T.desk_top = () => {
+    const W = 64, BASE = [176, 184, 172], S = sheet(W, BASE), H = S.H, peel = fbm(14121, W, W, [3, 1.5], [0.8, 0.4]), tone = fbm(14127, W, W, [12, 6], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y) * 0.2);
+    for (let i = 0; i < 4; i++) {
+      const bx = 6 + i * 14, by = 8, ang = [-0.9, 0.2, 0.7, -0.3][i];
+      for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
+        const edge = Math.min(x, y, 9 - x, 9 - y);
+        S.col(bx + x, by + y, [30, 30, 32]); H.add(bx + x, by + y, edge === 0 ? 0.6 : 1.4);
+        if (edge >= 2) { S.col(bx + x, by + y, [220, 218, 204]); H.add(bx + x, by + y, -1.0); }
+      }
+      for (let t = 0; t < 5; t++) { const a = -1.1 + t * 0.55, tx = bx + 5 + Math.sin(a) * 2.6, ty = by + 7.2 - Math.cos(a) * 2.6; S.col(Math.round(tx - 0.5), Math.round(ty - 0.5), t === 4 ? [170, 40, 30] : [50, 50, 50]); }
+      for (let t = 0; t < 3.2; t += 0.5) S.col(Math.round(bx + 4.5 + Math.sin(ang) * t), Math.round(by + 7 - Math.cos(ang) * t), [26, 26, 28]);
+      S.col(bx + 3, by + 2, [250, 250, 244]); S.col(bx + 4, by + 2, [240, 240, 232]);
+    }
+    const caps = [[200, 40, 30], [40, 160, 70], [230, 230, 220], [240, 180, 40]];
+    for (let i = 0; i < 12; i++) {
+      const cx = 8 + (i % 6) * 9, cy = 30 + Math.floor(i / 6) * 8;
+      for (let y = -2; y <= 3; y++) for (let x = -2; x <= 3; x++) { const d = Math.hypot(x - 0.5, y - 0.5); if (d < 3.4 && d >= 2.5) { S.col(cx + x, cy + y, [52, 54, 56]); H.add(cx + x, cy + y, 0.5); } }
+      dome(H, cx + 0.5, cy + 0.5, 2.5, 1.6);
+      for (let y = -2; y <= 3; y++) for (let x = -2; x <= 3; x++) if (Math.hypot(x - 0.5, y - 0.5) < 2.5) S.col(cx + x, cy + y, caps[i % 4]);
+    }
+    for (let x = 6; x < 58; x++) for (let y = 52; y < 54; y++) { S.col(x, y, [40, 40, 40]); H.add(x, y, -0.7); }
+    return bake(H, (x, y) => {
+      let c = S.at(x, y);
+      if (c === BASE) {
+        const g = smooth(36, 46, y) * (1 - smooth(54, 63, y)) * 0.1 + tone(x, y) * 0.05;
+        c = shade(c, 1 - g); if (tone(x * 3, y * 3) > 0.42 && y > 44) c = mix(c, [196, 202, 190], 0.5);
+      }
+      return c;
+    }, 0.9, { cavity: 0.25, gloss: 0.25 });
+  };
+  // Canary cage wire: round brass wire every 12 cm lit as a cylinder, tarnished darker in places, dark cage interior.
+  T.cage_bars = () => {
+    const W = 32, H = field(W, W), tar = fbm(14132, W, W, [8, 3], [1, 0.6]), dust = fbm(14133, W, W, [2], [1]);
+    const cs = [0, 1, 2, 3, 4].map((i) => 3.2 + i * 6.4);
+    const bar = (x, y) => { for (const c of cs) { const d = Math.abs(x + 0.5 - c - Math.sin(y * 0.4 + c) * 0.15); if (d < 1.6) return Math.sqrt(1 - (d / 1.6) * (d / 1.6)); } return 0; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, bar(x, y) * 2.4 - 1.0 + dust(x, y) * 0.2);
+    return bake(H, (x, y) => bar(x, y) > 0 ? mix([214, 176, 80], [160, 124, 52], clamp01(0.4 + tar(x, y) * 0.7)) : mix([70, 63, 53], [90, 82, 70], clamp01(0.5 + dust(x, y))), 0.8, { gloss: 0.45, cavity: 0.15 });
+  };
+  // Canary plumage: overlapping feathers laid down the body, lighter yellow on the belly side, dark eye, horn beak.
+  T.bird = () => {
+    const W = 64, H = field(W, W), S = sheet(W, [240, 210, 40]), cl = cells(W, W, 46, 14134, 1, 0.55), tone = fbm(14135, W, W, [10, 4], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const p = cl(x, y), edge = smooth(0, 2.2, p.gap), lobe = 1 - Math.min(1, p.d / 7);
+      H.set(x, y, edge * 0.5 + lobe * 0.35 + (p.sdy > 0 ? 0 : 0.1));
+      S.col(x, y, mix([234, 198, 40], [252, 228, 84], clamp01(p.site.v * 0.8 + tone(x, y) * 0.5 + (p.sdy < 0 ? 0.12 : 0))));
+    }
+    for (let y = 24; y < 32; y++) for (let x = 40; x < 48; x++) {
+      const d = Math.hypot(x - 43.5, y - 27.5);
+      if (d < 4) { S.col(x, y, d < 3 ? [18, 16, 14] : [150, 120, 40]); H.add(x, y, d < 3 ? -1.2 : 0.5); }
+    }
+    S.col(42, 25, [235, 235, 225]); S.col(43, 25, [200, 200, 190]);
+    for (let y = 28; y < 32; y++) for (let x = 52; x < 64; x++) { const t = (x - 52) / 12; S.col(x, y, mix([232, 138, 40], [200, 100, 30], t)); H.set(x, y, 1.2 - Math.abs(y - 29.5) * 0.5); }
+    return bake(H, (x, y) => S.at(x, y), 0.5, { cavity: 0.12, gloss: 0.1 });
+  };
+  // Maintenance panel: green enamelled sheet, a laminated white label plate held by four screws, printed lines of text.
+  T.maint = () => {
+    const W = 64, BASE = [88, 124, 96], S = sheet(W, BASE), H = S.H, peel = fbm(14141, W, W, [3, 1.5], [0.8, 0.4]), tone = fbm(14142, W, W, [14, 6], [1, 0.6]), run = streaks(14143, W, 3);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y) * 0.22);
+    for (let y = 28; y < 48; y++) for (let x = 8; x < 56; x++) { S.col(x, y, [230, 228, 214]); H.add(x, y, (x < 10 || x > 53 || y < 30 || y > 45) ? 0.6 : 0.9); }
+    const r = rng(14144);
+    for (let row = 0; row < 4; row++) { let x = 12; const y = Math.round(32 + row * 3.5); while (x < 51) { const wlen = 3 + Math.floor(r() * 9); for (let i = 0; i < wlen && x + i < 52; i++) if (r() < 0.82) { S.col(x + i, y, [48, 48, 50]); S.col(x + i, y + 1, [58, 58, 60]); } x += wlen + 2; } }
+    for (const [sx, sy] of [[10, 30], [53, 30], [10, 45], [53, 45]]) { dome(H, sx + 0.5, sy + 0.5, 1.6, 0.8); S.col(sx, sy, [150, 152, 150]); S.col(sx + 1, sy, [150, 152, 150]); S.col(sx, sy + 1, [110, 112, 110]); S.col(sx + 1, sy + 1, [110, 112, 110]); }
+    return bake(H, (x, y) => {
+      let c = S.at(x, y);
+      if (c === BASE) c = shade(c, 1 + tone(x, y) * 0.08 - clamp01(run(x, y) - 0.5) * 0.12);
+      return c;
+    }, 0.9, { cavity: 0.2, gloss: 0.2 });
+  };
 
   const MAT = Object.assign({}, PLANT.MAT, {
     gten: { tex: TEX + 'gt_enamel', P: 16 }, wat: { tex: TEX + 'water', P: 16 }, staff: { tex: TEX + 'staff', P: 16 },

@@ -19,28 +19,196 @@
 // anchor, choke manifold 2x1x1, Christmas tree 1x2.
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, rect, vnoise, grain, writePng } = PCART;
+  const { rng, img, put, get, mix, vnoise, writePng } = PCART;
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
   const TEX = 'oil/';
   const T = {};
 
-  // Wire rope on a drum: helical lay, greasy dark steel.
+  // ---------------------------------------------------------------- relief painting (art restyle 2026-12)
+  // 4 px per model unit: a tile of period P units is 4P px, a face mapped by fixed UV is the old drawing scaled up
+  // as a whole. Each texture is a height field lit from the top left plus an albedo, every mark with a cause.
+  const wd = (d, n) => d - n * Math.round(d / n);
+  const c01 = (v) => Math.max(0, Math.min(1, v));
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  }
+  // What water carries down from (x, y): a run that narrows, wanders a little and fades out over len px.
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // Flakes knocked off a coat, [x, y, size] each with a torn outline: 2 bare metal, 1 primer rim, 0 paint.
+  function chipMap(W, list, seed) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]), C = new Uint8Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) { k = 2; break; }
+        if (d < 1.45) k = 1;
+      }
+      C[y * W + x] = k;
+    }
+    return (x, y) => C[wrap(y, W) * W + wrap(x, W)];
+  }
+  // A scrape len px long at angle a: a shallow groove, M marks where the coat is gone.
+  function scrape(H, M, x, y, len, a, depth) {
+    for (let t = 0; t < len; t += 0.5) {
+      const px = x + Math.cos(a) * t, py = y + Math.sin(a) * t, w = Math.sin(Math.PI * t / len);
+      H.add(px, py, -depth * w);
+      if (M && w > 0.25) M.set(px, py, Math.max(M.at(px, py), w));
+    }
+  }
+  // Paint over steel: the coat follows the plate under it (slow wave, mill scale), carries its brush furrows and is
+  // knocked through in chips with primer round the rim, bare steel inside, rust round the spot and run down below.
+  // o.marks adds the texture's own marks to the height field and masks; R rust, O oil, D dirt, S scraped.
+  function coat(o) {
+    const W = 64, r = rng(o.seed), H = field(W, W), R = field(W, W), O = field(W, W), D = field(W, W), S = field(W, W);
+    const wave = fbm(o.seed + 1, W, W, [32, 16], [1, 0.5]), tone = fbm(o.seed + 2, W, W, [24, 10], [1, 0.5]);
+    const scale = fbm(o.seed + 3, W, W, [16, 8, 4], [1, 0.6, 0.3]);
+    const sx = o.brushLen || 8, bn = o.brush === 'y' ? vnoise(r, W, W / sx, 2) : vnoise(r, W / sx, W, 2);
+    const brush = o.brush === 'y' ? (x, y) => bn(x, y / sx) : (x, y) => bn(x / sx, y);
+    const list = [];
+    for (let i = 0; i < o.chips; i++) list.push([r() * W, r() * W, o.chip[0] + r() * (o.chip[1] - o.chip[0])]);
+    const chip = chipMap(W, list, o.seed + 4);
+    if (!o.noRust) for (const [cx, cy, s] of list) {
+      dab(R, cx, cy, s * 1.9, 0.4);
+      if (r() < o.runs) smear(R, cx + (r() - 0.5) * s, cy + s, 6 + r() * 12, 0.5 + s * 0.3, 0.8, r);
+    }
+    const ctx = { W, r, H, R, O, D, S, chip, wave, tone };
+    if (o.marks) o.marks(ctx);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = chip(x, y);
+      H.add(x, y, wave(x, y) * o.wave + scale(x, y) * (o.scale || 0) + (brush(x, y) - 0.5) * (o.brushAmp || 0) - (k ? 0.7 : 0) - (k === 2 ? 0.3 : 0) - S.at(x, y) * 0.3);
+    }
+    return bake(H, (x, y) => {
+      const k = chip(x, y), s = c01(S.at(x, y));
+      let c = k === 2 ? o.bare : k === 1 ? o.primer : shade(o.base, 1 + tone(x, y) * o.tone + (brush(x, y) - 0.5) * (o.brushTone || 0));
+      if (o.tint) c = o.tint(c, x, y, k, ctx);
+      if (s > 0.2 && !k) c = mix(c, s > 0.6 ? o.bare : o.primer, 0.75);
+      const rust = c01(R.at(x, y)), oil = c01(O.at(x, y)), dirt = c01(D.at(x, y));
+      if (rust > 0.03) c = mix(c, o.rustC, Math.min(0.85, rust * (k === 2 || s > 0.6 ? 1 : 0.55)));
+      if (oil > 0.03) c = mix(c, o.oilC, oil * 0.75);
+      if (dirt > 0.03) c = mix(c, o.dirtC, Math.min(0.9, dirt));
+      return o.post ? o.post(c, x, y, k, ctx) : c;
+    }, o.k || 0.8, { gloss: o.gloss || 0, cavity: o.cavity });
+  }
+
+  // Wire rope wound on a drum, 64 px: sixteen wraps side by side across the tile (each 4 px, a 1 3/8 in drilling
+  // line where the tile spans 8 units), running down the texture as the rope runs round the drum; on each wrap the
+  // six strands cross at the lay angle, crowns lit and the valleys between them dark with rope grease. The wraps
+  // step half a rope over at the crossover and back, as on a grooved drum. Grease lies thick in patches; the crowns
+  // are polished bright where the rope runs over the sheaves.
   T.rope = () => {
-    const im = img(32, 32), r = rng(10101);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add((x + y * 2) % 4 < 2 ? [104, 106, 104] : [60, 62, 62], (y % 4 === 3 ? -24 : 0) + (r() - 0.5) * 8));
-    return im;
+    const W = 64, H = field(W, W), r = rng(10101), grease = fbm(10102, W, W, [16, 6], [1, 0.5]), wear = fbm(10103, W, W, [8, 4], [1, 0.5]);
+    const phase = [];
+    for (let j = 0; j < 16; j++) phase.push(r() * 4);
+    const shift = (y) => 2 * (smooth(10, 18, y) - smooth(42, 50, y));
+    const at = (x, y) => {
+      const xs = x + 0.5 - shift(y + 0.5), j = wrap(Math.floor(xs / 4), 16);
+      const u = (((xs % 4) + 4) % 4) - 2, s = (((y + 0.5 + u * 1.6 + phase[j]) / 4) % 1 + 1) % 1;
+      return { j, u, s, crown: Math.sqrt(Math.max(0, 1 - (u / 2) ** 2)), strand: Math.sin(Math.PI * s) };
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const p = at(x, y); H.set(x, y, p.crown * 2 + p.strand * 0.35 * p.crown); }
+    return bake(H, (x, y) => {
+      const p = at(x, y), g = c01((grease(x, y) + 0.1) * 2.2);
+      if (Math.abs(p.u) > 1.7) return mix([30, 28, 26], [40, 34, 26], g);
+      let c = mix([58, 58, 56], [114, 116, 114], c01(p.crown * 0.55 + p.strand * 0.45));
+      if (p.strand > 0.7 && p.crown > 0.8 && wear(x, y) > 0.1) c = mix(c, [176, 176, 170], 0.55);
+      if (g > 0) c = mix(c, [52, 44, 32], g * (p.strand < 0.4 ? 0.85 : 0.45));
+      return c;
+    }, 0.6, { gloss: 0.3, cavity: 0.2 });
   };
-  // Pumping unit grey-blue paint with oil streaks.
+
+  // Beam pumping unit grey-blue, sprayed at the works over the structural steel (the mill scale shows faintly through
+  // the coat), sun-chalked into paler blotches after years on the lease, chips with rust bled out round them, and
+  // crude oil thrown off the polished rod and the gearbox breather run down in long dark streaks.
   T.pump_paint = () => {
-    const im = img(32, 32), r = grain(im, [96, 116, 130], 10111, 4, 6, 8);
-    for (let k = 0; k < 5; k++) { const x = Math.floor(r() * 32), y0 = Math.floor(r() * 16); for (let j = 0; j < 12; j++) put(im, x, y0 + j, add(get(im, x, y0 + j), -26)); }
-    return im;
+    const chalk = fbm(10112, 64, 64, [24, 8], [1, 0.5]);
+    return coat({
+      seed: 10111, base: [92, 112, 126], primer: [128, 124, 116], bare: [84, 80, 76], rustC: [118, 64, 38], oilC: [34, 28, 22], dirtC: [150, 140, 120],
+      wave: 0.8, scale: 0.45, brushAmp: 0, tone: 0.05, chips: 5, chip: [0.8, 2.2], runs: 0.4, gloss: 0.06,
+      tint: (c, x, y, k) => (k ? c : mix(c, [138, 152, 160], c01((chalk(x, y) - 0.1) * 2) * 0.4)),
+      marks: ({ r, H, O, D }) => {
+        for (let i = 0; i < 4; i++) {             // thrown off the rod: a spray of specks, the heavier ones run
+          const x = r() * 64, y = r() * 64;
+          for (let k = 0; k < 7; k++) {
+            const sx = x + (r() - 0.5) * 9, sy = y + (r() - 0.5) * 5, w = 0.4 + Math.pow(r(), 2) * 1.4;
+            dab(O, sx, sy, w + 0.3, 0.9);
+            if (w > 0.8) { smear(O, sx, sy, 8 + r() * 20, w * 0.9, 1.1, r); smear(H, sx, sy, 8 + r() * 10, w * 0.6, 0.2, r); }
+          }
+        }
+        const dust = fbm(10113, 64, 64, [16, 6], [1, 0.5]);
+        for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) D.add(x, y, c01(dust(x, y) * 2) * 0.18);
+      },
+    });
   };
-  // Rig red (BOP, mud pump, drawworks).
-  T.rig_red = () => { const im = img(32, 32), r = grain(im, [170, 44, 34], 10121, 4, 6, 8); for (let k = 0; k < 10; k++) put(im, r() * 32, r() * 32, [90, 40, 30]); return im; };
-  // Derrick yellow lattice angle.
-  T.derrick = () => { const im = img(16, 16), r = grain(im, [214, 176, 36], 10131, 4, 4, 4); for (let y = 0; y < 16; y++) { put(im, 0, y, [240, 210, 80]); put(im, 15, y, [150, 120, 20]); } return im; };
-  // Mud-spattered skid deck.
-  T.mud = () => { const im = img(32, 32), r = grain(im, [96, 84, 70], 10141, 8, 8, 6); for (let k = 0; k < 40; k++) put(im, r() * 32, r() * 32, [70, 60, 50]); return im; };
+
+  // Rig red on the heavy iron, sprayed glossy at the works over castings and forgings (the sand skin shows under the
+  // coat): the BOP, mud pump and drawworks. Hydraulic oil weeps from the ports and glands and runs down dark and
+  // shiny, gloved hands leave grease where the iron is handled, chips at the edges rust.
+  T.rig_red = () => {
+    const sand = fbm(10122, 64, 64, [3, 1.5], [1, 0.7]);
+    return coat({
+      seed: 10121, base: [168, 42, 32], primer: [130, 124, 116], bare: [80, 76, 72], rustC: [116, 60, 36], oilC: [62, 42, 22], dirtC: [58, 46, 40],
+      wave: 0.6, scale: 0, brushAmp: 0, tone: 0.05, chips: 5, chip: [0.8, 2], runs: 0.5, gloss: 0.18,
+      marks: ({ r, H, O, D }) => {
+        for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) H.add(x, y, sand(x, y) * 0.3);
+        for (let i = 0; i < 3; i++) {
+          const x = r() * 64, y = r() * 40, len = 20 + r() * 16, w = 1 + r();
+          dab(O, x, y, w + 1, 1.2); smear(O, x, y, len, w, 1.5, r); smear(H, x, y, len, w * 0.7, 0.3, r);
+        }
+        for (let i = 0; i < 3; i++) { const x = r() * 64, y = r() * 64; for (let k = 0; k < 4; k++) dab(D, x + k * 1.3, y + (r() - 0.5) * 2, 1.4 + r(), 0.25); }
+      },
+    });
+  };
+
+  // Derrick yellow on the lattice angles and braces, brushed along the members over red-oxide primer: chalked by sun
+  // and salt air, chipped where pipe and slings knocked it, rust bleeding from every chip in long runs (rust shows
+  // most on yellow), grime washed down the members in faint streaks.
+  T.derrick = () => {
+    const chalk = fbm(10132, 64, 64, [16, 6], [1, 0.5]), r0 = rng(10133), rain = vnoise(r0, 64, 8, 2);
+    return coat({
+      seed: 10131, base: [218, 180, 38], primer: [150, 92, 66], bare: [92, 86, 80], rustC: [140, 76, 36], oilC: [60, 50, 36], dirtC: [130, 112, 80],
+      wave: 0.7, scale: 0.35, brush: 'y', brushAmp: 0.15, brushLen: 16, brushTone: 0.03, tone: 0.07, chips: 7, chip: [0.8, 2.2], runs: 0.85, gloss: 0.05,
+      tint: (c, x, y, k) => (k ? c : mix(c, [230, 206, 110], c01((chalk(x, y) - 0.05) * 2) * 0.35)),
+      marks: ({ D }) => { for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) D.add(x, y, smooth(0.6, 0.85, rain(x, y / 8)) * 0.18); },
+    });
+  };
+
+  // The steel skid deck under the mud pump and the drawworks, caked with drilling mud: a crust where it was splashed
+  // thick, dried and shrunk into plates with curled edges and cracks between them; thin splashes and drops round it;
+  // here and there boots have worn the deck through to rusty steel.
+  T.mud = () => {
+    const W = 64, H = field(W, W), r = rng(10141), thick = fbm(10142, W, W, [32, 16, 8], [1, 0.6, 0.35]), plates = cells(W, W, 26, 10143);
+    const fine = fbm(10144, W, W, [4, 2], [1, 0.6]), damp = fbm(10145, W, W, [24, 8], [1, 0.5]), drops = field(W, W), worn = field(W, W);
+    for (let i = 0; i < 40; i++) { const x = r() * W, y = r() * W, s = 0.6 + Math.pow(r(), 2) * 2; for (let k = 0; k < 2; k++) dab(drops, x + (r() - 0.5) * s, y + (r() - 0.5) * s, s, 1.2); }
+    for (let i = 0; i < 3; i++) { const x = r() * W, y = r() * W; for (let k = 0; k < 6; k++) dab(worn, x + (r() - 0.5) * 8, y + (r() - 0.5) * 5, 2 + r() * 2, 0.7); }
+    const crust = (x, y) => thick(x, y) + 0.22;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = crust(x, y), p = plates(x, y);
+      let h = c01(t * 3) * 1.6 + c01(drops.at(x, y)) * 0.5 + fine(x, y) * 0.15;
+      if (t > 0.15) h += p.gap < 1.2 ? -1.4 : p.gap < 2.4 ? 0.4 * (2.4 - p.gap) : 0;
+      H.set(x, y, h - c01(worn.at(x, y)) * 0.5);
+    }
+    return bake(H, (x, y) => {
+      const t = crust(x, y), p = plates(x, y), d = c01(drops.at(x, y)), wv = c01(worn.at(x, y));
+      if (t > 0.15 && p.gap < 1.2) return [52, 45, 38];
+      let c = [88, 82, 76];
+      if (wv > 0.4) c = mix([96, 90, 84], [112, 68, 42], c01(fine(x, y) + 0.5));
+      const m = Math.max(c01(t * 4), d);
+      if (m > 0) c = mix(c, mix([132, 118, 98], [92, 82, 68], c01(damp(x, y) + 0.4)), Math.min(1, m) * (wv > 0.4 ? 0.3 : 1));
+      if (t > 0.15 && p.gap < 2.4) c = shade(c, 1.1);
+      return c;
+    }, 0.7, { cavity: 0.2 });
+  };
 
   const MAT = Object.assign({}, PLANT.MAT, {
     rope: { tex: TEX + 'rope', P: 8 }, pj: { tex: TEX + 'pump_paint', P: 16 }, rred: { tex: TEX + 'rig_red', P: 16 },

@@ -13,30 +13,127 @@
 // Run headless: node art/tools/pcart_headless.js <repo> ops/ggs.author.js GGS --paint
 // Front to the north; wall pieces hang on the south face (backs at z 16), as the drafts they replace.
 (function () {
-  const { rng, img, put, add, grain } = PCART;
+  const { rng, img, put, mix, vnoise } = PCART;
+  const { wrap, smooth, fbm, field, bake, shade } = PCART.relief;
   const { P, lamp } = FUTK;
   const D = 'ggs/', T = {};
+  const W = 64, wd = (d, n) => d - n * Math.round(d / n);
 
-  T.body = FUTK.enamel([192, 194, 188], 61101, 0);
-  T.horn = FUTK.enamel([148, 152, 150], 61102, 1);
-  // Perforated speaker grille, radial: rows of holes on rings, a pressed rim.
-  T.grille = () => {
-    const im = img(16, 16);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const dx = x + 0.5 - 8, dy = y + 0.5 - 8, d = Math.hypot(dx, dy);
-      let c = d > 7 ? [150, 152, 148] : [176, 178, 172];
-      if (d <= 6.4 && (x + y) % 2 === 0 && (x % 2 === 0)) c = [36, 38, 40];
-      if (d > 6.4 && d <= 7) c = [204, 206, 200];
-      put(im, x, y, c);
+  // ---- local relief helpers: a round dent or boss, what water carries down from it, torn paint chips, brush marks.
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
     }
-    return im;
+  }
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  function chips(list, seed) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    return (x, y) => {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) return 2;
+        if (d < 1.45) k = 1;
+      }
+      return k;
+    };
+  }
+  const streaks = (seed, g, sx) => { const n = vnoise(rng(seed), W / sx, W, g); return (x, y) => n(x / sx, y); };
+
+  // Enamel brushed on rolled sheet steel: brush furrows along x, a long swell from the sheet, a few chips knocked
+  // through to the grey primer and the steel with rust round the bare metal and run down below it.
+  function painted(base, seed, o) {
+    return () => {
+      const r = rng(seed), H = field(W, W), R = field(W, W);
+      const brush = streaks(seed + 1, 2, 8), fine = streaks(seed + 2, 1, 4), wave = fbm(seed + 3, W, W, [32, 16], [1, 0.5]), flakes = [];
+      for (let i = 0; i < o.chips; i++) {
+        const s = 0.9 + r() * 1.5, cx = r() * W, cy = r() * W;
+        flakes.push([cx, cy, s]);
+        dab(R, cx, cy, s * 2.2, 0.45);
+        smear(R, cx, cy + s, 4 + r() * 9, 0.5 + s * 0.35, o.rust, r);
+      }
+      const chip = chips(flakes, seed + 5);
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const k = chip(x, y);
+        H.set(x, y, wave(x, y) * 0.8 + (brush(x, y) - 0.5) * 0.35 + (fine(x, y) - 0.5) * 0.15 - (k ? 0.8 : 0) - (k === 2 ? 0.3 : 0));
+      }
+      return bake(H, (x, y) => {
+        const k = chip(x, y);
+        let c = k === 2 ? [84, 80, 76] : k === 1 ? [128, 126, 118] : shade(base, 1 + wave(x, y) * 0.05);
+        if (!k && brush(x, y) < 0.3) c = mix(c, [190, 188, 178], 0.07);
+        const rust = Math.min(1, R.at(x, y));
+        return rust > 0.05 ? mix(c, [116, 70, 44], rust * (k === 2 ? 0.8 : 0.5)) : c;
+      }, 0.8, { gloss: o.gloss, cavity: 0.12 });
+    };
+  }
+  // IP54 box in light grey RAL 7035: powder-coated, a satin skin, a couple of chips from the wall bracket.
+  T.body = painted([192, 194, 188], 61101, { chips: 1, rust: 0.5, gloss: 0.12 });
+  // Pressure-chamber horn of grey enamel on cast aluminium: a bit more weathered, weeping rust where the coat is off.
+  T.horn = painted([148, 152, 150], 61102, { chips: 2, rust: 0.6, gloss: 0.16 });
+
+  // Perforated speaker grille, 16 x 16 units of fixed UV: a round plate of pressed steel, a rolled rim, punched
+  // holes on concentric rings (as the punch die has them) over the dark cloth behind.
+  T.grille = () => {
+    const S = 64, H = field(S, S), hole = new Uint8Array(S * S), r = rng(61103), bl = fbm(61104, S, S, [16, 8], [1, 0.5]);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const d = Math.hypot(x + 0.5 - 32, y + 0.5 - 32);
+      H.set(x, y, d > 28 ? 0 : d > 25.2 ? 0.7 + 0.6 * Math.sin(Math.PI * (d - 25.2) / 2.8) : 0.1);
+    }
+    for (let rad = 4, k = 0; rad < 23; rad += 3.7, k++) {
+      const n = Math.floor(2 * Math.PI * rad / 4.1), off = r() * 6.28;
+      for (let i = 0; i < n; i++) {
+        const a = off + i * 2 * Math.PI / n, cx = 32 + Math.cos(a) * rad, cy = 32 + Math.sin(a) * rad;
+        for (let y = Math.floor(cy) - 2; y <= cy + 2; y++) for (let x = Math.floor(cx) - 2; x <= cx + 2; x++) {
+          const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+          if (q < 1.35) { hole[y * S + x] = 1; H.set(x, y, -1.2); } else if (q < 1.9) H.add(x, y, -0.25);
+        }
+      }
+    }
+    // the centre of the dish is a plain boss where the ring pattern runs out
+    return bake(H, (x, y) => {
+      const d = Math.hypot(x + 0.5 - 32, y + 0.5 - 32);
+      if (hole[y * S + x]) return [44, 46, 48];
+      if (d > 28) return shade([150, 152, 148], 1 + bl(x, y) * 0.05);
+      if (d > 25.2) return [220, 222, 216];
+      return shade([196, 198, 192], 1 + bl(x, y) * 0.04);
+    }, 0.9, { cavity: 0.1 });
   };
-  // Key caps: a little lighter at the top, a shadow at the bottom.
-  const cap = (base, seed) => () => { const im = img(16, 16); grain(im, base, seed, 3, 2, 8); for (let x = 0; x < 16; x++) { put(im, x, 0, add(base, 40)); put(im, x, 15, add(base, -40)); } return im; };
+
+  // Key caps (tiled by world position over the little caps): ABS with a fine moulded stipple, polished where
+  // fingers have worn it.
+  const cap = (base, seed) => () => {
+    const H = field(W, W), st = fbm(seed, W, W, [2, 1], [0.5, 0.3]), wear = fbm(seed + 1, W, W, [32, 16], [1, 0.6]), sw = streaks(seed + 2, 2, 8);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, st(x, y) * (0.5 + 0.5 * smooth(-0.1, 0.3, -wear(x, y))) + (sw(x, y) - 0.5) * 0.1);
+    return bake(H, (x, y) => mix(shade(base, 1 + wear(x, y) * 0.04), [min255(base[0] + 22), min255(base[1] + 22), min255(base[2] + 22)], smooth(0.1, 0.5, wear(x, y)) * 0.3), 0.6, { gloss: 0.15 });
+  };
+  const min255 = (v) => Math.min(255, v);
   T.key_grey = cap([70, 74, 78], 61111);
   T.key_white = cap([214, 214, 206], 61112);
-  // Hand microphone: black bakelite with the moulded grip ribs.
-  T.bakelite = () => { const im = img(16, 16), r = grain(im, [30, 30, 32], 61121, 3, 3, 8); for (let y = 2; y < 16; y += 3) for (let x = 0; x < 16; x++) put(im, x, y, [48, 48, 52]); return im; };
+
+  // Hand microphone: bakelite, near black with brown swirls from the moulding powder, the grip ribs moulded across it,
+  // a polished sheen where the hand holds it, a couple of scuffs.
+  T.bakelite = () => {
+    const H = field(W, W), r = rng(61121), sw = fbm(61122, W, W, [32, 16, 8], [1, 0.8, 0.5]), wear = fbm(61123, W, W, [16, 8], [1, 0.5]), sc = field(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = wd(y - 6, 12);
+      H.set(x, y, Math.max(0, 1 - (t / 3.4) ** 2) * 1.1 + sw(x, y) * 0.15);
+    }
+    for (let i = 0; i < 5; i++) { const x0 = r() * W, y0 = r() * W, a = (r() - 0.5) * 0.5, len = 6 + r() * 10; for (let t = 0; t < len; t++) { sc.add(x0 + t, y0 + t * a, 0.6); H.add(x0 + t, y0 + t * a, -0.15); } }
+    return bake(H, (x, y) => {
+      const s = smooth(0.1, 0.6, sw(x, y));
+      let c = mix([40, 39, 41], [60, 48, 42], s * 0.35);
+      if (sc.at(x, y) > 0.3) c = mix(c, [86, 80, 76], 0.5);
+      return mix(c, [74, 72, 74], smooth(0.2, 0.7, wear(x, y)) * 0.4);
+    }, 0.8, { gloss: 0.3, cavity: 0.2 });
+  };
 
   const MATX = {
     body: { tex: D + 'body', P: 16 }, horn: { tex: D + 'horn', P: 16 }, kg: { tex: D + 'key_grey', P: 16 }, kw: { tex: D + 'key_white', P: 16 },

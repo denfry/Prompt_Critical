@@ -16,25 +16,280 @@
 // partial/impeller. Pipe colours by GOST 14202: acids orange, gases yellow, steam red, water green.
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, rect, vnoise, grain, writePng } = PCART;
+  const { rng, mix, writePng } = PCART;
+  const { wrap, smooth, cells, fbm, field, bake, shade, lumps } = PCART.relief;
   const TEX = 'fuel/';
   const T = {};
 
-  // Monel/Inconel: dull warm grey with heat tint.
-  T.monel = () => { const im = img(32, 32), r = grain(im, [150, 146, 136], 11101, 4, 6, 8); for (let k = 0; k < 10; k++) put(im, r() * 32, r() * 32, [130, 110, 90]); return im; };
-  // Uranium powders: UO3 orange, UO2 brown-black, UF4 green, yellowcake.
-  const powder = (base, seed) => () => { const im = img(16, 16), r = grain(im, base, seed, 10, 6, 4); return im; };
-  T.uo3 = powder([214, 128, 40], 11111);
-  T.uo2 = powder([52, 40, 34], 11112);
-  T.uf4 = powder([96, 150, 70], 11113);
-  T.yellowcake = powder([214, 186, 50], 11114);
-  // Leach pulp: brown slurry with froth.
-  T.pulp = () => { const im = img(32, 32), r = grain(im, [118, 92, 60], 11121, 8, 8, 6); for (let k = 0; k < 40; k++) put(im, r() * 32, r() * 32, [170, 150, 120]); return im; };
-  // Rubber-lined / FRP vessel green and glovebox perspex.
-  T.frp_green = () => { const im = img(32, 32), r = grain(im, [70, 110, 84], 11131, 4, 6, 8); for (let y = 0; y < 32; y += 8) for (let x = 0; x < 32; x++) put(im, x, y, add(get(im, x, y), 12)); return im; };
-  T.fuel_green = () => { const im = img(32, 32), r = grain(im, [94, 136, 108], 11141, 3, 5, 8); return im; };
-  // Fuel rod ends in a tray (zircaloy tubes seen end-on).
-  T.rods = () => { const im = img(16, 16); rect(im, 0, 0, 16, 16, [60, 62, 66]); for (let y = 1; y < 16; y += 2) for (let x = 1; x < 16; x += 2) { put(im, x, y, [196, 198, 200]); } return im; };
+  // ---------------------------------------------------------------- textures, 4 px a model unit (64 px a block)
+  // Height field plus albedo, lit from the top left (PCART.relief); every tile wraps.
+  const W = 64, I = (x, y) => wrap(y, W) * W + wrap(x, W), mask = () => new Float32Array(W * W);
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  // Tileable value noise with cells cx by cy px (a long cx gives streaks along x).
+  const aniso = (seed, cx, cy) => {
+    const gw = Math.max(1, Math.round(W / cx)), gh = Math.max(1, Math.round(W / cy)), n = PCART.vnoise(rng(seed), gw, gh, 1);
+    return (x, y) => n(x * gw / W, y * gh / W);
+  };
+  // A round dent (pit, crater) or, with a positive depth, a bump.
+  const dent = (H, cx, cy, rad, depth) => {
+    const R = Math.ceil(rad);
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) { const d = Math.hypot(i, j); if (d < rad) H.add(cx + i, cy + j, depth * (1 - (d / rad) ** 2)); }
+  };
+  // A run down the face from (x0, y0): condensate, liquor, oil or rust, fading out, wandering a pixel now and then;
+  // fadeIn px for a run that gathers from a film instead of leaving a spot.
+  const run = (Mk, r, x0, y0, len, wid, str, fadeIn = 0) => {
+    let x = Math.round(x0);
+    for (let t = 0; t < len; t++) {
+      const a = str * (1 - t / len) ** 0.7 * (fadeIn ? Math.min(1, (t + 1) / fadeIn) : 1);
+      for (let i = -wid; i <= wid; i++) { const k = I(x + i, y0 + t); Mk[k] = Math.max(Mk[k], a * (1 - Math.abs(i) / (wid + 1))); }
+      if (r() < 0.12) x += r() < 0.5 ? -1 : 1;
+    }
+  };
+
+  // Monel 400 shell plate of the hydrofluorination column and the flame tower (HF at 400-550 C): dull warm
+  // nickel-copper grey with the faint rolling marks of the plate; one circumferential seam between two shell courses,
+  // its TIG bead a 2 px smooth convex band (a real cap is 10-20 mm), flap-disc grinding marks across it and a 3 px heat
+  // tint either side (blue-grey at the toe, bronze, fading straw); the grey-green fluoride film the HF condensate
+  // leaves where it gathered under the seam and ran down, a few pits along those runs; broad bronze tint from the hot
+  // bed inside.
+  T.monel = () => {
+    const H = field(W, W), r = rng(11101), wave = fbm(11102, W, W, [32, 16], [0.9, 0.5]), roll = aniso(11103, 32, 3);
+    const heat = fbm(11104, W, W, [32, 16], [1.4, 0.6]), wander = fbm(11105, W, 1, [16, 8], [1.6, 0.8]);
+    const Y0 = 41, RUN = mask(), PIT = mask(), GRIND = mask();
+    const cy = (x) => Y0 + wander(x, 0) * 0.9, hw = (x) => 0.9 + wander(x + 23, 0) * 0.15;
+    const dist = (x, y) => { const d = y - cy(x); return Math.abs(((d + W * 1.5) % W) - W / 2); };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = wave(x, y) * 0.8 + (roll(x, y) - 0.5) * 0.06;
+      const a = dist(x, y), w = hw(x);
+      if (a < w) h += 0.45 * Math.cos(Math.PI / 2 * a / w);
+      else if (a < w + 1) h -= 0.1;
+      H.set(x, y, h);
+    }
+    for (let i = 0; i < 8; i++) {
+      const x0 = r() * W, y0 = Y0 + (r() - 0.5) * 7, ang = (r() < 0.5 ? -1 : 1) * (0.35 + r() * 0.35), len = 4 + r() * 5;
+      for (let t = 0; t < len; t++) { const x = x0 + Math.cos(ang) * t, y = y0 + Math.sin(ang) * t; GRIND[I(x, y)] = 0.4 + 0.6 * Math.sin(Math.PI * t / len); H.add(x, y, -0.12); }
+    }
+    const runs = [];
+    for (let i = 0; i < 10; i++) {
+      const fromSeam = i < 7, x0 = r() * W, y0 = fromSeam ? Y0 + 2.5 : r() * W, len = fromSeam ? 10 + r() * 18 : 5 + r() * 9;
+      run(RUN, r, x0, y0, len, r() < 0.6 ? 1 : 0, fromSeam ? 0.6 + r() * 0.4 : 0.3 + r() * 0.2, 5); runs.push([x0, y0, len]);
+    }
+    for (const [ri, f] of [[1, 0.35], [3, 0.8], [5, 0.55]]) {
+      const [x0, y0, len] = runs[ri], x = x0 + Math.round((r() - 0.5) * 2), y = y0 + 3 + f * len * 0.9, pr = 0.6 + r() * 0.4;
+      dent(H, x, y, pr, -0.6);
+      for (let j = -2; j <= 2; j++) for (let k = -2; k <= 2; k++) { const d = Math.hypot(j, k), m = I(x + j, y + k); if (d < pr + 0.6) PIT[m] = Math.max(PIT[m], d < pr * 0.6 ? 1 : 0.4); }
+    }
+    return bake(H, (x, y) => {
+      const k = I(x, y), a = dist(x, y), w = hw(x), jit = wander(x + 40, 0) * 1.0;
+      let c = mix([160, 156, 146], [152, 130, 102], clamp01(heat(x, y) * 0.9 - 0.05) * 0.45);
+      c = shade(c, 0.98 + (roll(x, y) - 0.5) * 0.04);
+      if (a < w) c = mix([156, 152, 144], [136, 128, 118], clamp01(a / w) ** 2);
+      else {
+        const t = a - w;
+        if (t < 1 + jit * 0.5) c = mix(c, [124, 128, 146], 0.26);
+        else if (t < 2 + jit) c = mix(c, [152, 116, 86], 0.34);
+        else if (t < 3.2 + jit) c = mix(c, [186, 166, 116], 0.3 * (1 - (t - 2 - jit) / 1.2));
+      }
+      if (GRIND[k]) c = mix(c, [196, 194, 188], 0.5 * GRIND[k]);
+      if (RUN[k]) c = mix(c, [118, 126, 110], 0.5 * RUN[k]);
+      if (PIT[k] >= 1) c = mix(c, [96, 100, 92], 0.7); else if (PIT[k]) c = mix(c, [118, 126, 110], 0.35);
+      return c;
+    }, 0.55, { gloss: 0.12, cavity: 0.14 });
+  };
+
+  // Uranium trioxide from the denitration pots: a matte orange powder in soft agglomerates with a few bits of broken
+  // cake. Through the hopper glass the bed shows the strata of successive charges, wavy and of uneven thickness, each
+  // only a shade different from the next (a tumbled bed in the calciner shows them even less).
+  T.uo3 = () => {
+    const g = lumps(W, 520, 11111, 0.7, 1.6, 0.7), cake = lumps(W, 8, 11112, 2.5, 4.5, 0.45), H = field(W, W), r = rng(11113);
+    const warp = fbm(11114, W, W, [64, 32, 16], [16, 8, 3]), soft = fbm(11116, W, W, [16, 8], [1, 0.6]);
+    const LAY = [9, 14, 6, 12, 10, 13], TONE = LAY.map(() => [r(), r()]);
+    // Layer at a pixel and how far into it, the boundary blended over 2 px with the layer above.
+    const layer = (x, y) => {
+      let s = ((y + warp(x, y)) % W + W) % W, i = 0;
+      while (i < LAY.length - 1 && s >= LAY[i]) { s -= LAY[i]; i++; }
+      return { i, f: smooth(0, 2, s) };
+    };
+    const top = (x, y) => { const a = g(x, y), b = cake(x, y); return b.h > a.h + 0.4 ? { p: b, h: b.h, cake: true } : { p: a, h: a.h, cake: false }; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, soft(x, y) * 0.7 + top(x, y).h * 0.14);
+    return bake(H, (x, y) => {
+      const { i, f } = layer(x, y), q = top(x, y), p = q.p, prev = TONE[(i + LAY.length - 1) % LAY.length], t = TONE[i];
+      const tn = prev[0] + (t[0] - prev[0]) * f;
+      let c = mix([210, 136, 58], [218, 144, 66], tn * 0.85 + p.site.v * 0.15);
+      if (q.cake) c = mix(c, [196, 126, 52], 0.3);
+      return shade(c, 1.02 + soft(x, y) * 0.04);
+    }, 0.5, { cavity: 0.1 });
+  };
+
+  // Press feed of ceramic UO2: a matte fine powder (the granules are a tenth to one millimetre, far below a pixel),
+  // brown-black, heaped in soft mounds with a few slump lines and the odd 1-2 px agglomerate; dull and a little
+  // greyer on the crests, no steel glints.
+  T.uo2 = () => {
+    const H = field(W, W), soft = fbm(11121, W, W, [16, 8], [1, 0.5]), tone = fbm(11123, W, W, [16, 8], [1, 0.5]), agg = lumps(W, 5, 11124, 1, 2, 0.6);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const a = agg(x, y); H.set(x, y, 2 + soft(x, y) * 1.1 + (a.h > 0 ? a.h * 0.12 : 0)); }
+    return bake(H, (x, y) => {
+      const a = agg(x, y), v = clamp01(0.5 + soft(x, y) * 0.5);
+      const c = mix([52, 45, 40], [64, 58, 53], v * 0.7 + (a.h > 0 ? 0.3 : 0));
+      return shade(c, 1 + tone(x, y) * 0.05);
+    }, 0.5, { gloss: 0.08, cavity: 0.12 });
+  };
+
+  // Green salt (UF4) from the moving-bed reactor: a cool emerald heap of fine crystalline powder that ran down in
+  // a few soft lobes, the grain showing only as a fine tooth; patches caked by moisture into a smoother, greyer crust
+  // with a 1 px step at its edge and a few dry hairline cracks.
+  T.uf4 = () => {
+    const g = lumps(W, 600, 11131, 0.7, 1.6, 0.7), flow = aniso(11132, 12, 21), crust = fbm(11133, W, W, [24, 12, 6], [1.3, 0.6, 0.3]);
+    const H = field(W, W), tone = fbm(11135, W, W, [24, 8], [1, 0.5]), crk = fbm(11136, W, W, [12, 6], [1, 0.6]);
+    const caked = (x, y) => crust(x, y) > 0.46;
+    const crack = (x, y) => caked(x, y) && Math.abs(crk(x, y)) < 0.025;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      H.set(x, y, flow(x, y) * 0.6 + (caked(x, y) ? 0.3 : g(x, y).h * 0.12) - (crack(x, y) ? 0.25 : 0));
+    }
+    return bake(H, (x, y) => {
+      const q = g(x, y);
+      let c = mix([98, 146, 104], [122, 166, 124], q.site.v * 0.4 + flow(x, y) * 0.6);
+      if (caked(x, y)) c = mix(c, [112, 134, 108], 0.3);
+      if (crack(x, y)) c = shade(c, 0.78);
+      return shade(c, 1 + tone(x, y) * 0.06);
+    }, 0.5, { cavity: 0.1 });
+  };
+
+  // Ammonium diuranate at the slurry outlet: the yellow precipitate as a wet paste like mustard, soft swells where it
+  // slumped, glossy where wet; a few slurry runs gathered from a wet film and ran down the outlet in deeper ochre, a
+  // line of light along the left edge of each, and three or four crumbs of paste dried a little paler.
+  T.yellowcake = () => {
+    const H = field(W, W), r = rng(11142), slump = fbm(11141, W, W, [32, 16, 8], [1.6, 0.8, 0.3]), fine = fbm(11144, W, W, [4, 2], [1, 0.5]);
+    const crumb = lumps(W, 4, 11143, 0.8, 1.6, 0.5), DRIP = mask();
+    for (let i = 0; i < 3; i++) {
+      const x0 = r() * W, y0 = r() * W, len = 12 + r() * 18;
+      run(DRIP, r, x0, y0, len, 1, 0.6 + r() * 0.3, 8);
+    }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const k = crumb(x, y); H.set(x, y, slump(x, y) * 0.9 + DRIP[I(x, y)] * 0.12 + fine(x, y) * 0.08 + (k.h > 0 ? 0.04 + k.h * 0.1 : 0)); }
+    return bake(H, (x, y) => {
+      const k = crumb(x, y), dr = DRIP[I(x, y)];
+      let c = mix([218, 182, 66], [234, 202, 84], clamp01(0.5 + slump(x, y) * 0.6));
+      if (dr) c = mix(c, [200, 152, 36], dr * 0.6);
+      if (dr > 0.25 && DRIP[I(x - 1, y)] < 0.25) c = mix(c, [246, 228, 150], 0.45);
+      if (k.h > 0) c = mix(c, [240, 224, 128], 0.4);
+      return shade(c, 1 + fine(x, y) * 0.04);
+    }, 0.5, { gloss: 0.45, cavity: 0.14 });
+  };
+
+  // Leach pulp in an agitated tank, seen from above: brown ore slurry dragged round by the impeller, the turbulence
+  // streaking it a little lighter and darker; thin soft streaks of cream-brown froth (CO2 off the carbonates in the
+  // acid) dragged along the flow, a few glints on it, a burst crater or two; the wet surface shows as one broad
+  // sheen, not as bumps.
+  T.pulp = () => {
+    const H = field(W, W), warp = fbm(11151, W, W, [64, 32, 16], [9, 5, 2]), stk = aniso(11153, 32, 3), r = rng(11154);
+    const swell = fbm(11155, W, W, [32, 16], [1, 0.5]), turb = fbm(11156, W, W, [16, 8], [1, 0.5]);
+    const ph = (x, y) => (x + y * 2) * 2 * Math.PI / W + warp(x, y) * 0.45;
+    const F = (x, y) => smooth(0.64, 0.78, stk(x + warp(x, y) * 1.2, y + warp(x + 31, y) * 0.3));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, swell(x, y) * 0.6 + F(x, y) * 0.08);
+    const CR = mask(), GL = mask();
+    for (let i = 0; i < 3; i++) {
+      const x = Math.floor(r() * W), y = Math.floor(r() * W), pr = 1 + r() * 0.5;
+      dent(H, x, y, pr, -0.5); dent(H, x, y, pr + 1, 0.2);
+      for (let j = -2; j <= 2; j++) for (let k = -2; k <= 2; k++) if (Math.hypot(j, k) < pr + 1) CR[I(x + j, y + k)] = 1;
+    }
+    for (let n = 0, tries = 0; n < 4 && tries < 400; tries++) { const x = Math.floor(r() * W), y = Math.floor(r() * W); if (F(x, y) > 0.7) { GL[I(x, y)] = 1; n++; } }
+    return bake(H, (x, y) => {
+      const f = F(x, y);
+      let c = mix([86, 64, 42], [120, 92, 62], clamp01(0.5 + Math.sin(ph(x, y)) * 0.06 + turb(x, y) * 0.2));
+      if (CR[I(x, y)]) c = mix(c, [146, 126, 96], 0.3);
+      c = mix(c, [146, 128, 100], 0.6 * f);
+      return c;
+    }, 0.5, { gloss: 0.4, cavity: 0.1, emit: (x, y) => (GL[I(x, y)] ? [214, 204, 184] : null) });
+  };
+
+  // Filament-wound FRP vessel under a green gelcoat (leach tanks, mixer-settlers, ion exchange columns): the sun has
+  // chalked the gelcoat in a broad low veil, and the crossing helical bands of glass roving (8 px wide) faintly
+  // telegraph through everywhere, a slightly darker resin-rich line at each band edge, wandering as winding does;
+  // liquor splashed from the nozzles left two faint yellow-brown stains that ran and faded downwards; a few scuffs and
+  // one pixel chip down to the pale glass.
+  T.frp_green = () => {
+    const H = field(W, W), r = rng(11161), wob = fbm(11162, W, W, [32, 16], [3, 1.2]), wave = fbm(11163, W, W, [32, 16], [0.8, 0.3]);
+    const chalk = fbm(11164, W, W, [64], [1.4]), RUN = mask(), SCUFF = mask(), CHIP = mask();
+    const f8 = (u) => ((u % 8) + 8) % 8, tri = (u) => Math.abs(f8(u) - 4) / 4;
+    const u1 = (x, y) => x + y * 2 + wob(x, y), u2 = (x, y) => x - y * 2 + wob(x + 17, y + 9);
+    const ch = (x, y) => Math.max(0.15, Math.min(0.45, 0.3 + chalk(x, y) * 0.5));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      H.set(x, y, wave(x, y) * 0.6 + (tri(u1(x, y)) + tri(u2(x, y))) * 0.06);
+    }
+    for (let i = 0; i < 2; i++) run(RUN, r, r() * W, r() * W, 16 + r() * 20, 1, 0.15, 8);
+    for (let i = 0; i < 4; i++) {
+      const x0 = r() * W, y0 = r() * W, ang = (r() - 0.5) * 0.8, len = 5 + r() * 8;
+      for (let t = 0; t < len; t++) { const x = x0 + Math.cos(ang) * t, y = y0 + Math.sin(ang) * t; SCUFF[I(x, y)] = Math.sin(Math.PI * t / len); H.add(x, y, -0.08); }
+    }
+    { const x = Math.floor(r() * W), y = Math.floor(r() * W); CHIP[I(x, y)] = 1; H.add(x, y, -0.4); }
+    return bake(H, (x, y) => {
+      const k = I(x, y), a = ch(x, y), seam = Math.min(f8(u1(x, y)), f8(u2(x, y)));
+      let c = mix([72, 112, 86], [114, 136, 120], a * 0.55);
+      if (seam < 1) c = shade(c, 0.95);
+      if (RUN[k]) c = mix(c, [128, 114, 68], RUN[k]);
+      if (SCUFF[k]) c = mix(c, [112, 134, 118], 0.45 * SCUFF[k]);
+      if (CHIP[k] >= 1) c = [150, 162, 144];
+      return c;
+    }, 0.6, { gloss: 0.18, cavity: 0.12 });
+  };
+
+  // Pellet press frame: welded and cast steel filled smooth with putty and enamelled in light machine-tool green;
+  // gentle waves where the filler was sanded, a faint orange peel of the enamel, small chips at the knocks showing the
+  // red-brown GF-021 primer round the dark metal (a short rust run from one), and a short hydraulic oil weep from a
+  // fitting that darkens and glosses the paint.
+  T.fuel_green = () => {
+    const H = field(W, W), r = rng(11171), wave = fbm(11172, W, W, [64, 32, 16], [1.2, 0.8, 0.3]), peel = fbm(11173, W, W, [3, 1.5], [1, 0.6]);
+    const CHIP = mask(), RUST = mask(), OIL = mask();
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) * 0.9 + peel(x, y) * 0.04);
+    for (let i = 0; i < 4; i++) {
+      const cx = r() * W, cy = r() * W, rad = 0.8 + r() * 0.8, ph = [r() * 6, r() * 6], am = [0.2 + r() * 0.2, 0.1 + r() * 0.15];
+      for (let j = -3; j <= 3; j++) for (let k = -3; k <= 3; k++) {
+        const d = Math.hypot(j, k), an = Math.atan2(j, k), rr = rad * (1 + am[0] * Math.sin(2 * an + ph[0]) + am[1] * Math.sin(3 * an + ph[1])), m = I(cx + k, cy + j);
+        if (d < rr) { CHIP[m] = d < rr * 0.5 ? 1 : 0.5; H.add(cx + k, cy + j, -0.35); } else if (d < rr + 0.8) H.add(cx + k, cy + j, 0.12);
+      }
+      if (i === 0) run(RUST, r, cx, cy + rad, 4 + r() * 4, 0, 0.5);
+    }
+    const ox = r() * W, oy = 4 + r() * 10;
+    run(OIL, r, ox, oy, 10, 1, 0.3, 6);
+    for (let j = -3; j <= 3; j++) for (let k = -3; k <= 3; k++) { const d = Math.hypot(j, k), m = I(ox + k, oy + j); if (d < 1.8) OIL[m] = Math.max(OIL[m], 0.35 * (1 - d / 1.8)); }
+    return bake(H, (x, y) => {
+      const k = I(x, y);
+      let c = shade([102, 144, 116], 1 + wave(x, y) * 0.05);
+      if (OIL[k]) c = mix(c, [58, 74, 58], 0.75 * OIL[k]);
+      if (RUST[k]) c = mix(c, [124, 92, 62], 0.4 * RUST[k]);
+      if (CHIP[k] >= 1) c = [88, 86, 84]; else if (CHIP[k]) c = [128, 92, 76];
+      return c;
+    }, 0.55, { gloss: 0.18, cavity: 0.14 });
+  };
+
+  // Fuel rod ends seen end-on in the loading tray and the assembly: a triangular (VVER) lattice at 4 px pitch, 16 rods
+  // across a block; each rod's zircaloy end plug a flat 3 px disc, a bright rim on its top-left side, on some a 1 px
+  // straw or blue weld tint; a 1 px dark gap between the rods.
+  T.rods = () => {
+    const H = field(W, W), r = rng(11181), PX = W / 16, PY = W / 18, R = 1.55, rod = [];
+    for (let j = 0; j < 18; j++) for (let i = 0; i < 16; i++) rod.push({ x: (i + (j % 2) * 0.5) * PX + PX / 2 + 0.5, y: j * PY + PY / 2 + 0.5, v: r(), u: r(), t: r() });
+    const near = (x, y) => {
+      let best = rod[0], bd = 1e9, bx = 0, by = 0;
+      for (const q of rod) {
+        let dx = x + 0.5 - q.x, dy = y + 0.5 - q.y;
+        if (dx > W / 2) dx -= W; if (dx < -W / 2) dx += W;
+        if (dy > W / 2) dy -= W; if (dy < -W / 2) dy += W;
+        const d = Math.hypot(dx, dy);
+        if (d < bd) { bd = d; best = q; bx = dx; by = dy; }
+      }
+      return { q: best, d: bd, dx: bx, dy: by };
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const { d } = near(x, y);
+      H.set(x, y, d < R ? 4 : 2.4);
+    }
+    return bake(H, (x, y) => {
+      const { q, d, dx, dy } = near(x, y);
+      if (d >= R) return [40, 42, 46];
+      let c = mix([158, 160, 162], [184, 186, 186], q.v);
+      if (q.t > 0.9 && d < 0.8) c = q.u < 0.5 ? [190, 170, 120] : [138, 146, 174];
+      return dx + dy < -0.9 ? shade(c, 1.08) : c;
+    }, 0.6, { gloss: 0.2, cavity: 0.1 });
+  };
 
   const MAT = Object.assign({}, PLANT.MAT, {
     mon: { tex: TEX + 'monel', P: 16 }, uo3: { tex: TEX + 'uo3', P: 16 }, uo2: { tex: TEX + 'uo2', P: 16 }, uf4: { tex: TEX + 'uf4', P: 16 },

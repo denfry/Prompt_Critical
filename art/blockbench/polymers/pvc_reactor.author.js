@@ -21,37 +21,123 @@
   const path = require('path');
   const { rng, img, put, get, add, mix, rect, grain, writePng } = PCART;
   const T = {};
+  // ------------------------------------------------------------ painters of the art restyle (4 px per model unit)
+  // PCART.relief carries the height field and the lighting; the helpers below are the marks that machine paint and
+  // sheet metal share: round dents, runs of oil and rust from a bolt or a chip, brush streaks, chipped enamel.
+  const RL = (() => {
+    const { rng } = PCART, { fbm, field, bake, shade } = PCART.relief;
+    const wd = (d, n) => d - n * Math.round(d / n);
+    function dab(F, cx, cy, rad, v) {
+      const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+      for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+        const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+        if (q < 1) F.add(x, y, v * (1 - q * q));
+      }
+    }
+    function smear(F, x, y, len, wid, v, r) {
+      for (let t = 0; t < len; t += 0.7) {
+        const w = wid * (1 - 0.4 * t / len);
+        dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+        if (r() < 0.12) x += (r() - 0.5) * 1.4;
+      }
+    }
+    const streaks = (r, w, h, g, sx) => { const n = PCART.vnoise(r, w / sx, h, g); return (x, y) => n(x / sx, y); };
+    // Paint knocked off in flakes: 2 inside (bare metal), 1 on the rim (primer), 0 on the paint.
+    function chips(W, list, seed) {
+      const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+      return (x, y) => {
+        let k = 0;
+        for (const [cx, cy, s] of list) {
+          const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+          if (d < 1) return 2;
+          if (d < 1.45) k = 1;
+        }
+        return k;
+      };
+    }
+    // Enamel over cast or rolled metal: the faint wave of the filler, orange peel, a few flakes knocked through the
+    // primer with rust bleeding out of the bare metal and running down, oil weeping in dark runs, brush furrows when
+    // o.brush. o: chips (count), oil (runs), rust (0..1), gloss, primer, sand (casting tooth amplitude).
+    function enamel(W, seed, base, o = {}) {
+      const s = W / 64, r = rng(seed), H = field(W, W), R = field(W, W), G = field(W, W);
+      const wave = fbm(seed + 1, W, W, [W / 2, W / 4], [1, 0.5]), peel = fbm(seed + 2, W, W, [W / 8, W / 16], [1, 0.8]);
+      const tint = fbm(seed + 3, W, W, [W / 4, W / 8, W / 16], [1, 0.6, 0.3]), brush = streaks(r, W, W, 2, 8), sand = fbm(seed + 4, W, W, [W / 2], [1]);
+      const fl = [], nch = o.chips == null ? 4 : o.chips;
+      for (let i = 0; i < nch; i++) {
+        const sz = (0.9 + r() * r() * 1.8) * s, cx = r() * W, cy = r() * W;
+        fl.push([cx, cy, sz]);
+        if (o.rust !== 0) { dab(R, cx, cy, sz * 2.2, 0.5); smear(R, cx, cy + sz, (5 + r() * 9) * s, 0.6 + sz * 0.4, 0.9, r); }
+      }
+      for (let i = 0; i < (o.oil || 0); i++) smear(G, r() * W, r() * W, (10 + r() * 18) * s, (1 + r()) * s, 1.1, r);
+      const chip = chips(W, fl, seed + 5), primer = o.primer || [122, 118, 110], bare = [106, 102, 98];
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const k = chip(x, y);
+        H.set(x, y, wave(x, y) * 0.8 + peel(x, y) * 0.18 + (o.brush ? (brush(x, y) - 0.5) * 0.3 : 0) + sand(x, y) * (o.sand || 0) - (k ? 0.8 : 0) - (k === 2 ? 0.3 : 0));
+      }
+      return bake(H, (x, y) => {
+        const k = chip(x, y);
+        let c = k === 2 ? bare : k === 1 ? primer : shade(base, (1 + tint(x, y) * 0.1) * (1 + wave(x, y) * 0.04));
+        const rust = Math.min(1, R.at(x, y));
+        if (rust > 0.05) c = mix2(c, [116, 62, 36], rust * (k === 2 ? 0.6 : 0.4));
+        const g = Math.min(1, G.at(x, y));
+        if (g > 0.05) c = mix2(shade(c, 1 - 0.18 * g), [60, 50, 34], 0.15 * g);
+        return c;
+      }, 0.8, { gloss: o.gloss == null ? 0.2 : o.gloss, cavity: 0.12 });
+    }
+    const mix2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    return { wd, dab, smear, streaks, chips, enamel, mix2 };
+  })();
   const C = [8, 8];
 
-  // Jacket: brushed stainless, weld bands every half block, a faint blue heat tint low down.
+  const { wrap, smooth, fbm, field, bake, shade, cells } = PCART.relief;
+  const { dab, smear, streaks, enamel, mix2, wd } = RL;
+
+  // Jacket: brushed stainless with the weld bands every half block (rows 0 and 32): a rippled bead, the heat tint of
+  // straw and blue to either side of it, brushing along x, a few scratches, a faint blue tint low down.
   T['pvc_reactor/jacket'] = () => {
-    const im = img(32, 32), r = rng(3401);
-    const streak = []; for (let x = 0; x < 32; x++) streak.push((r() - 0.5) * 12);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      let c = add([168, 172, 176], streak[x] + (r() - 0.5) * 6);
-      if (y % 16 === 0) c = [120, 116, 110];
-      if (y % 16 === 1) c = [146, 138, 128];
-      put(im, x, y, c);
+    const W = 64, r = rng(3401), H = field(W, W), S = field(W, W);
+    const brush = streaks(r, W, W, 2, 8), fine = streaks(r, W, W, 1, 4), wave = fbm(3402, W, W, [32, 16], [1, 0.5]), tone = fbm(3403, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+    const bd = (y) => Math.abs(wd(y - 0.5, 32));          // distance of a row from the nearest weld
+    for (let i = 0; i < 9; i++) { const x0 = r() * W, y0 = r() * W, len = 8 + r() * 20; for (let t = 0; t < len; t++) S.add(x0 + t, y0 + t * (r() - 0.5) * 0.05, 1); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = bd(y); let h = wave(x, y) * 0.3 + (brush(x, y) - 0.5) * 0.2 + (fine(x, y) - 0.5) * 0.1 + S.at(x, y) * -0.12;
+      if (d < 2.2) h += (1 - d / 2.2) * 0.9 + Math.sin(x * 1.3 + d * 2) * 0.04 * (1 - d / 2.2);
+      H.set(x, y, h);
     }
-    return im;
+    return bake(H, (x, y) => {
+      const d = bd(y);
+      let c = shade([168, 172, 176], 1 + (brush(x, y) - 0.5) * 0.07 + tone(x, y) * 0.05);
+      if (S.at(x, y)) c = shade(c, 1.08);
+      if (d < 2.2) c = shade([150, 146, 140], 1 + Math.sin(x * 1.3 + d * 2) * 0.03);
+      else if (d < 4.2) c = mix2(c, [176, 150, 98], 0.5 * (1 - (d - 2.2) / 2));
+      else if (d < 6.5) c = mix2(c, [96, 110, 156], 0.3 * (1 - (d - 4.2) / 2.3));
+      return c;
+    }, 0.8, { gloss: 0.45, cavity: 0.1 });
   };
-  // Top head from above: dished end, the weld round the knuckle.
+  // Top head from above (radial): a dished and spun stainless end with faint concentric spinning rings, the circumferential
+  // weld round the knuckle at 0.8 with its heat tint, the sheen falling off towards the rim.
   T['pvc_reactor/head'] = () => {
-    const im = img(32, 32), r = rng(3411);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.hypot(x + 0.5 - 16, y + 0.5 - 16) / 16;
-      let c = add([178, 182, 186], -d * 26 + (r() - 0.5) * 6);
-      if (Math.abs(d - 0.8) < 0.05) c = [124, 118, 112];
-      put(im, x, y, c);
+    const W = 64, r = rng(3411), H = field(W, W), S = field(W, W), tone = fbm(3412, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+    const geo = (x, y) => { const dx = x + 0.5 - 32, dy = y + 0.5 - 32; return { d: Math.hypot(dx, dy) / 32, a: Math.atan2(dy, dx) }; };
+    for (let i = 0; i < 8; i++) { const a = r() * 6.28, d0 = 0.15 + r() * 0.6, len = 0.15 + r() * 0.4; for (let t = 0; t < len; t += 0.01) S.set(32 + Math.cos(a + t) * 32 * d0, 32 + Math.sin(a + t) * 32 * d0, 1); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const { d } = geo(x, y); const wd2 = Math.abs(d - 0.8) * 32;
+      let h = Math.sin(d * 120) * 0.05 + (tone(x, y) - 0.5) * 0.2 - S.at(x, y) * 0.1;
+      if (wd2 < 2.2) h += (1 - wd2 / 2.2) * 0.8 + Math.sin(geo(x, y).a * 60 + wd2 * 2) * 0.1 * (1 - wd2 / 2.2);
+      H.set(x, y, h);
     }
-    return im;
+    return bake(H, (x, y) => {
+      const { d } = geo(x, y), wd2 = Math.abs(d - 0.8) * 32;
+      if (d > 1.02) return [96, 100, 104];
+      let c = shade([178, 182, 186], 1 - d * 0.14 + (tone(x, y) - 0.5) * 0.06);
+      if (S.at(x, y)) c = shade(c, 1.07);
+      if (wd2 < 2.2) c = shade([150, 146, 140], 1 + Math.sin(geo(x, y).a * 60) * 0.06);
+      else if (wd2 < 4.2) c = mix2(c, [176, 150, 98], 0.45 * (1 - (wd2 - 2.2) / 2));
+      return c;
+    }, 0.8, { gloss: 0.45, cavity: 0.1 });
   };
-  // Drive: grey-blue enamel of the gearbox and motor.
-  T['pvc_reactor/drive'] = () => {
-    const im = img(32, 32), r = grain(im, [74, 92, 112], 3421, 3, 5, 8);
-    for (let y = 0; y < 32; y += 4) for (let x = 0; x < 32; x++) put(im, x, y, add(get(im, x, y), -12));
-    return im;
-  };
+  // Drive: grey-blue enamel of the gearbox and motor, over sand-cast iron, oil weeping from the seals.
+  T['pvc_reactor/drive'] = () => enamel(64, 3421, [74, 92, 112], { chips: 3, oil: 5, sand: 0.14, gloss: 0.15 });
 
   const MAT = {
     jk: { tex: 'pvc_reactor/jacket', P: 16 }, drv: { tex: 'pvc_reactor/drive', P: 16 }, yel: { tex: 'pwr_reactor/yellow', P: 8 },
@@ -133,6 +219,12 @@
     paint, ids: Object.keys(BUILDS),
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'polymers', id, BUILDS[id].java),
+    // headless runner (art/tools/pcart_headless.js): realize and save are swapped for its own at call time
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'polymers', id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) { return PCART.realize(root, reactor().merge(agitator(), 0, 0, 0, 'a_'), 'pvc_reactor_preview'); },
   };
 })();

@@ -15,40 +15,355 @@
   const { P, lamp, cabinet, vessel, flange, motor, gauge, ladder, skid } = FUTK;
   const D = 'm3util/', T = {};
 
-  // Finned air-cooled cylinder: horizontal ribs 2 px apart, compressor blue with oily dark roots.
+  const { wrap, smooth, fbm, field, bake, shade, lumps } = PCART.relief;
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const fmod = (v, n) => ((v % n) + n) % n;
+  // A run trickling down from (x0, y0): water under a chip or a bolt, oil from a joint. 1 at the source fading to 0,
+  // wandering sideways a little; kept as the max of all runs in map (W x W, wraps).
+  function trickle(map, W, r, x0, y0, len, wid) {
+    let x = x0;
+    for (let t = 0; t < len; t++) {
+      const f = Math.pow(1 - t / len, 1.4);
+      for (let j = -wid; j <= wid; j++) {
+        const i = wrap(y0 + t, W) * W + wrap(Math.round(x) + j, W), v = f * (1 - Math.abs(j) / (wid + 1));
+        if (v > map[i]) map[i] = v;
+      }
+      if (r() < 0.22) x += r() < 0.5 ? -1 : 1;
+    }
+  }
+  // A paint chip: an irregular flake knocked off to the primer (rim, 1) and the bare steel (middle, 2).
+  function chip(map, W, r, cx, cy, rad) {
+    const p1 = r() * 6.3, p2 = r() * 6.3, a1 = 0.08 + r() * 0.14, a2 = 0.05 + r() * 0.1, n = Math.ceil(rad * 1.5) + 1;
+    for (let y = -n; y <= n; y++) for (let x = -n; x <= n; x++) {
+      const a = Math.atan2(y, x), R = rad * (1 + a1 * Math.sin(3 * a + p1) + a2 * Math.sin(5 * a + p2)), d = Math.hypot(x, y);
+      if (d > R) continue;
+      const i = wrap(cy + y, W) * W + wrap(cx + x, W);
+      map[i] = Math.max(map[i], d < R - 1 ? 2 : 1);
+    }
+  }
+
+  // Finned barrel of the air-cooled compressor cylinder: a sand casting, fins every unit (4 px), painted
+  // compressor blue. The fin edges face the eye (lit upper rim, shaded lower rim), the barrel wall between them sits
+  // back in the shadow of the fin above; dust lies in the corner on top of each fin, oil weeps down from the head
+  // joint and blackens the roots, the paint is knocked off the fin rims in places and three fins have broken edges.
   T.cyl_fins = () => {
-    const im = img(32, 32), r = rng(30101);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add(y % 4 < 2 ? [74, 100, 140] : [34, 44, 60], (r() - 0.5) * 8 + (y % 4 === 0 ? 14 : 0)));
-    return im;
+    const W = 64, r = rng(30101), H = field(W, W), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const thick = fbm(30102, W, W, [32, 16], [1.4, 0.6]), sand = fbm(30103, W, W, [4, 2], [0.5, 0.35]);
+    const wear = fbm(30104, W, W, [16, 4], [1.0, 0.7]), dirt = fbm(30105, W, W, [32, 8], [1, 0.5]);
+    const oil = new Float32Array(W * W), brk = new Uint8Array(W * W), row = new Uint8Array(W * W);
+    // 4 px period: row 0 the lit fin rim, row 1 the fin underside in shade, rows 2-3 the barrel wall in the fin's shadow
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = y & 3, i = I(x, y);
+      row[i] = t;
+      H.set(x, y, (t === 0 ? 1.15 : t === 1 ? 0.95 : t === 2 ? 0.1 : 0) + thick(x, y & ~3) * 0.1 + sand(x, y) * 0.1);
+    }
+    for (let k = 0; k < 3; k++) {                       // broken fin edges: a notch in the rim, darker bare cast iron
+      const j = Math.floor(r() * 16), x0 = Math.floor(r() * W), w = 3 + Math.floor(r() * 4);
+      for (let x = 0; x < w; x++) {
+        const i = I(x0 + x, j * 4), dep = (x === 0 || x === w - 1) ? 0.35 : 0.8;
+        brk[i] = 1; H.set(x0 + x, j * 4, 1.15 - dep + sand(x0 + x, j * 4) * 0.2);
+      }
+    }
+    for (let k = 0; k < 2; k++) trickle(oil, W, r, Math.floor(r() * W), Math.floor(r() * W), 30 + Math.floor(r() * 30), 1);
+    return bake(H, (x, y) => {
+      const i = I(x, y), d = clamp01(0.45 + dirt(x, y) * 0.5), o = oil[i], t = row[i];
+      let c;
+      if (t <= 1) {
+        c = shade([76, 102, 142], (t === 0 ? 1.0 : 0.8) + sand(x, y) * 0.05);
+        if (t === 0 && wear(x, y) > 0.42) c = mix([96, 94, 90], [108, 74, 52], clamp01((wear(x, y) - 0.42) * 2));
+        if (brk[i]) c = mix([86, 80, 74], [104, 70, 48], clamp01(0.3 + wear(x, y)) * 0.4);
+        c = mix(c, [34, 32, 30], o * (t === 0 ? 0.3 : 0.14));  // oil collects on each fin top and steps down fin to fin
+      } else {
+        c = shade([60, 76, 100], t === 2 ? 0.78 : 0.7);
+        if (t === 3) c = mix(c, [124, 116, 100], 0.2 + 0.3 * d);   // dust in the corner under the fin
+        c = mix(c, [24, 24, 24], o * 0.3);
+      }
+      return c;
+    }, 0.35, { cavity: 0.1, gloss: 0.15 });
   };
-  // Polyethylene chemical tank: milky white, a darker liquid band below the level line, moulded ribs.
+
+  // Rotomoulded polyethylene tank of the dosing skid, natural milky PE. The reagent shows through the wall as a
+  // yellower band under a crisp meniscus (row 26; the tanks run y 1.4..12), dried tide marks above it, two moulded
+  // hoop ribs (rows 18 and 49) with dust on their tops, a moulded litre scale, reagent stains dribbled from the fill
+  // lids and floor splashes at the foot. The wall is a little wavy; where it is thicker it looks whiter.
   T.pe_tank = () => {
-    const im = img(32, 32), r = grain(im, [214, 210, 196], 30111, 3, 4, 8);
-    for (let y = 14; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, mix(get(im, x, y), [176, 168, 120], 0.35));
-    for (let x = 0; x < 32; x++) put(im, x, 13, [150, 140, 100]);
-    for (const y of [4, 24]) for (let x = 0; x < 32; x++) { put(im, x, y, add(get(im, x, y), 14)); put(im, x, y + 1, add(get(im, x, y + 1), -16)); }
-    return im;
+    const W = 64, r = rng(30111), H = field(W, W), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const wave = fbm(30112, W, W, [32, 16], [1.0, 0.5]), skin = fbm(30113, W, W, [4, 2], [0.3, 0.2]), age = fbm(30114, W, W, [64, 16], [1, 0.4]);
+    const crust = new Float32Array(W * W), splash = new Float32Array(W * W), dust = new Float32Array(W * W), stain = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) * 0.9);
+    for (const yc of [18, 49]) for (let dy = -3; dy <= 3; dy++) {
+      const p = Math.max(0, 1 - (dy / 3.3) ** 2);
+      for (let x = 0; x < W; x++) { H.add(x, yc + dy, p * 1.0); if (dy < 0) dust[I(x, yc + dy)] = p * (0.6 + 0.4 * wave(x, 0)); }
+    }
+    const scale = new Uint8Array(W * W);             // moulded litre scale: a spine with ticks every 4 px, long every 16
+    for (let y = 13; y <= 43; y++) { H.add(21, y, 0.3); scale[I(21, y)] = 1; }
+    for (let y = 14; y <= 42; y += 4) { const n = (y - 14) % 16 === 0 ? 5 : 3; for (let x = 1; x <= n; x++) { H.add(21 + x, y, 0.3); scale[I(21 + x, y)] = 1; } }
+    for (let k = 0; k < 3; k++) {                     // tide marks where the level stood before
+      const y0 = 24.8 - k * 1.3 - r() * 0.3, ph = r() * 6.3, a = 0.25 + r() * 0.25;
+      for (let x = 0; x < W; x++) { const y = Math.round(y0 + 0.7 * Math.sin(x * Math.PI / 16 + ph)); crust[I(x, y)] = Math.max(crust[I(x, y)], a * (0.6 + 0.4 * Math.sin(x * 0.4 + ph))); }
+    }
+    const run = new Float32Array(W * W);             // reagent dribbled from the fill lids: yellowish stains in the PE
+    trickle(run, W, r, 38, 17, 24, 1); trickle(run, W, r, 44, 17, 14, 0); trickle(run, W, r, 7, 17, 10, 0);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) stain[I(x, y)] = 0.6 * run[I(x, y)] + 0.2 * (run[I(x - 1, y)] + run[I(x + 1, y)]);
+    for (let k = 0; k < 14; k++) {                    // splashes off the floor
+      const cx = r() * W, cy = 52 + r() * 8, rad = 1 + r() * 1.3, a = 0.18 + r() * 0.2;
+      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) {
+        const d = Math.hypot(x, y * 1.4), i = I(cx + x, cy + y);
+        if (d < rad) splash[i] = Math.max(splash[i], a * (1 - d / (rad + 0.8)) * (1 - smooth(58, 63, cy + y)));
+      }
+    }
+    for (let y = 50; y < 62; y++) for (let x = 0; x < W; x++) { const i = I(x, y); splash[i] = Math.max(splash[i], 0.14 * smooth(50, 58, y) * (1 - smooth(58, 63, y)) * clamp01(0.6 + age(x * 3, y) * 1.5)); }
+    return bake(H, (x, y) => {
+      const i = I(x, y), th = clamp01(0.5 + wave(x, y) * 0.45);
+      let c = mix([213, 210, 198], [219, 217, 207], th);
+      const tint = smooth(25, 30, y) * (1 - smooth(58, 63, y));          // the reagent shows through, fading back to dry PE at the foot
+      c = mix(c, [172, 164, 116], tint * (0.26 + (1 - th) * 0.16));
+      c = mix(c, [190, 180, 140], smooth(25, 27, y) * (1 - smooth(27, 30, y)) * 0.12);   // a soft meniscus
+      c = mix(c, [214, 200, 150], clamp01(age(x, y) + 0.3) * 0.22 * (1 - tint * 0.5));
+      if (crust[i]) c = mix(c, [238, 236, 222], crust[i] * 0.4);
+      if (stain[i]) c = mix(c, [190, 172, 112], stain[i] * 0.27);
+      if (scale[i]) c = mix(c, [150, 146, 132], 0.35);
+      if (dust[i]) c = mix(c, [170, 162, 144], dust[i] * 0.3);
+      if (splash[i]) c = mix(c, [128, 118, 100], splash[i]);
+      return c;
+    }, 0.3, { cavity: 0.1, gloss: 0.06 });
   };
-  // Mill shell: dark steel with rows of liner bolt heads and a dust bloom.
+
+  // Ball-tube mill drum (and its hopper, chutes and hoods): heavy rolled plate painted dark grey, a longitudinal shell
+  // weld at row 30, liner bolts in staggered rows every 4 units (hex nuts on washers) holding the liners inside.
+  // Everything under a film of coal dust that lies thicker on the tops of the nuts and washers; wash-down water
+  // leaves rust runs under most washers; the paint is rubbed thin over the high spots of the plate.
   T.mill_shell = () => {
-    const im = img(32, 32), r = grain(im, [70, 72, 74], 30121, 4, 6, 8);
-    for (let y = 2; y < 32; y += 8) for (let x = 2; x < 32; x += 6) { rect(im, x, y, 2, 2, [118, 120, 120]); put(im, x + 1, y + 1, [40, 40, 40]); }
-    for (let k = 0; k < 40; k++) put(im, r() * 32, r() * 32, [48, 46, 44]);
-    return im;
+    const W = 64, r = rng(30121), H = field(W, W), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const plate = fbm(30122, W, W, [32, 16, 8], [0.7, 0.4, 0.2]), dust = fbm(30123, W, W, [32, 8, 4], [1, 0.6, 0.3]);
+    const wob = fbm(30124, W, W, [16], [1.0]);
+    const part = new Uint8Array(W * W), lit = new Float32Array(W * W), nutK = new Uint8Array(W * W), rust = new Float32Array(W * W), weld = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, plate(x, y));
+    for (let x = 0; x < W; x++) {                      // the shell weld between the nut rows at 46 and 62
+      const yc = 54 + wob(x, 0);
+      for (let j = -3; j <= 3; j++) {
+        const yy = Math.round(yc) + j, p = Math.max(0, 1 - ((yy - yc) / 2.8) ** 2);
+        if (p <= 0) continue;
+        H.add(x, yy, p * (0.85 + 0.05 * Math.cos(2 * Math.PI * (x - 0.6 * (yy - yc) ** 2) / 4)));
+        weld[I(x, yy)] = Math.max(weld[I(x, yy)], p);
+      }
+    }
+    const LA = Math.atan2(-1, -1);                     // direction to the light in image coordinates
+    let nut = 0, runs = 0;
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++, nut++) {
+      // flat-topped hex nuts (a 2 x 2 px flat top, six chamfered facets, a 1 px dark outline) on a thin flat washer
+      const bx = Math.round(16 * i + 8 * (j % 2) + 4 + (r() - 0.5) * 1.2), by = Math.round(16 * j + 14 + (r() - 0.5) * 1.2);
+      const kd = r(), kind = kd < 0.5 ? 0 : (kd < 0.85 ? 1 : 2);     // 0 caked with coal dust, 1 clean, 2 freshly re-torqued
+      for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) {
+        const px = bx + x, py = by + y, dx = px + 0.5 - bx, dy = py + 0.5 - by, d = Math.hypot(dx, dy), k = I(px, py);
+        if (d > 3.6) continue;
+        const ang = Math.atan2(dy, dx), sec = fmod(ang, Math.PI / 3) - Math.PI / 6, hexR = 2.4 / Math.cos(sec);
+        if (d >= hexR) { H.set(px, py, plate(px, py) + 0.6); part[k] = 1; nutK[k] = kind; lit[k] = d > 3.1 ? -1 : 0; continue; }   // washer
+        const face = Math.floor(fmod(ang, 2 * Math.PI) / (Math.PI / 3)), fa = (face + 0.5) * Math.PI / 3;
+        nutK[k] = kind;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) <= 1) { H.set(px, py, plate(px, py) + 2.2); part[k] = 3; }
+        else if (d > hexR - 0.7) { H.set(px, py, plate(px, py) + 1.4); part[k] = 4; }
+        else { H.set(px, py, plate(px, py) + 2.0 - 0.7 * (d - 1.4) / (hexR - 2.1)); part[k] = 2; lit[k] = Math.cos(fa - LA); }
+      }
+      // rust is a halo at the washer foot; one or two nuts also run
+      for (let a = 0; a < 16; a++) { const an = a * Math.PI / 8, hx = Math.round(bx + 3.9 * Math.cos(an) - 0.5), hy = Math.round(by + 3.9 * Math.sin(an) - 0.5); rust[I(hx, hy)] = Math.max(rust[I(hx, hy)], kind === 2 ? 0 : 0.25 + 0.2 * (nut % 3) / 2); }
+      if (runs < 2 && (nut === 5 || nut === 12)) { runs++; trickle(rust, W, r, bx, by + 4, 5 + Math.floor(r() * 4), 0); }
+    }
+    return bake(H, (x, y) => {
+      const i = I(x, y), dd = clamp01(0.4 + dust(x, y) * 0.55), pt = part[i], kind = nutK[i];
+      let c = shade([76, 78, 80], 1 + plate(x, y) * 0.05);
+      if (plate(x, y) > 0.45) c = mix(c, [96, 96, 94], clamp01((plate(x, y) - 0.45) * 2) * 0.45);   // paint rubbed thin on the high spots
+      if (weld[i]) c = mix(c, [84, 70, 58], weld[i] * 0.25 * clamp01(0.5 + dust(x * 2, y) * 1.5));
+      let dust_k = 0.42;
+      if (pt) {
+        const bright = kind === 0 ? [74, 72, 70] : kind === 1 ? [108, 106, 102] : [150, 148, 142];
+        if (pt === 1) c = lit[i] < 0 ? mix(c, [58, 58, 56], 0.5) : mix([84, 82, 78], bright, 0.25);
+        else if (pt === 3) c = bright;
+        else if (pt === 2) c = shade(bright, 0.62 + 0.45 * (lit[i] * 0.5 + 0.5));
+        else c = [34, 33, 32];                                           // 1 px dark outline
+        if (pt >= 2) dust_k = kind === 0 ? 0.62 : (kind === 1 ? 0.3 : 0.08);
+        if (kind === 0 && pt >= 2) c = mix(c, [30, 28, 26], 0.45);        // caked flat with black coal dust
+        if (kind === 2 && pt === 4) c = mix(c, [200, 198, 190], 0.35);    // bright edge on the freshly torqued nut
+      }
+      c = mix(c, [36, 34, 32], dd * dust_k);
+      if (rust[i] && pt !== 3) c = mix(c, [110, 68, 42], rust[i] * 0.55);
+      return c;
+    }, 0.5, { cavity: 0.18 });
   };
-  // Girth gear: teeth across the face.
+
+  // Girth gear of the mill: cast steel with spur teeth cut along the axis (rows, 1 unit pitch, module about 20 mm),
+  // run in black open-gear lubricant. The tooth lands are polished bright where the pinion bears (the middle of the
+  // 12 px face, u 2..10), grease fills the roots and squeezes out at both ends of the teeth.
   T.gear = () => {
-    const im = img(16, 16), r = rng(30131);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(x % 3 === 0 ? [60, 60, 58] : [130, 128, 120], (r() - 0.5) * 8));
-    return im;
+    const W = 32, r = rng(30131), H = field(W, W), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const PROF = [0.1, 1.2, 2.1, 1.3], gl = fbm(30132, W, W, [8, 4], [1, 0.6]), pit = new Uint8Array(W * W);
+    const pol = (x) => smooth(0.05, 0.7, Math.cos(2 * Math.PI * Math.min(Math.abs(x - 6), Math.abs(x - 26)) / W));   // the contact band in the middle of every face
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const g = (1 - pol(x)) * clamp01(0.5 + gl(x, y));
+      H.set(x, y, PROF[wrap(y, 4)] + g * (wrap(y, 4) === 0 ? 1.0 : 0.4) + gl(x, y) * 0.2 * (1 - pol(x)));
+    }
+    for (let k = 0; k < 8; k++) {                       // frosted pitting patches, 2-3 px, on the lands
+      const x0 = 3 + Math.floor(r() * 7) + (k & 1) * 20, y0 = 4 * Math.floor(r() * 8) + 2, w = 2 + Math.floor(r() * 2), h = 2 + Math.floor(r() * 2);
+      for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) if (!(u === w - 1 && v === h - 1 && w + h > 4)) { pit[I(x0 + u, y0 + v)] = 1; H.add(x0 + u, y0 + v, -0.2); }
+    }
+    return bake(H, (x, y) => {
+      const t = wrap(y, 4), p = pol(x), g = (1 - p) * clamp01(0.55 + gl(x, y));
+      if (t === 0) return mix([54, 49, 42], [42, 38, 32], g).map((v) => v + (gl(x, y) > 0.35 ? 22 : 0));   // wet grease in the roots, 1 px glints
+      let c = t === 2 ? mix([116, 112, 104], [160, 160, 156], p) : mix([122, 118, 110], [150, 150, 146], p * 0.8);
+      if (t === 2 && p > 0.3) c = mix(c, [176, 175, 168], 0.35 * p);       // thin wet-film highlight on the tooth tip row
+      if (pit[I(x, y)]) c = mix(c, [142, 140, 134], 0.7);
+      return mix(c, [62, 56, 46], g * 0.75);
+    }, 0.55, { cavity: 0.12, gloss: 0.4 });
   };
-  // Heater coil seen through the electric heater's mesh: dull or glowing.
-  T.coil_cold = () => { const im = img(16, 16), r = rng(30141); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, y % 4 < 2 ? add([90, 80, 72], (r() - 0.5) * 8) : [24, 24, 26]); return im; };
-  T.coil_hot = () => { const im = img(16, 16), r = rng(30142); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, y % 4 < 2 ? add([255, 136, 40], (r() - 0.5) * 30) : [60, 20, 10]); return im; };
-  // Dew point indicator: silica gel window, blue when dry, pink when wet.
-  T.gel_dry = () => { const im = img(16, 16), r = rng(30151); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([60, 110, 220], (r() - 0.5) * 50)); return im; };
-  T.gel_wet = () => { const im = img(16, 16), r = rng(30152); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([230, 120, 170], (r() - 0.5) * 50)); return im; };
-  T.air_blue = FUTK.enamel([72, 110, 170], 30161, 3);
+
+  // Heating element of the electric process heater seen through its guard: a helical resistance coil (the front
+  // turns slope down to the right, the back turns slope the other way in the gaps) over a ceramic-fibre back board,
+  // behind a woven wire mesh of 1 unit pitch (over-under weave). Cold: the wire's grey oxide skin with a little
+  // temper colour. Hot (also full-bright): yellow at the core of the wire, orange at its edges, the board and the
+  // mesh wires lit from behind.
+  function coil(hot) {
+    const W = 32, im = img(W, W), board = fbm(30141, W, W, [16, 4], [1, 0.4]), temper = fbm(30144, W, W, [16, 8], [1, 0.5]);
+    const cover = (d, R) => clamp01(R + 0.5 - d);      // antialiased coverage of a wire of half-width R at distance d
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const mx = wrap(x, 4) === 1, my = wrap(y, 4) === 1, cx = Math.floor(x / 4), cy = Math.floor(y / 4);
+      // one continuous helix, 2 px thick, 1 px down per 2 px across; the back turns cross it the other way
+      const s1 = fmod(y + 0.5 - x / 2, 8) - 4, s2 = fmod(y + 0.5 + x / 2, 8) - 4;
+      const d1 = Math.abs(s1) * 0.894, d2 = Math.abs(s2) * 0.894, c1 = cover(d1, 1.0), c2 = cover(d2, 0.8);
+      const n1 = Math.max(-1, Math.min(1, s1 * 0.894)), nz1 = Math.sqrt(1 - n1 * n1), near = Math.min(d1 - 1, d2 - 0.8);
+      let c;
+      // the board behind
+      if (!hot) c = shade([46, 43, 40], (0.8 + board(x, y) * 0.2) * (s1 > 0 && d1 < 2.4 ? 0.8 : 1));
+      else c = mix([104, 34, 12], [212, 76, 20], clamp01(Math.exp(-Math.max(0, near) / 1.2) * (0.85 + board(x, y) * 0.25)));
+      if (c2 > 0) {
+        const nb = Math.max(-1, Math.min(1, s2 * 0.894)), nzb = Math.sqrt(1 - nb * nb), lb = Math.max(0, -nb * 0.62 + nzb * 0.78);
+        const cb = hot ? mix([150, 42, 10], [236, 128, 44], Math.pow(nzb, 1.4) * 0.9) : shade([84, 78, 72], 0.4 + 0.6 * lb);
+        c = mix(c, cb, c2 * 0.9);
+      }
+      if (c1 > 0) {
+        const lt = Math.max(0, -n1 * 0.62 + nz1 * 0.78);
+        const cw = hot ? mix([222, 80, 16], [255, 214, 118], Math.pow(nz1, 1.6) * (0.9 + temper(x, y) * 0.15))
+          : shade(mix([112, 106, 100], [132, 114, 84], clamp01(temper(x, y) + 0.3) * 0.6), 0.5 + 0.8 * lt);
+        c = mix(c, cw, c1);
+      }
+      if (mx || my) {                                  // the mesh in front: dark silhouettes, 1 px over-under weave
+        const vert = mx && my ? ((cx + cy) & 1) === 0 : mx;
+        const lift = vert ? Math.cos(Math.PI * ((y - 1) / 4 + cx)) : -Math.cos(Math.PI * ((x - 1) / 4 + cy));
+        if (!hot) c = shade([90, 90, 87], (vert ? 0.86 : 1.0) * (0.74 + 0.26 * lift));
+        else c = mix([58, 28, 16], [170, 72, 26], clamp01(Math.exp(-Math.max(0, d1 - 1) / 1.0) * 0.6 * (0.6 + 0.4 * lift)));
+      }
+      put(im, x, y, c);
+    }
+    return im;
+  }
+  T.coil_cold = () => coil(false);
+  T.coil_hot = () => coil(true);
+
+  // Dew point indicator of the dryer: a sight glass packed with silica gel beads (cobalt chloride indicator), deep
+  // blue while the air is dry, pink once it is wet. Glassy round beads 3..5 px packed against the glass, lit from the
+  // top left with a specular spark and light passing through to their lower right rim; the gaps between them look
+  // into the deeper, darker pack; a few beads paler. The glass throws a soft diagonal reflection over the window (the
+  // indicator shows px 0..6 x 6..13 of the tile); wet glass fogs a little and carries condensate drops.
+  function gel(wet) {
+    const W = 32, r = rng(wet ? 30152 : 30151), beads = [], L = PCART.relief.LIGHT, im = img(W, W);
+    const dw = (a, b) => { const d = Math.abs(a - b); return Math.min(d, W - d); };
+    for (let k = 0; k < 30000 && beads.length < 500; k++) {   // fine grain, 0.7..1.1 px radius
+      const x = r() * W, y = r() * W, rad = 0.7 + r() * 0.4;
+      if (beads.every((b) => Math.hypot(dw(b.x, x), dw(b.y, y)) > (b.rad + rad) * 0.84)) beads.push({ x, y, rad, v: r(), u: r(), g: r(), z: r() * 0.4 });
+    }
+    const owner = new Array(W * W).fill(null);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let best = null, bz = -1, bdx = 0, bdy = 0;
+      for (const b of beads) {
+        let dx = x + 0.5 - b.x, dy = y + 0.5 - b.y;
+        if (dx > W / 2) dx -= W; if (dx < -W / 2) dx += W;
+        if (dy > W / 2) dy -= W; if (dy < -W / 2) dy += W;
+        const q = b.rad * b.rad - dx * dx - dy * dy;
+        if (q <= 0) continue;
+        const z = Math.sqrt(q) + b.z;
+        if (z > bz) { bz = z; best = b; bdx = dx; bdy = dy; }
+      }
+      if (!best) { put(im, x, y, wet ? [150, 80, 114] : [34, 52, 130]); continue; }
+      owner[y * W + x] = best;
+      const b = best, n = [bdx / b.rad, bdy / b.rad, Math.max(0, bz - b.z) / b.rad];
+      let col = wet ? mix([228, 104, 156], [255, 170, 204], b.v) : mix([56, 110, 238], [110, 170, 255], b.v);
+      if (b.u < 0.08) col = wet ? [206, 88, 142] : [120, 110, 210];
+      const diff = Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]), back = Math.max(0, -(n[0] * L[0] + n[1] * L[1]));
+      put(im, x, y, shade(col, 0.6 + 0.6 * diff + 0.25 * back * back));
+    }
+    for (const b of beads) {                          // about one bead in three carries a 1 px spark on its top left
+      if (b.g > 0.33) continue;
+      const gx = Math.floor(wrap(b.x - 0.4 * b.rad, W)), gy = Math.floor(wrap(b.y - 0.4 * b.rad, W));
+      if (owner[gy * W + gx] === b) put(im, gx, gy, mix(get(im, gx, gy), [246, 248, 255], 0.75));
+    }
+    const amp = wet ? 0.2 : 0.4;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const g = wrap(x + y, W), a = amp * (0.75 * smooth(0, 1, Math.max(0, 1 - Math.abs(g - 11) / 2.6)) + 0.4 * Math.max(0, 1 - Math.abs(g - 16) / 1.2));
+      let px = get(im, x, y);
+      if (wet) px = mix(px, [236, 226, 232], 0.1);
+      if (a > 0) px = mix(px, [236, 242, 248], Math.min(0.5, a));
+      put(im, x, y, px);
+    }
+    if (wet) for (const [x, y] of [[1, 8], [4, 11]]) {   // condensate on the inside of the glass: two drops
+      put(im, x, y, mix(get(im, x, y), [250, 244, 248], 0.6)); put(im, x, y + 1, mix(get(im, x, y + 1), [120, 60, 90], 0.3));
+    }
+    return im;
+  }
+  T.gel_dry = () => gel(false);
+  T.gel_wet = () => gel(true);
+
+  // Air receiver and dryer towers: welded pressure vessels in blue enamel (instrument air) over a red-brown primer.
+  // A slight orange peel and the waviness of the rolled plate under a satin coat, a girth weld at row 40 with its
+  // ripples showing through the paint, a few chips knocked to the primer and the steel with rust bleeding down from
+  // them as soft stains, rust at a couple of points along the weld toe, faded patches and soft grime.
+  T.air_blue = () => {
+    const W = 64, r = rng(30161), H = field(W, W), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const wav = fbm(30162, W, W, [32, 16], [0.8, 0.4]), peel = fbm(30163, W, W, [4, 2], [0.16, 0.1]);
+    const fade = fbm(30164, W, W, [32, 16], [1, 0.5]), grime = fbm(30165, W, W, [16, 8], [1, 0.5]), wob = fbm(30166, W, W, [32], [1.2]);
+    const chips = new Uint8Array(W * W), rust = new Float32Array(W * W), weld = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wav(x, y) + peel(x, y) * 0.03);
+    for (let x = 0; x < W; x++) {
+      const yc = 40 + wob(x, 0);
+      for (let j = -3; j <= 3; j++) {
+        const yy = Math.round(yc) + j, p = Math.max(0, 1 - ((yy - yc) / 2.9) ** 2);
+        if (p <= 0) continue;
+        H.add(x, yy, p * (0.35 + 0.03 * Math.cos(2 * Math.PI * (x - 0.6 * (yy - yc) ** 2) / 4)));
+        weld[I(x, yy)] = Math.max(weld[I(x, yy)], p);
+      }
+    }
+    const run = new Float32Array(W * W);
+    // paint chips: mostly 1-2 px pinpoints, two at 3-4 px, biased toward the weld toe and low on the shell; about half
+    // of them bleed an orange-brown streak that widens and fades
+    const bleed = (x0, y0, len) => {
+      let x = x0;
+      for (let t = 0; t < len; t++) {
+        const f = Math.pow(1 - t / len, 1.2), w = t < len * 0.25 ? 0 : 1;
+        for (let j = -w; j <= w; j++) { const i = I(x + j, y0 + t), v = f * (j ? 0.6 : 1); if (v > run[i]) run[i] = v; }
+        if (r() < 0.25) x += r() < 0.5 ? -1 : 1;
+      }
+    };
+    for (let k = 0; k < 14; k++) {
+      const big = k < 2, rad = big ? 1.7 + r() * 0.3 : 0.6 + r() * 0.7;
+      const cx = Math.floor(r() * W), cy = k % 3 === 2 ? 48 + Math.floor(r() * 14) : 36 + Math.floor(r() * 11);
+      if (rad < 1.3) { chips[I(cx, cy)] = 2; if (rad > 0.95) chips[I(cx + 1, cy)] = 2; } else chip(chips, W, r, cx, cy, rad);
+      if (k % 2 === 0) bleed(cx, cy + 1, 8 + Math.floor(r() * 13));
+    }
+    for (let k = 0; k < 3; k++) bleed(Math.floor(r() * W), 42, 5 + Math.floor(r() * 7));
+    for (let i = 0; i < W * W; i++) rust[i] = run[i];
+    for (let i = 0; i < W * W; i++) if (chips[i]) H.a[i] -= 0.5;
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = [72, 110, 170];
+      c = mix(c, [118, 140, 172], clamp01(fade(x, y) * 0.9) * 0.4);
+      c = mix(c, [48, 54, 62], clamp01(grime(x, y) + 0.1) * 0.22);
+      if (weld[i] > 0.6) c = shade(c, 1.04);
+      const top = 40 + wob(x, 0) - y;                  // dust on the upper side of the weld bead
+      if (top > 0.6 && top < 2.6) c = mix(c, [128, 126, 118], 0.08 * clamp01(0.5 + grime(x * 2, y)));
+      if (chips[i] === 1) c = [112, 74, 60];
+      else if (chips[i] === 2) c = mix([96, 92, 88], [98, 62, 42], 0.6);
+      if (rust[i] && !chips[i]) c = mix(c, [140, 84, 46], Math.min(0.5, rust[i] * 0.6));
+      return c;
+    }, 0.6, { cavity: 0.1, gloss: 0.22 });
+  };
 
   const MATX = {
     cfin: { tex: D + 'cyl_fins', P: 16 }, pe: { tex: D + 'pe_tank', P: 16 }, mshell: { tex: D + 'mill_shell', P: 16 },

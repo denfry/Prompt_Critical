@@ -20,36 +20,102 @@
   const T = {};
   const LX = [3.75, 12.25], LZ = 9;   // leg centres
 
-  // Shield paint, yellow under coal and roof dust; the top faces of the tile darker with settled dust.
-  T.paint = () => {
-    const im = img(32, 32), r = grain(im, [206, 168, 40], 1201, 3, 6, 8);
-    const streak = []; for (let x = 0; x < 32; x++) streak.push(r() < 0.3 ? 0.1 + r() * 0.14 : r() * 0.05);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const i = (y * 32 + x) * 4, c = [im.d[i], im.d[i + 1], im.d[i + 2]];
-      let out = mix(c, [52, 48, 40], 0.16 + streak[x] + Math.max(0, (y - 20) / 12) * 0.2);
-      if (r() < 0.015) out = [118, 110, 96];
-      put(im, x, y, out);
+  // ---- relief painters of the art restyle (4 px per model unit, lit from the top left, see PCART.relief)
+  const { wrap, smooth, fbm, field, bake, shade } = PCART.relief;
+  const dialPng = (opt) => {
+    // Round gauge on a 64 px UV square: pressed-steel bezel, matt white dial, black ticks, red zone, tapered needle.
+    const W = 64, C = 32, im = img(W, W), r = rng(opt.seed), pitting = PCART.vnoise(r, W, W, 5);
+    const vig = (x, y) => Math.max(0, Math.hypot(x + 0.5 - C, y + 0.5 - C) / 27);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dx = x + 0.5 - C, dy = y + 0.5 - C, d = Math.hypot(dx, dy);
+      let c;
+      if (d > 29.2) c = [58, 61, 63];
+      else if (d > 27.2) { const k = 0.8 + 0.4 * Math.max(-1, Math.min(1, (-dx - dy) / 40)); c = shade([74, 76, 78], k); if (d > 28.4) c = shade(c, 0.6); }
+      else if (d > 26.2) c = [24, 24, 24];
+      else {
+        // paper dial, slightly yellowed toward the rim, a little stain under the hub from the bearing oil
+        c = mix([232, 227, 210], [208, 198, 172], Math.pow(vig(x, y), 3) * 0.7);
+        c = add(c, (pitting(x, y) - 0.5) * 7);
+      }
+      put(im, x, y, c);
     }
-    return im;
-  };
-  // Hydraulic hose, black rubber with a yellow lay line.
-  T.hose = () => { const im = img(32, 32); grain(im, [30, 30, 32], 1211, 3, 4, 8); for (let y = 0; y < 32; y += 8) rect(im, 0, y, 32, 1, [170, 140, 40]); return im; };
-  // Leg pressure gauge, 0..60 MPa; red sector from the yield setting, needle at a set load.
-  T.gauge = () => {
-    const im = img(32, 32), r = rng(1221), C = 16;
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.hypot(x + 0.5 - C, y + 0.5 - C);
-      put(im, x, y, d > 14.6 ? [60, 62, 64] : d > 13.6 ? [30, 30, 30] : add([228, 222, 204], (r() - 0.5) * 5));
-    }
-    const ray = (f, r0, r1, col) => {
+    const ray = (f, r0, r1, col, wide) => {
       const a = (225 - f * 270) * Math.PI / 180;
-      for (let s = r0; s <= r1; s += 0.35) put(im, C - 0.5 + s * Math.cos(a), C - 0.5 - s * Math.sin(a), col);
+      for (let s = r0; s <= r1; s += 0.2) {
+        const px = C - 0.5 + s * Math.cos(a), py = C - 0.5 - s * Math.sin(a);
+        for (let j = 0; j < wide; j++) put(im, px + (j - (wide - 1) / 2) * -Math.sin(a), py + (j - (wide - 1) / 2) * -Math.cos(a), col);
+      }
     };
-    for (let k = 0; k <= 12; k++) ray(k / 12, k % 2 ? 12 : 10.8, 12.9, [40, 38, 36]);
-    for (let f = 0.72; f <= 1; f += 0.02) ray(f, 11.6, 12.9, [196, 34, 28]);
-    ray(0.55, 0, 10, [30, 28, 26]);
+    // red zone as a printed arc band
+    for (let f = opt.red; f <= 1.0001; f += 0.004) for (let rr = 21.6; rr <= 24; rr += 0.3) ray(f, rr, rr + 0.3, [182, 40, 34], 1);
+    for (let k = 0; k <= opt.n; k++) ray(k / opt.n, k % 2 ? 20.5 : 18.5, 24.2, [34, 32, 30], k % 2 ? 1 : 2);
+    for (let k = 0; k < opt.n * 4; k++) if (k % 4) ray(k / (opt.n * 4), 22.6, 24.2, [58, 54, 50], 1);
+    // needle: shadow first (offset down-right), then the tapered blade with its counterweight tail
+    const needle = (col, ox, oy) => {
+      const a = (225 - opt.at * 270) * Math.PI / 180;
+      for (let s = -6; s <= 21; s += 0.2) {
+        const wd = s < 0 ? 1.8 : 1.6 * (1 - s / 24);
+        for (let j = -wd; j <= wd; j += 0.4) put(im, C - 0.5 + ox + s * Math.cos(a) - j * Math.sin(a), C - 0.5 + oy - s * Math.sin(a) - j * Math.cos(a), col);
+      }
+    };
+    needle([150, 142, 126], 1.2, 1.4); needle([28, 26, 24], 0, 0);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x + 0.5 - C, y + 0.5 - C);
+      if (d < 3.4) put(im, x, y, d > 2.6 ? [30, 30, 30] : shade([150, 148, 142], 1.1 - d * 0.1));
+    }
+    // glass: soft white reflection in the upper left, a faint scratch
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dx = x + 0.5 - C, dy = y + 0.5 - C, d = Math.hypot(dx, dy);
+      if (d >= 26.2) continue;
+      const g = smooth(0.15, 0.55, (-dx - dy) / 36 - d / 90) * 0.1;
+      if (g > 0) { const i = (y * W + x) * 4; put(im, x, y, mix([im.d[i], im.d[i + 1], im.d[i + 2]], [255, 255, 255], g)); }
+    }
     return im;
   };
+
+  // Shield paint: yellow enamel over rolled plate, orange peel in the coat, chips at the knocks with bare steel and a
+  // rust bleed running down from each, coal dust that settles in the lower half and streaks down.
+  T.paint = () => {
+    const W = 64, r = rng(1201), H = field(W, W), M = new Float32Array(W * W), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const peel = fbm(1202, W, W, [32, 16, 8, 4], [0.5, 0.4, 0.3, 0.22]), rolled = PCART.vnoise(r, W, 1, 6), dust = PCART.vnoise(r, W, W, 16), dust2 = PCART.vnoise(r, W, 1, 9);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y));
+    for (let i = 0; i < 12; i++) {
+      const cx = r() * W, cy = r() * W, pr = 1 + r() * 2.2, rust = 3 + Math.floor(r() * 9);
+      for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) {
+        const d = Math.hypot(x + (r() - 0.5) * 0.6, y); if (d > pr) continue;
+        M[I(cx + x, cy + y)] = 1; H.add(cx + x, cy + y, -0.45 + d * 0.15);
+      }
+      for (let t = 1; t <= rust; t++) if (M[I(cx, cy + pr + t)] === 0) M[I(cx + (t > 4 ? Math.round(Math.sin(i) * 0.7) : 0), cy + pr + t)] = 2 - t / (rust + 2) * 0.6;
+    }
+    const fine = fbm(1203, W, W, [3, 2], [0.06, 0.05]);
+    return bake(H, (x, y) => {
+      let c = mix([212, 170, 42], [198, 150, 34], Math.max(0, Math.min(1, 0.5 + peel(x, y))));
+      c = shade(c, 1 + fine(x, y));
+      const m = M[I(x, y)];
+      if (m === 1) c = mix([150, 146, 138], [122, 118, 112], rolled(x, 0));
+      else if (m > 1) c = mix(c, [128, 70, 34], 0.78 * (m - 1));
+      const dd = smooth(26, 62, y) * (0.5 + 0.7 * dust(x, y)) * (0.55 + 0.6 * dust2(x, 0));
+      return mix(c, [58, 52, 44], Math.min(0.62, 0.14 + dd * 0.5));
+    }, 0.5);
+  };
+  // Hydraulic hose: black rubber with a faint mould seam, a worn yellow lay line, scuffs and dust.
+  T.hose = () => {
+    const W = 64, r = rng(1211), H = field(W, W), L = new Uint8Array(W * W);
+    const skin = fbm(1212, W, W, [16, 6, 2], [0.5, 0.3, 0.2]), wear = PCART.vnoise(r, W, W, 7), scuff = PCART.vnoise(r, W, W, 3);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, skin(x, y));
+    for (let y = 8; y < W; y += 16) for (let x = 0; x < W; x++) {
+      if (wear(x, y) > 0.72) continue;
+      for (let j = 0; j < 2; j++) { L[wrap(y + j, W) * W + x] = 1; H.add(x, y + j, 0.35); }
+    }
+    for (let x = 0; x < W; x++) { H.add(x, 0, 0.5); H.add(x, 1, 0.2); }
+    return bake(H, (x, y) => {
+      let c = mix([34, 33, 34], [48, 46, 46], smooth(0.55, 0.9, scuff(x, y)));
+      if (L[wrap(y, W) * W + x]) c = mix([176, 146, 42], [120, 100, 36], wear(x, y));
+      return mix(c, [78, 72, 62], 0.12 * smooth(0.4, 0.8, wear(x + 20, y + 9)));
+    }, 0.5);
+  };
+  // Leg pressure gauge, 0..60 MPa; red sector from the yield setting, needle at a set load.
+  T.gauge = () => dialPng({ seed: 1221, n: 12, red: 0.72, at: 0.55 });
 
   const MAT = {
     yp: { tex: 'powered_roof_support/paint', P: 16 }, hs: { tex: 'powered_roof_support/hose', P: 16 },
@@ -146,7 +212,13 @@
   window.PRS = {
     paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
-    exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
+    ids: Object.keys(BUILDS),
+    // synchronous so the headless runner (which swaps PCART.realize/save) can drive it
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'mining', id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) {
       return PCART.realize(root, section().merge(legs(), 0, 0, 0, 'lg_'), 'powered_roof_support_preview');
     },

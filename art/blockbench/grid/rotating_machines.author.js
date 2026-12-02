@@ -18,55 +18,168 @@
 (function () {
   const path = require('path');
   const { rng, img, put, add, mix, rect, grain, writePng } = PCART;
+  const { smooth, cells, fbm, field, blurred, bake, shade } = PCART.relief;
   const T = {};
 
-  // Generator enamel: Elektrosila dark green, oil-darkened low down.
-  T['shaft_generator/enamel'] = () => {
-    const im = img(32, 32), r = grain(im, [52, 82, 64], 2401, 3, 4, 8);
-    for (let y = 22; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const i = (y * 32 + x) * 4; put(im, x, y, mix([im.d[i], im.d[i + 1], im.d[i + 2]], [30, 36, 32], (y - 22) / 20));
+  // ---------------------------------------------------------------- relief painting (art restyle, 4 px per unit)
+  // Height field plus albedo, lit from the top left and baked in (PCART.relief). A tiled texture of period 16 units is
+  // 64 px; the dials and doors mapped whole keep their layout at twice the old 32 px coordinates.
+  const wd = (d, n) => d - n * Math.round(d / n);
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
     }
-    return im;
-  };
-  // Stator core seen through the frame: laminations with dark ventilating ducts every 4 px.
+  }
+  // What water carries down from (x, y): rust, dirt or oil in a soft run that narrows, wanders and fades over len px.
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // Paint knocked off in flakes [x, y, size]: 2 inside (bare metal), 1 on the torn rim (primer), 0 on the paint.
+  function chips(W, list, seed) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    return (x, y) => {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) return 2;
+        if (d < 1.45) k = 1;
+      }
+      return k;
+    };
+  }
+  // A soft straight mark (scuff, scratch) into a mask.
+  function stroke(F, x0, y0, a, len, wid, v) {
+    for (let t = 0; t < len; t += 0.5) dab(F, x0 + Math.cos(a) * t, y0 + Math.sin(a) * t, wid, v * Math.sin(Math.PI * (t + 0.5) / (len + 1)));
+  }
+  // Enamel over sheet steel: the faint wave of the sheet under the coat, knocks chipped through the red-brown primer
+  // to the steel, and what the place leaves on it: rust bled from the chips and run down (outdoors), rain dirt in
+  // streaks, oil weeping in dark runs, greasy finger marks, boot and trolley scuffs, paint chalked by the sun.
+  function enamel(o) {
+    const W = o.W || 64, r = rng(o.seed), H = field(W, W), R = field(W, W), O = field(W, W), D = field(W, W), S = field(W, W), K = field(W, W);
+    const wave = fbm(o.seed + 1, W, W, [32, 16], [1, 0.5]), peel = fbm(o.seed + 2, W, W, [4, 2], [1, 0.6]);
+    const tone = fbm(o.seed + 3, W, W, [32, 16, 8], [1, 0.5, 0.25]);
+    const flakes = [];
+    for (const s of o.chips || []) {
+      const cx = r() * W, cy = r() * W;
+      flakes.push([cx, cy, s]);
+      if (o.rust) { dab(R, cx, cy, s * 1.9, 0.45 * o.rust); smear(R, cx, cy + s, (4 + r() * 10) * o.rust, 0.5 + s * 0.35, 0.9 * o.rust, r); }
+    }
+    const chip = chips(W, flakes, o.seed + 4);
+    for (let i = 0; i < (o.runs || 0); i++) smear(D, r() * W, r() * W, 16 + r() * 34, 0.7 + r() * 1.3, 0.7, r);
+    for (let i = 0; i < (o.oil || 0); i++) smear(O, r() * W, r() * W, 8 + r() * 18, 1.6 + r() * 1.6, 1.1, r);
+    for (let k = 0; k < (o.smudge || 0); k++) { const cx = r() * W, cy = r() * W; for (let i = 0; i < 4; i++) dab(S, cx + (r() - 0.5) * 9, cy + (r() - 0.5) * 6, 1.3 + r() * 0.9, 0.5); }
+    for (let k = 0; k < (o.scuffs || 0); k++) stroke(K, r() * W, r() * W, (r() - 0.5) * 0.7 + (r() < 0.5 ? 0 : Math.PI), 5 + r() * 10, 0.8, 0.7);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = chip(x, y);
+      H.set(x, y, wave(x, y) * (o.wave || 0.8) + peel(x, y) * 0.12 - (k ? 0.5 : 0) - (k === 2 ? 0.3 : 0) + Math.min(1, O.at(x, y)) * 0.12 + (o.hfn ? o.hfn(x, y, k) : 0));
+    }
+    return bake(H, (x, y) => {
+      const k = chip(x, y);
+      let c = k === 2 ? (o.metal || [100, 98, 96]) : k === 1 ? [122, 64, 46] : shade(o.base, 1 + tone(x, y) * (o.mottle || 0.05));
+      if (!k && o.chalk) c = mix(c, o.chalkTo || [214, 212, 204], o.chalk * smooth(-0.2, 0.5, tone(x, y)));
+      const d = Math.min(1, D.at(x, y)); if (d > 0.02) c = mix(c, o.dirt || [104, 96, 82], d * 0.32);
+      const s = Math.min(1, S.at(x, y)); if (s > 0.02) c = shade(c, 1 - s * 0.1);
+      const kk = Math.min(1, K.at(x, y)); if (kk > 0.02) c = mix(c, o.scuffCol || [74, 72, 70], kk * 0.45);
+      const oo = Math.min(1, O.at(x, y)); if (oo > 0.02) c = mix(shade(c, 1 - 0.25 * oo), [62, 52, 36], 0.2 * oo);
+      const rr = Math.min(1, R.at(x, y)); if (rr > 0.04) c = mix(c, [122, 68, 40], rr * (k === 2 ? 0.85 : 0.55));
+      if (o.cfn) c = o.cfn(x, y, c, k);
+      return c;
+    }, o.k || 0.8, { gloss: o.gloss == null ? 0.15 : o.gloss, cavity: 0.12 });
+  }
+
+  // Generator enamel: Elektrosila dark green over cast and rolled steel, oil-darkened low down (the bottom of each tile
+  // is the foot of the frame: oil weeps down it and mixes with dust), hand marks, a knock or two at the feet.
+  T['shaft_generator/enamel'] = () => enamel({ seed: 2401, base: [52, 82, 64], chips: [1, 0.8], rust: 0.2, runs: 3, oil: 3, smudge: 1, wave: 0.9, mottle: 0.05, metal: [104, 100, 94],
+    cfn: (x, y, c) => (y > 44 ? mix(c, [30, 36, 32], Math.min(0.75, (y - 44) / 26)) : c) });
+  // Stator core seen through the frame: packets of laminations separated by radial ventilating ducts (dark slots every
+  // 8 px, 2 px wide) with the bright edges of the spacer fingers across them.
   T['shaft_generator/ducts'] = () => {
-    const im = img(32, 32), r = grain(im, [52, 82, 64], 2411, 3, 4, 8);
-    for (let x = 2; x < 32; x += 4) rect(im, x, 3, 1, 26, [26, 40, 32]);
-    return im;
+    const duct = (x, y) => y >= 6 && y < 58 && wd(x - 4, 8) >= -1 && wd(x - 4, 8) < 1 && x % 8 >= 3 && x % 8 < 5;
+    const finger = (x, y) => duct(x, y) && y % 12 < 3;
+    return enamel({ seed: 2411, base: [52, 82, 64], chips: [0.7], wave: 0.5, mottle: 0.04, oil: 1,
+      hfn: (x, y) => (duct(x, y) ? (finger(x, y) ? -0.2 : -0.9) : 0) + (y >= 6 && y < 58 && x % 8 === 2 ? 0.12 : 0),
+      cfn: (x, y, c) => (finger(x, y) ? [88, 96, 90] : duct(x, y) ? [20, 28, 24] : c) });
   };
-  // End shield: six spokes and a hub, open between them (transparent), rim round the edge.
+  // End shield: cast iron ring, hub and six spokes with open windows between them (cutout), painted the frame's green;
+  // the rim is raised, the spokes taper into the hub with a fillet, the casting has the tooth of its sand, and a few
+  // chips and a rust bloom show at the rim.
   T['shaft_generator/shield'] = () => {
-    const im = img(32, 32), r = rng(2421);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const dx = x + 0.5 - 16, dy = y + 0.5 - 16, d = Math.hypot(dx, dy) / 16, a = Math.atan2(dy, dx);
-      const spoke = Math.abs(Math.sin(a * 3)) < 0.22;
-      if (d > 1) continue;
-      if (d > 0.82 || d < 0.32 || spoke) put(im, x, y, add(d > 0.82 ? [46, 74, 58] : [56, 86, 68], (r() - 0.5) * 8));
+    const W = 64, H = field(W, W), fine = fbm(2422, W, W, [4, 2, 1], [1, 0.6, 0.3]), tone = fbm(2423, W, W, [16, 8], [1, 0.5]), r = rng(2424);
+    const info = (x, y) => {
+      const dx = x + 0.5 - 32, dy = y + 0.5 - 32, d = Math.hypot(dx, dy) / 32, a = Math.atan2(dy, dx), sp = Math.abs(Math.sin(a * 3)) < 0.22;
+      return { d, solid: d <= 1 && (d > 0.82 || d < 0.32 || sp), sp };
+    };
+    const chp = chips(W, [[10, 30, 1.4], [52, 20, 1.1]], 2425);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const p = info(x, y);
+      H.set(x, y, p.solid ? 0.6 + fine(x, y) * 0.5 + (p.d > 0.9 ? 0.4 : p.d < 0.32 ? 0.5 : 0) - (chp(x, y) ? 0.3 : 0) : -1.5);
     }
+    const im = bake(H, (x, y) => {
+      const p = info(x, y), k = chp(x, y);
+      if (k === 2) return [104, 96, 88];
+      let c = shade(p.d > 0.82 ? [46, 74, 58] : [56, 86, 68], 1 + tone(x, y) * 0.12);
+      if (k === 1) c = [102, 58, 44];
+      return c;
+    }, 0.9, { cavity: 0.12 });
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) if (!info(x, y).solid) im.d[(y * W + x) * 4 + 3] = 0;
     return im;
   };
-  // Copper: leads and the rotor's fan blades.
-  T['shaft_generator/copper'] = () => { const im = img(16, 16); grain(im, [186, 110, 60], 2431, 6, 8, 4); return im; };
-  // Rotor: salient poles with field coils, dark varnish.
+  // Copper for the leads and the fan blades: drawn and rolled copper, bright along the draw, fine long scratches, a
+  // brown tarnish in the lee of the blades and where fingers have been.
+  T['shaft_generator/copper'] = () => {
+    const W = 64, H = field(W, W), draw = fbm(2431, 16, W, [8, 4, 2], [1, 0.6, 0.4]), tarn = fbm(2432, W, W, [16, 8, 4], [1, 0.6, 0.4]), soft = fbm(2433, W, W, [32, 16], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, draw(x / 4, y) * 0.2 + soft(x, y) * 0.3);
+    return bake(H, (x, y) => {
+      let c = shade([188, 112, 62], 1 + draw(x / 4, y) * 0.22 + soft(x, y) * 0.1);
+      return mix(c, [122, 70, 44], smooth(0.2, 0.5, tarn(x, y)) * 0.28);
+    }, 0.7, { gloss: 0.3, cavity: 0.08 });
+  };
+  // Rotor: salient poles with their field coils, dark varnish over the laminated pole body; every 16 px a band of the
+  // copper strip wound edge-on, 6 px wide, its turns every 2 px with varnish between and a brighter crown.
   T['shaft_generator/rotor'] = () => {
-    const im = img(32, 32), r = grain(im, [60, 52, 44], 2441, 4, 5, 8);
-    for (let y = 0; y < 32; y += 8) rect(im, 0, y, 32, 3, [150, 90, 50]);
-    return im;
+    const W = 64, tone = fbm(2441, W, W, [16, 8, 4], [1, 0.5, 0.3]), fine = fbm(2442, W, W, [4, 2], [1, 0.6]);
+    const band = (y) => { const v = y % 16; return v < 6 ? v : -1; };
+    return enamel({ seed: 2443, base: [62, 54, 46], chips: [0.8], wave: 0.7, mottle: 0.1, oil: 2, k: 0.9, metal: [110, 104, 98],
+      hfn: (x, y) => { const v = band(y); return v < 0 ? 0 : 0.5 + Math.cos((x % 4 - 1.5) * 0.8) * 0.3; },
+      cfn: (x, y, c) => { const v = band(y); if (v < 0) return c; const crest = (x % 4 === 1 || x % 4 === 2); return mix(crest ? [168, 100, 56] : [96, 56, 34], [196, 126, 70], v === 1 || v === 2 ? 0.18 : 0); } });
   };
-  // Motor enamel: RAL 5010 gentian blue.
-  T['electric_motor/enamel'] = () => { const im = img(32, 32); grain(im, [34, 74, 122], 2451, 3, 4, 8); return im; };
-  // Fan cowl grille: steel louvres over the fan.
+  // Motor enamel: RAL 5010 gentian blue on a cast ribbed frame, the paint sagged a little where it ran thick, dusty.
+  T['electric_motor/enamel'] = () => enamel({ seed: 2451, base: [36, 76, 124], chips: [1, 0.7], rust: 0.2, runs: 2, oil: 1, smudge: 1, wave: 0.9, mottle: 0.05, metal: [100, 98, 94], gloss: 0.2 });
+  // Fan cowl grille: stamped steel in the frame's blue, a slot every 8 px (a thin slit with rounded ends, 3 px high,
+  // 48 px long), dark inside and with the stamped edge catching the light.
   T['electric_motor/cowl'] = () => {
-    const im = img(16, 16), r = grain(im, [34, 74, 122], 2461, 3, 3, 4);
-    for (let y = 2; y < 15; y += 2) rect(im, 2, y, 12, 1, [14, 20, 28]);
-    return im;
+    const slot = (x, y) => x >= 8 && x < 56 && (y - 8) % 8 >= 0 && (y - 8) % 8 < 3 && y >= 8 && y < 60 && !(x < 10 && (y - 8) % 8 !== 1) && !(x > 53 && (y - 8) % 8 !== 1);
+    return enamel({ seed: 2461, base: [36, 76, 124], chips: [0.7], wave: 0.6, mottle: 0.04, oil: 1,
+      hfn: (x, y) => (slot(x, y) ? -1.2 : 0), cfn: (x, y, c) => (slot(x, y) ? [14, 20, 28] : c) });
   };
-  // Exciter brush gear: carbon brushes in brass holders over the copper commutator.
+  // Exciter brush gear: the commutator is a ring of copper bars each 6 px wide with a 2 px mica undercut between them,
+  // every bar its own tarnish and a black track of carbon dust under each brush; three brass brush holders (8 px
+  // apart pairs of two, 12 px pitch) with a rivet in each, a carbon brush showing in its mouth.
   T['generator_exciter/brushes'] = () => {
-    const im = img(32, 32), r = rng(2471);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, x % 4 === 0 ? [90, 54, 30] : add([186, 110, 60], (r() - 0.5) * 14));
-    for (let x = 2; x < 32; x += 6) { rect(im, x, 4, 3, 10, [200, 168, 92]); rect(im, x + 0.5, 6, 2, 6, [30, 30, 32]); }
-    return im;
+    const W = 64, H = field(W, W), tone = fbm(2472, W, W, [16, 8], [1, 0.5]), dust = fbm(2473, W, W, [8, 4], [1, 0.6]);
+    const barTone = []; { const r = rng(2471); for (let i = 0; i < 8; i++) barTone.push(0.9 + r() * 0.2); }
+    const hold = (x, y) => { if (y < 8 || y >= 28) return 0; const u = (x - 4) % 12; return u >= 0 && u < 6 && x >= 4 ? 1 : 0; };
+    const brush = (x, y) => { if (y < 12 || y >= 24) return 0; const u = (x - 4) % 12; return u >= 1 && u < 5 && x >= 4 ? 1 : 0; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const u = x % 8; let h = u >= 6 ? -0.8 : (u === 0 ? 0.0 : 0.15) + tone(x, y) * 0.15;
+      if (hold(x, y)) h = 0.8 + (brush(x, y) ? -0.5 : 0);
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const u = x % 8, bar = Math.floor(x / 8);
+      if (brush(x, y)) return shade([30, 30, 32], 1 + dust(x, y) * 0.3);
+      if (hold(x, y)) { const rv = Math.hypot(((x - 4) % 12) - 3, y - 10) < 1.2; return rv ? [150, 120, 60] : shade([200, 168, 92], 1 + tone(x, y) * 0.15); }
+      if (u >= 6) return [60, 40, 24];
+      let c = shade([186, 110, 60], barTone[bar] * (1 + tone(x, y) * 0.1));
+      if (y >= 28 && y < 44 && ((x - 4) % 12) < 6 && x >= 4) c = mix(c, [40, 32, 28], 0.4 * smooth(-0.2, 0.3, dust(x, y)));
+      return c;
+    }, 0.8, { gloss: 0.2, cavity: 0.1 });
   };
 
   const MAT = {
@@ -198,6 +311,9 @@
 
   window.RMC = {
     paint, ids: Object.keys(BUILDS),
+    javaOf: (id) => BUILDS[id].java || id,
+    // Synchronous export for art/tools/pcart_headless.js (where PCART.realize and PCART.save are synchronous).
+    exportAll(root, ids) { const out = {}; for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'grid', id, BUILDS[id].java); } return out; },
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'grid', id, BUILDS[id].java),
     preview(root) {

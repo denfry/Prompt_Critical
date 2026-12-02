@@ -7,26 +7,52 @@
   const { rng, img, put, add, mix, rect, writePng } = PCART;
   const W = {}, I = {};
 
-  // Stranded conductor, 16 px tile along the wire: helical lay of strands, one highlight row, a dark core seam.
+  // Relief painters (art restyle): height field + albedo, lit from the top left, 4 px per model unit (64 px tile).
+  const { wrap, smooth, fbm, field, bake, shade } = PCART.relief;
+  const WS = 64;
+  // Stranded conductor, 64 px tile along the wire: the helical lay of round strands (each a rounded rod, a dark
+  // groove where two meet), per strand its own tone, oxide dulling the metal in the grooves and in patches. core: the
+  // steel of an ACSR shows as a dull grey stain and grease darkens the grooves.
   const strands = (cols, seed, core) => () => {
-    const im = img(16, 16), r = rng(seed);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const s = (x + y * 2) % 8, c = cols[Math.floor(((x + y * 2) / 8)) % cols.length];
-      let p = add(c, s === 0 ? -46 : s === 1 ? -20 : s === 4 ? 24 : 0);
-      if (core && (y === 7 || y === 8) && s > 5) p = mix(p, [96, 100, 104], 0.6);
-      put(im, x, y, add(p, (r() - 0.5) * 8));
+    const H = field(WS, WS), tone = fbm(seed + 1, WS, WS, [32, 16, 8], [0.18, 0.12, 0.06]), ox = fbm(seed + 2, WS, WS, [16, 8], [1, 0.6]), r = rng(seed);
+    const sv = [0, 1, 2, 3].map(() => 0.93 + r() * 0.14);
+    for (let y = 0; y < WS; y++) for (let x = 0; x < WS; x++) {
+      const u = (x + 2 * y) % 16 / 16, p = Math.sqrt(Math.max(0, 1 - (2 * u - 1) ** 2));
+      H.set(x, y, p * 1.6 + tone(x, y));
     }
-    return im;
+    return bake(H, (x, y) => {
+      const id = Math.floor((x + 2 * y) / 16) % 4, u = (x + 2 * y) % 16 / 16, groove = smooth(0.2, 0.0, Math.min(u, 1 - u));
+      let c = shade(cols[id % cols.length], 1.08 * (sv[id] + tone(x, y)));
+      c = PCART.mix(c, core ? [88, 92, 90] : shade(c, 0.62), Math.min(0.6, Math.max(0, ox(x, y) - 0.1) * 0.8 + groove * 0.55));
+      return c;
+    }, 0.8, { gloss: 0.25, cavity: 0.12 });
   };
-  W.copper = strands([[190, 104, 52], [172, 92, 44]], 44101, false);
-  W.aluminium = strands([[196, 200, 204], [178, 184, 188]], 44102, false);
-  W.acsr = strands([[188, 192, 196], [170, 176, 180]], 44103, true);
-  // XLPE-insulated service cable: black sheath, yellow print every 8 px, a moulded ridge.
+  W.copper = strands([[186, 104, 56], [168, 90, 46], [196, 114, 62], [160, 88, 50]], 44101, false);
+  W.aluminium = strands([[194, 198, 202], [176, 182, 186], [200, 204, 206], [170, 176, 180]], 44102, false);
+  W.acsr = strands([[186, 190, 194], [168, 174, 178], [192, 196, 198], [162, 168, 172]], 44103, true);
+  // XLPE-insulated service cable: black sheath with a dull sheen, a moulded ridge along it, a worn yellow ink print of
+  // dashes and a short word repeated every 32 px.
   W.insulated_lv = () => {
-    const im = img(16, 16), r = rng(44104);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([30, 31, 33], (y === 3 ? 14 : 0) + (r() - 0.5) * 5));
-    for (const x0 of [1, 9]) for (let x = x0; x < x0 + 5; x++) if ((x + x0) % 2 === 0 || x === x0) put(im, x, 10, [214, 180, 40]);
-    return im;
+    const H = field(WS, WS), tone = fbm(44105, WS, WS, [32, 16, 4], [0.5, 0.3, 0.25]), r = rng(44104), P = new Uint8Array(WS * WS);
+    for (let y = 0; y < WS; y++) for (let x = 0; x < WS; x++) {
+      const dy = Math.abs(y - 12);
+      H.set(x, y, tone(x, y) + (dy < 4 ? 1.6 * Math.sqrt(1 - (dy / 4) ** 2) : 0));
+    }
+    for (const x0 of [2, 34]) {
+      let x = x0;
+      for (let c = 0; c < 4; c++) {
+        const w = 3 + Math.floor(r() * 3);
+        for (let j = 0; j < w; j++) { P[41 * WS + x + j] = 1; P[42 * WS + x + j] = 1; if (r() < 0.5) { P[40 * WS + x + j] = 1; } if (r() < 0.5) { P[43 * WS + x + j] = 1; } }
+        for (let j = 0; j < 8; j++) { P[(38 + (j & 1) * 6 + (j >> 1)) * WS + x] = 1; }
+        x += w + 3;
+      }
+      for (let k = 0; k < 6; k++) P[(41 + (k % 2)) * WS + x + 2 + k] = 1;
+    }
+    return bake(H, (x, y) => {
+      let c = shade([30, 31, 33], 1 + tone(x, y) * 0.3);
+      if (P[y * WS + x] && r() > 0.12) c = [206, 170, 42];
+      return c;
+    }, 0.7, { gloss: 0.18, cavity: 0.1 });
   };
 
   // Item icons, 16 px with a dark outline like the other flat icons.

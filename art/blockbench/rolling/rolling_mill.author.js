@@ -21,55 +21,206 @@
   const TEX = 'rolling/';
   const T = {};
 
-  // ---------------------------------------------------------------- textures (32 px per block)
-  // Machine blue of the mill housings, scuffed and oily at the bottom.
+  // ---------------------------------------------------------------- textures (4 px per model unit: a tile of P 16 is 64 px)
+  // Painted like the bloomery pilot: a height field lit from the top left plus an albedo, every mark with a cause in the
+  // steel, paint, scale or water of the real mill (duo 500 stand, notched cooling bed, mineral wool clad furnace).
+  const { wrap, smooth, cells, fbm, field, bake } = PCART.relief;
+  const W = 64;
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const shade2 = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+  // Scale a finished texture so its mean colour matches the one it replaces (the 15% rule).
+  const fit = (im, target) => {
+    let s = 0;
+    for (let i = 0; i < im.w * im.h; i++) s += im.d[i * 4] + im.d[i * 4 + 1] + im.d[i * 4 + 2];
+    const g = (target[0] + target[1] + target[2]) / (s / (im.w * im.h));
+    for (let i = 0; i < im.w * im.h; i++) for (let k = 0; k < 3; k++) im.d[i * 4 + k] = Math.max(0, Math.min(255, im.d[i * 4 + k] * g));
+    return im;
+  };
+  // Noise stretched sx times along x (marks left by rolling and turning) or sy times along y (flame tongues).
+  const streak = (seed, sx, sy, g) => { const n = PCART.vnoise(rng(seed), W / sx, W / sy, g); return (x, y) => n(x / sx, y / sy); };
+  // What water carries down from (x, y): a soft run of length len, mask value up to v, wandering a little.
+  const run = (F, r, x, y, len, v) => {
+    for (let t = 0; t < len; t++) { F.add(x, y + t, v * (1 - t / len)); if (r() < 0.2) x += r() < 0.5 ? -1 : 1; }
+  };
+
+  // Machine blue of the mill housings: enamel over cast steel with a little orange peel, knocked off in flakes at the
+  // edges where fitters set down tools and chocks (bare steel, then a rust run under each flake), oil weeping from the
+  // roll chocks into dark runs at the foot.
   T.mill_blue = () => {
-    const im = img(32, 32), r = grain(im, [54, 82, 124], 7101, 4, 6, 8);
-    for (let y = 22; y < 32; y++) for (let x = 0; x < 32; x++) if (r() < 0.25) put(im, x, y, add(get(im, x, y), -18));
-    for (let k = 0; k < 10; k++) put(im, r() * 32, r() * 32, [150, 160, 170]);
-    return im;
+    const r = rng(7101), H = field(W, W), R = field(W, W), O = field(W, W);
+    const peel = fbm(7102, W, W, [8, 4, 2], [0.45, 0.3, 0.2]), tone = fbm(7103, W, W, [32, 16], [0.2, 0.12]), jag = fbm(7104, W, W, [6, 3, 1.5], [1, 0.6, 0.3]);
+    const soot = PCART.vnoise(r, W, W, 10);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y));
+    const list = [];
+    for (let i = 0; i < 7; i++) list.push([r() * W, i < 5 ? (r() < 0.5 ? 1 + r() * 5 : 58 + r() * 5) : r() * W, 0.8 + r() * 1.4]);
+    const chip = new Uint8Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      for (const [cx, cy, s] of list) {
+        let dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+        dx -= W * Math.round(dx / W); dy -= W * Math.round(dy / W);
+        const d = Math.hypot(dx, dy * 1.2) / s + jag(x, y) * 0.7;
+        if (d < 1) { chip[y * W + x] = 2; break; }
+        if (d < 1.5) chip[y * W + x] = Math.max(chip[y * W + x], 1);
+      }
+    }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const c = chip[y * W + x]; if (c === 2) H.add(x, y, -1.4); else if (c === 1) H.add(x, y, -0.7); }
+    for (const [cx, cy, s] of list) run(R, r, Math.round(cx), Math.round(cy + s), 6 + Math.floor(r() * 9), 0.9);
+    for (const x0 of [9, 26, 41, 55]) run(O, r, x0 + Math.floor(r() * 4), 40 + Math.floor(r() * 10), 8 + Math.floor(r() * 8), 0.6);
+    const im = bake(H, (x, y) => {
+      const c = chip[y * W + x];
+      let a = mix([62, 94, 142], [52, 80, 126], clamp01(0.5 + tone(x, y) * 2));
+      if (c === 2) a = mix([138, 136, 130], [108, 104, 98], clamp01(jag(x, y) + 0.5));
+      else if (c === 1) a = mix(a, [96, 70, 62], 0.7);
+      const rs = R.at(x, y); if (rs > 0.05) a = mix(a, [128, 70, 34], Math.min(0.75, rs));
+      const g = smooth(44, 63, y) * (0.15 + 0.3 * soot(x, y)) + O.at(x, y) * 0.5;
+      return mix(a, [22, 26, 34], Math.min(0.7, g));
+    }, 0.5, { cavity: 0.1 });
+    return fit(im, [52, 80, 122]);
   };
-  // Polished roll barrel: bright steel with circumferential streaks and a dark oil film band.
+
+  // Polished roll barrel: ground steel with fine turning marks, a soft bright band where it reflects the shop, oil film
+  // that did not wipe off and a few hairline scratches from the strip it carries.
   T.roll = () => {
-    const im = img(32, 32), r = rng(7111);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add([170, 174, 176], (x % 7 === 0 ? 14 : 0) + Math.sin(y * 0.4) * 8 + (r() - 0.5) * 8));
-    return im;
+    const r = rng(7111), H = field(W, W), fine = streak(7112, 8, 1, 2), mid = streak(7113, 8, 1, 4), film = streak(7114, 4, 1, 8), tint = fbm(7115, W, W, [32, 16], [0.15, 0.1]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (fine(x, y) - 0.5) * 0.5 + (mid(x, y) - 0.5) * 0.35);
+    const S = new Uint8Array(W * W);
+    for (let i = 0; i < 5; i++) {
+      const x0 = r() * W, y0 = Math.floor(r() * W), len = 6 + r() * 14;
+      for (let t = 0; t < len; t++) { S[wrap(y0, W) * W + wrap(x0 + t, W)] = 1; H.add(x0 + t, y0, -0.6); }
+    }
+    const im = bake(H, (x, y) => {
+      const band = 1 + 0.1 * Math.cos((y - 20) / W * Math.PI * 2);
+      let a = mix([158, 162, 166], [184, 188, 190], clamp01(0.5 + tint(x, y) * 3));
+      a = shade2(a, band);
+      const f = smooth(0.55, 0.85, film(x, y)) * smooth(36, 44, y) * smooth(60, 52, y);
+      if (f > 0) a = mix(a, [128, 116, 98], f * 0.3);
+      if (S[y * W + x]) a = mix(a, [214, 216, 214], 0.5);
+      return a;
+    }, 0.6, { gloss: 0.12, cavity: 0.04 });
+    return fit(im, [172, 176, 178]);
   };
-  // Hot steel: orange-white glow with scale flecks.
+
+  // Hot steel: a bar at rolling heat. Orange to yellow-white glow in broad patches, with thin plates of scale riding
+  // on the surface (dull red, they lose heat faster than the metal under them) and the glow showing through the gaps.
   T.hot = () => {
-    const im = img(32, 32), r = rng(7121), n = vnoise(r, 32, 32, 6);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add(mix([255, 120, 30], [255, 220, 120], n(x, y)), (r() - 0.5) * 16 - (r() < 0.04 ? 60 : 0)));
-    return im;
+    const temp = fbm(7122, W, W, [32, 16, 8], [0.9, 0.5, 0.25]), cl = cells(W, W, 22, 7123), im = img(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const q = cl(x, y), t = clamp01(0.62 + temp(x, y) * 1.1);
+      let c = mix([255, 112, 26], [255, 232, 140], t);
+      const plate = q.site.v < 0.25 ? smooth(0.8, 3.5, q.gap) * smooth(8, 3, q.d) : 0;
+      if (plate > 0) c = mix(c, mix([196, 66, 24], [150, 48, 22], q.site.u), plate * 0.4);
+      put(im, x, y, c);
+    }
+    return fit(im, [251, 164, 70]);
   };
-  // Furnace interior glow with flame tongues (for windows and open doors).
+
+  // Furnace interior glow seen through a window: flame tongues rising along y, hot yellow cores in orange, darker where
+  // the gas thins out, and now and then a lump of dark scale dropping through.
   T.furnace_glow = () => {
-    const im = img(32, 32), r = rng(7131), n = vnoise(r, 32, 32, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add(mix([230, 90, 20], [255, 210, 90], n(x, y) * (1 - y / 48)), (r() - 0.5) * 12));
-    return im;
+    const im = img(W, W), a = streak(7132, 1, 3, 6), b = streak(7133, 1, 2, 4), cl = cells(W, W, 7, 7134);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const v = clamp01((a(x, y) * 0.65 + b(x, y) * 0.35) * (0.8 + 0.2 * Math.cos(y / W * Math.PI * 2)) * 1.15);
+      let c = mix([218, 78, 18], [255, 214, 100], v);
+      const q = cl(x, y);
+      if (q.site.v < 0.3 && q.d < 2.2) c = mix(c, [112, 40, 16], 0.5 * (1 - q.d / 2.2));
+      put(im, x, y, c);
+    }
+    return fit(im, [238, 128, 42]);
   };
-  // Quench media: water (green tinted, ripples) and oil (brown, sheen).
-  const liquid = (base, hi, seed) => () => {
-    const im = img(32, 32), r = rng(seed);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add(mix(base, hi, (Math.sin(x * 0.5 + Math.sin(y * 0.3) * 3) + 1) / 4), (r() - 0.5) * 8));
-    return im;
+
+  // Quench media. Water of the tank: green-grey from dissolved scale, a slow swell with small ripples crossing it and
+  // a few bright glints where the top light catches a wave face; oil: dark brown, a heavier swell, amber sheen where
+  // it thins and long smooth highlights.
+  const liquid = (seed, deep, hi, swell, ripple, gloss, target) => () => {
+    const H = field(W, W), sw = fbm(seed, W, W, [32, 16, 8], swell), rp = fbm(seed + 1, W, W, [8, 4], ripple), tone = fbm(seed + 2, W, W, [32, 16], [0.7, 0.35]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, sw(x, y) + rp(x, y));
+    const im = bake(H, (x, y) => mix(deep, hi, clamp01(0.4 + tone(x, y))), 1.6, { gloss, cavity: 0.2 });
+    return fit(im, target);
   };
-  T.water = liquid([46, 92, 84], [120, 170, 160], 7141);
-  T.oil = liquid([60, 40, 22], [140, 104, 60], 7151);
-  // Cooling bed rack: notched skid bars along the bed on a dark ground.
+  T.water = liquid(7141, [38, 80, 74], [92, 142, 130], [3, 1.6, 0.8], [0.8, 0.4], 0.5, [64, 111, 102]);
+  T.oil = liquid(7151, [44, 28, 14], [112, 78, 38], [2.4, 1.4, 0.8], [0.5, 0.3], 0.35, [79, 56, 31]);
+
+  // Cooling bed rack: flat skid bars with rake notches cut in their top edge, on a floor of dark scale. The bars are
+  // hot rolled (dull blue-black scale, the contact faces of the notches rubbed bright by the bars that slide on them);
+  // between them mill scale and rust fines that fell from the rolled sections.
   T.rack = () => {
-    const im = img(32, 32), r = rng(7161);
-    rect(im, 0, 0, 32, 32, [40, 40, 42]);
-    for (let x = 1; x < 32; x += 4) for (let y = 0; y < 32; y++) put(im, x, y, y % 4 === 0 ? [80, 82, 84] : add([128, 130, 132], (r() - 0.5) * 12));
-    return im;
+    const r = rng(7161), H = field(W, W), sc = fbm(7162, W, W, [16, 8, 4], [1, 0.6, 0.4]), fl = fbm(7163, W, W, [32, 8], [1, 0.5]);
+    const BAR = new Uint8Array(W * W), WORN = new Uint8Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const bx = wrap(x - 5, 16);                                       // bar 6 px wide every 16 px
+      const ty = wrap(y, 16);                                           // one rake notch per 16 px along the bar
+      const notch = ty < 7 ? (ty < 4 ? -ty * 0.7 : -(7 - ty) * 0.93) : 0;
+      if (bx < 6) {
+        BAR[y * W + x] = 1;
+        const edge = Math.min(bx, 5 - bx);
+        H.set(x, y, 2.2 + notch * 0.9 - (edge === 0 ? 0.7 : 0) + sc(x, y) * 0.3);
+        if (ty >= 4 && ty < 7) WORN[y * W + x] = 1;
+      } else H.set(x, y, sc(x, y) * 0.5 + fl(x, y) * 0.3);
+    }
+    for (let i = 0; i < 40; i++) { const x = Math.floor(r() * W), y = Math.floor(r() * W); if (!BAR[y * W + x]) H.add(x, y, 0.8); }
+    const im = bake(H, (x, y) => {
+      const i = y * W + x;
+      if (BAR[i]) {
+        let c = mix([118, 122, 130], [92, 96, 106], clamp01(0.5 + sc(x, y) * 0.5));
+        if (WORN[i]) c = mix(c, [168, 170, 172], 0.55);
+        return c;
+      }
+      let c = mix([40, 40, 42], [56, 52, 48], clamp01(0.5 + fl(x, y) * 0.7));
+      if (sc(x, y) > 0.35) c = mix(c, [96, 66, 48], 0.3);
+      return c;
+    }, 0.6, { cavity: 0.2 });
+    return fit(im, [59, 59, 61]);
   };
-  // Mineral wool cladding of the heat-treatment furnace (light grey sheet with seams).
+
+  // Mineral wool cladding of the heat-treatment furnace: pale sheet steel (dull zinc under a little dust) in panels half
+  // a block high and wide; each panel is lapped under the next, so the seam is a raised lip with a shadow under it,
+  // fixed with self-tapping screws and washers every 4 model units that weep a rust streak. A few oil-canned dents.
   T.htf_casing = () => {
-    const im = img(32, 32), r = grain(im, [176, 172, 160], 7171, 3, 4, 8);
-    for (let i = 0; i < 32; i++) { put(im, i, 15, [140, 136, 126]); put(im, 15, i, [140, 136, 126]); }
-    return im;
+    const r = rng(7171), H = field(W, W), R = field(W, W), dent = fbm(7172, W, W, [16, 8], [0.7, 0.4]), dust = fbm(7173, W, W, [32, 16, 4], [1, 0.6, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      H.set(x, y, dent(x, y));
+      const ly = wrap(y - 1, 32);                                       // horizontal lap: lip 3 px, shadow edge below
+      if (ly < 3) H.add(x, y, 0.8 - ly * 0.2); else if (ly === 3) H.add(x, y, -0.35);
+      const lx = wrap(x - 1, 32);                                       // vertical butt strap
+      if (lx < 2) H.add(x, y, 0.5); else if (lx === 2) H.add(x, y, -0.25);
+    }
+    for (const sy of [2.5, 34.5]) for (let k = 0; k < 4; k++) {
+      const cx = 8 + k * 16 + 0.5, cy = sy;
+      for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) { const d = Math.hypot(x, y); if (d <= 1.8) H.add(cx + x, cy + y, 1.2 * (1 - d / 2.4)); }
+      run(R, r, Math.round(cx), Math.round(cy) + 2, 7 + Math.floor(r() * 9), 0.9);
+    }
+    const im = bake(H, (x, y) => {
+      let a = mix([180, 178, 168], [166, 162, 150], clamp01(0.5 + dust(x, y) * 1.4));
+      const g = R.at(x, y); if (g > 0.05) a = mix(a, [132, 92, 58], Math.min(0.7, g));
+      if (wrap(y - 1, 32) === 3) a = shade2(a, 0.85);
+      return a;
+    }, 0.55, { cavity: 0.1 });
+    return fit(im, [174, 170, 158]);
   };
-  // Mill scale on the floor plates of the line, and the bed of the bench.
-  T.bed = () => { const im = img(32, 32), r = grain(im, [64, 64, 66], 7181, 6, 6, 8); for (let k = 0; k < 30; k++) put(im, r() * 32, r() * 32, [92, 70, 54]); return im; };
+
+  // Mill scale on the floor plates of the line: hot-rolled plate with blue-black scale, rolling marks along x, the scale
+  // flaked off in patches where wheels and boots cross to show rust-brown steel, oil stains and a few pits with rust.
+  T.bed = () => {
+    const r = rng(7181), H = field(W, W), roll = streak(7182, 8, 1, 3), body = fbm(7183, W, W, [32, 16, 8], [1, 0.6, 0.4]), stain = fbm(7184, W, W, [24, 12], [1, 0.6]);
+    const cl = cells(W, W, 12, 7185), FL = new Uint8Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const q = cl(x, y);
+      if (q.site.v < 0.3 && q.d < 4 + q.site.u * 6 + body(x, y) * 4) FL[y * W + x] = 1;
+      H.set(x, y, (roll(x, y) - 0.5) * 0.6 + body(x, y) * 0.4 - FL[y * W + x] * 0.9);
+    }
+    const P = new Uint8Array(W * W);
+    for (let i = 0; i < 18; i++) { const cx = r() * W, cy = r() * W; for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) if (Math.hypot(x, y) < 1.5) { H.add(cx + x, cy + y, -1.1); P[wrap(cy + y, W) * W + wrap(cx + x, W)] = 1; } }
+    const im = bake(H, (x, y) => {
+      const i = y * W + x;
+      let a = mix([58, 60, 66], [72, 72, 74], clamp01(0.5 + body(x, y) * 1.2));
+      a = shade2(a, 0.94 + (roll(x, y) - 0.5) * 0.2);
+      if (FL[i]) a = mix(a, [104, 78, 60], 0.65);
+      if (P[i]) a = mix(a, [110, 70, 40], 0.6);
+      a = mix(a, [30, 30, 32], 0.4 * smooth(0.2, 0.5, stain(x, y)));
+      return a;
+    }, 0.6, { cavity: 0.15 });
+    return fit(im, [66, 66, 67]);
+  };
 
   const MAT = Object.assign({}, PLANT.MAT, {
     mblue: { tex: TEX + 'mill_blue', P: 16 }, roll: { tex: TEX + 'roll', P: 16 }, hot: { tex: TEX + 'hot', P: 16 },
@@ -411,6 +562,12 @@
       ids.slice(1).forEach((id, i) => m.merge(BUILDS[id].model(), (i + 1) * dx, 0, 0, `m${i}_`));
       return PCART.realize(root, m, 'preview');
     },
-    exportAll: (root, ids) => PCART.exportAll(root, 'rolling', ids ? Object.fromEntries(ids.map((i) => [i, BUILDS[i]])) : BUILDS),
+    javaOf: (id) => BUILDS[id] && (BUILDS[id].java || id),
+    // synchronous through PCART.realize/save at call time: the headless runner (art/tools/pcart_headless.js) swaps them for its own
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'rolling', id, BUILDS[id].java); }
+      return out;
+    },
   };
 })();

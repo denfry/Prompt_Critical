@@ -23,139 +23,364 @@
 (function () {
   const fs = require('fs');
   const path = require('path');
-  const { rng, img, put, get, add, mix, rect, vnoise, grain, writePng } = PCART;
+  const { rng, img, put, mix, writePng } = PCART;
+  const { wrap, smooth, cells, fbm, field, bake, shade, lumps } = PCART.relief;
   const TEX = 'boilers/';
   const T = {};
 
-  // ---------------------------------------------------------------- textures (32 px per block)
-  // Outer cladding of the furnace in RAL 7004 signal grey: trapezoid profiled sheet, ribs every 8 px, a lap and
-  // screws at the bottom of each sheet.
+  // ---------------------------------------------------------------- textures, 4 px per model unit
+  // Relief painting (PCART.relief): a height field lit from the top left and an albedo per material.
+  const I64 = (x, y) => wrap(y, 64) * 64 + wrap(x, 64);
+  function dome(H, cx, cy, r, h) {
+    for (let y = Math.floor(cy - r) - 1; y <= cy + r + 1; y++) for (let x = Math.floor(cx - r) - 1; x <= cx + r + 1; x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d < r) H.add(x, y, h * Math.sqrt(1 - (d / r) ** 2));
+    }
+  }
+  // Tileable noise stretched along y (streaks that ran down): an fbm on a 64 x 64/s grid read at y / s.
+  const streaks = (seed, s, cs, amps) => { const f = fbm(seed, 64, 64 / s, cs, amps); return (x, y) => f(x, y / s); };
+
+  // Outer cladding of the furnace, full-height sheets of trapezoid profile in RAL 7004 signal grey: four ribs a block,
+  // the webs lit or shaded by their slope, the side lap on a crest with a stitch screw, one row of girt screws with a
+  // washer in every trough. Rust bleeds down from each screw, grime runs down the troughs, the crests chalk lighter.
   T.wall_clad = () => {
-    const im = img(32, 32), r = rng(4101), n = vnoise(r, 32, 32, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const k = x % 8, rib = k === 0 ? 18 : k === 1 ? 8 : k === 6 ? -6 : k === 7 ? -16 : 0;
-      put(im, x, y, add([150, 151, 153], rib + (n(x, y) - 0.5) * 10 + (r() - 0.5) * 5));
+    const W = 64, H = field(W, W), r = rng(4101), grime = streaks(4102, 4, [16, 8, 4], [1, 0.6, 0.3]), chalk = fbm(4103, W, W, [32, 12], [1, 0.4]);
+    const SCREWS = [[3, 57.5], [19, 57.5], [35, 57.5], [51, 57.5], [11, 30]], RUN = new Float32Array(W * W);
+    const prof = (x) => { const u = wrap(x, 16) + 0.5; return u < 6 ? 0 : u < 8.5 ? smooth(6, 8.5, u) : u < 13.5 ? 1 : smooth(16, 13.5, u); };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = prof(x) * 3;
+      if (x >= 13 && x < 16) h += 0.25;                 // side lap: the next sheet's edge over this crest
+      H.set(x, y, h);
     }
-    for (let x = 0; x < 32; x++) { put(im, x, 30, [116, 117, 119]); put(im, x, 31, [176, 177, 179]); }
-    for (let x = 4; x < 32; x += 8) put(im, x, 29, [86, 86, 88]);
-    for (let k = 0; k < 6; k++) { const x = Math.floor(r() * 32); for (let j = 0; j < 4 + r() * 8; j++) put(im, x, 31 - j, add(get(im, x, 31 - j), -10)); }
-    return im;
+    for (const [sx, sy] of SCREWS) {
+      dome(H, sx, sy, 1.9, 0.5); dome(H, sx, sy, 1.2, 0.8);
+      const len = 3 + r() * 7;
+      for (let t = 0; t < len; t++) { const j = I64(sx - 0.5 + Math.sin(t * 0.6) * 0.5, sy + 2 + t); RUN[j] = Math.max(RUN[j], 0.6 * (1 - t / len)); }
+    }
+    return bake(H, (x, y) => {
+      const p = prof(x), i = I64(x, y);
+      let c = mix([158, 159, 161], [172, 173, 174], p * smooth(0, 0.8, chalk(x, y)));
+      if (p < 0.5) c = mix(c, [112, 110, 104], smooth(0.05, 0.7, grime(x, y)) * 0.55);
+      for (const [sx, sy] of SCREWS) { const d = Math.hypot(x + 0.5 - sx, y + 0.5 - sy); if (d < 1.9) c = d < 1.2 ? [118, 112, 104] : [44, 44, 46]; }
+      if (RUN[i] > 0) c = mix(c, [124, 78, 48], RUN[i]);
+      return c;
+    }, 0.55, { cavity: 0.12 });
   };
-  // Membrane water wall seen from the furnace: vertical tubes 4 px apart, fin between, oxide; slagged: glassy
-  // brown-black slag runs and buff ash on the tubes.
-  const waterwall = (slag) => () => {
-    const im = img(32, 32), r = rng(slag ? 4112 : 4111), n = vnoise(r, 32, 32, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const k = x % 4, sh = [-34, 4, 16, 2][k];
-      put(im, x, y, add(mix([72, 70, 68], [96, 72, 54], n(x, y) * 0.6), sh + (r() - 0.5) * 6));
+
+  // Membrane water wall seen from the furnace: tubes 2 units apart joined by welded fins, the fin welds as beads,
+  // black magnetite on the tubes with brown oxide where it flaked, fly ash stuck in streaks that slid down.
+  // Slagged: glassy brown-black slag that ran and froze down the tubes in tongues and drips, buff ash on its shelves.
+  function tubeWall(H) {
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+      const u = wrap(x, 8) + 0.5;
+      let h = u < 6 ? 3 * Math.sqrt(Math.max(0, 1 - ((u - 3) / 3) ** 2)) : 0.4;
+      if (Math.abs(u - 6.4) < 0.6 || Math.abs(u - 7.6) < 0.6) h += 0.35 + 0.25 * (wrap(y, 3) === 1 ? 1 : wrap(y, 3) === 0 ? 0.4 : 0);
+      H.set(x, y, h);
     }
+  }
+  const waterwall = (slag) => () => {
+    const W = 64, H = field(W, W), ox = streaks(slag ? 4113 : 4111, 3, [16, 8], [1, 0.5]), sm = fbm(4119, W, W, [10, 5], [1, 0.4]), ash = streaks(slag ? 4114 : 4112, 3, [32, 12, 6], [1, 0.5, 0.25]);
+    tubeWall(H);
+    // Slag: six deposits of different size, each an irregular mass longer than wide built of fused glassy lumps,
+    // icicle drips hanging from its lower edge, a thin brown glaze round it, ash caught on the lumps' tops.
+    const S = new Uint8Array(W * W), DN = new Uint8Array(W * W), UP = new Uint8Array(W * W), G = new Float32Array(W * W), lp = lumps(W, 90, 4116, 1.5, 3.5, 0.6), r = rng(4117), edge = fbm(4118, W, W, [8, 4], [1, 0.5]);
     if (slag) {
-      for (let k = 0; k < 9; k++) {
-        const x0 = Math.floor(r() * 32), y0 = Math.floor(r() * 24), w = 3 + Math.floor(r() * 6), h = 4 + Math.floor(r() * 10);
-        for (let j = 0; j < h; j++) for (let i = 0; i < w - j * 0.3; i++) {
-          const c = r() < 0.5 ? [52, 38, 30] : [78, 56, 40];
-          put(im, x0 + i, y0 + j, add(c, (r() - 0.5) * 12 + (j === 0 ? 30 : 0)));
+      for (let k = 0; k < 6; k++) {
+        const cx = r() * W, cy = r() * W, rx = 3 + r() * 5, ry = rx * (1.4 + r() * 1.2);
+        for (let y = Math.floor(cy - ry - 5); y <= cy + ry + 5; y++) for (let x = Math.floor(cx - rx - 5); x <= cx + rx + 5; x++) {
+          const e = Math.hypot((x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry) - edge(x, y) * 0.7, j = I64(x, y);
+          if (e < 1) S[j] = 1; else if (e < 1.6) G[j] = Math.max(G[j], 1 - (e - 1) / 0.6);
         }
       }
-      for (let k = 0; k < 60; k++) put(im, r() * 32, r() * 32, add([186, 170, 140], (r() - 0.5) * 20));
+      for (let x = 0; x < W; x++) for (let y = 0; y < W; y++) {
+        if (S[I64(x, y)] !== 1 || S[I64(x, y + 1)]) continue;
+        const len = r() < 0.45 ? Math.floor(2 + r() * r() * 9) : 0;
+        for (let t = 1; t <= len; t++) if (!S[I64(x, y + t)]) S[I64(x, y + t)] = 2;
+      }
+      // thickness: a smooth glassy mass thickening toward its lower lip; sintered lumps only in the root (top fifth)
+      for (let x = 0; x < W; x++) for (let y = 0; y < W; y++) {
+        const j = I64(x, y); if (!S[j]) continue;
+        let dn = 0, up = 0;
+        while (dn < 14 && S[I64(x, y + 1 + dn)]) dn++;
+        while (up < 14 && S[I64(x, y - 1 - up)]) up++;
+        DN[j] = dn; UP[j] = up;
+      }
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+        const v = S[I64(x, y)], j = I64(x, y);
+        if (v === 1) H.set(x, y, 3.2 + sm(x, y) * 0.6 + (1 - Math.min(DN[j], 10) / 10) * 0.7 + (UP[j] < 3 ? lp(x, y).h * 0.5 : 0));
+        else if (v === 2) H.set(x, y, Math.max(H.at(x, y), 3 + (S[I64(x - 1, y)] ? 0 : -0.6) + (S[I64(x + 1, y)] ? 0 : -0.6) + (S[I64(x, y + 1)] ? 0 : 0.6)));
+      }
     }
-    return im;
+    return bake(H, (x, y) => {
+      const i = I64(x, y), u = wrap(x, 8) + 0.5;
+      if (S[i]) {
+        const thin = !S[I64(x - 1, y)] || !S[I64(x + 1, y)] || S[i] === 2 || DN[i] < 1;
+        let c = thin ? mix([46, 35, 28], [124, 84, 52], 0.85) : [46, 35, 28];
+        if (!thin && sm(x, y) > 0.15) c = mix(c, [78, 56, 42], smooth(0.1, 0.4, sm(x, y)));
+        if (UP[i] < 3 && lp(x, y).crev > 0.85) c = [30, 24, 20];
+        return c;
+      }
+      let c = mix([74, 72, 70], [110, 82, 60], smooth(0.1, 0.15, ox(x, y)) * 0.75);
+      if (smooth(0.1, 0.15, ox(x, y - 1)) > 0.5 && smooth(0.1, 0.15, ox(x, y)) < 0.5 && u < 6) c = shade(c, 0.78);
+      if (u >= 6) c = shade(c, 0.85); else if (u >= 1.6 && u < 2.6) c = shade(c, 1.12);
+      const a = smooth(0, 0.45, ash(x, y));
+      if (a > 0) c = mix(c, [158, 150, 134], a * (u < 6 ? 0.6 : 0.45) * (slag ? 1.35 : 1));
+      return G[i] > 0 ? mix(c, [74, 54, 40], G[i] * 0.6) : c;
+    }, 0.55, { cavity: 0.15, gloss: slag ? 0.5 : 0.1 });
   };
   T.waterwall = waterwall(false);
   T.waterwall_slag = waterwall(true);
-  // Fireclay brick of the burner quarl: buff, 8x4 px, thin joints.
+
+  // Refractory of the burner quarl on the furnace side: shaped fireclay blocks 0.5 x 0.25 m in running bond, buff and
+  // grainy with grog pits, rounded arrises, iron specks that fused outward in clusters, and flux glaze that ran down
+  // from the joints in dark glossy tan streaks. Joints a shade lighter.
   T.firebrick = () => {
-    const im = img(32, 32), r = rng(4121);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const row = Math.floor(y / 4), joint = y % 4 === 3 || (x + (row % 2) * 4) % 8 === 7;
-      put(im, x, y, joint ? add([150, 136, 112], (r() - 0.5) * 8) : add([206, 178, 132], (r() - 0.5) * 16 - (row % 3) * 4));
+    const W = 64, H = field(W, W), r = rng(4121), pits = lumps(W, 120, 4122, 0.8, 1.6, 0.6), clus = fbm(4123, W, W, [16, 8], [1, 0.5]);
+    const BL = [], speck = new Uint8Array(W * W), GL = new Float32Array(W * W);
+    for (let i = 0; i < 8; i++) BL.push({ tone: r(), lift: (r() - 0.5) * 0.6 });
+    const block = (x, y) => { const row = Math.floor(wrap(y, W) / 16), x0 = wrap(x - (row % 2) * 16, W), k = Math.floor(x0 / 32); return { b: BL[row * 2 + k], u: x0 - k * 32, v: wrap(y, W) - row * 16 }; };
+    for (let n = 0, k = 0; n < 15 && k < 400; k++) {
+      const sx = Math.floor(r() * W), sy = Math.floor(r() * W);
+      if (clus(sx, sy) < 0.05) continue;
+      n++; for (const [dx, dy] of [[0, 0], [1, 0], [0, 1]]) if (r() < 0.75 || !dx && !dy) speck[I64(sx + dx, sy + dy)] = 2;
+      for (const [dx, dy] of [[-1, 0], [-1, -1], [2, 0], [1, 1], [0, 2], [0, -1]]) if (!speck[I64(sx + dx, sy + dy)]) speck[I64(sx + dx, sy + dy)] = 1;
     }
-    for (let k = 0; k < 20; k++) put(im, r() * 32, r() * 32, [70, 56, 44]);
-    return im;
+    // glaze runs: from the bottom joint of a block (and now and then a vertical joint), 2-3 px wide, 6-14 px down
+    for (let row = 0; row < 4; row++) for (let k = 0; k < 2; k++) {
+      if (r() < 0.45) continue;
+      const x0 = k * 32 + (row % 2) * 16 + Math.floor(3 + r() * 24), wd = 2 + Math.floor(r() * 2), len = 6 + Math.floor(r() * 9), y0 = row * 16 + 15;
+      for (let t = 0; t < len; t++) for (let o = 0; o < wd; o++) GL[I64(x0 + o, y0 + t)] = Math.max(GL[I64(x0 + o, y0 + t)], (1 - t / len * 0.5) * (o === 0 || o === wd - 1 ? 0.7 : 1));
+    }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const { b, u, v } = block(x, y), j = u === 31 || v === 15, i = I64(x, y);
+      const edge = u === 0 || v === 0 || u === 30 || v === 14;
+      H.set(x, y, j ? -0.9 : 0.5 + b.lift + pits(x, y).h * 0.15 - (edge ? 0.3 : 0) + GL[i] * 0.25);
+    }
+    return bake(H, (x, y) => {
+      const { b, u, v } = block(x, y), i = I64(x, y);
+      let c = u === 31 || v === 15 ? [188, 172, 144] : shade([212, 186, 142], 0.94 + b.tone * 0.1);
+      if (speck[i] === 2) c = mix(c, [74, 56, 42], 0.8); else if (speck[i] === 1) c = mix(c, [226, 198, 150], 0.35);
+      if (GL[i] > 0 && u !== 31 && v !== 15) c = mix(c, [150, 110, 72], GL[i] * 0.85);
+      return c;
+    }, 0.6, { cavity: 0.15, gloss: 0.3 });
   };
-  // Burner swirl register: radial vanes round the core, dark steel.
+  // Swirl register of the burner, a disc of eight boxes turned in 22.5 degree steps: so the forms are radial and
+  // shaded by hand (16 curved vanes, each a louvre lit on its face and dark in the gap under the next), the core
+  // pipe dark and sooted, the frame ring with 16 bolts. Only small marks go through the baked light.
   T.register = () => {
-    const im = img(32, 32), r = rng(4131);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const dx = x - 15.5, dy = y - 15.5, d = Math.hypot(dx, dy), a = Math.atan2(dy, dx) + d * 0.08;
-      let c = add([70, 72, 74], Math.cos(a * 12) * 14 + (r() - 0.5) * 6);
-      if (d < 6) c = add([40, 40, 42], (r() - 0.5) * 6);
-      if (d > 14.5) c = [58, 60, 62];
-      put(im, x, y, c);
+    const W = 64, C = 32, H = field(W, W), grit = fbm(4131, W, W, [4, 2], [0.1, 0.06]), BOLT = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, grit(x, y));
+    for (let k = 0; k < 16; k++) {
+      const a = (k + 0.5) / 16 * Math.PI * 2, cx = C + 30 * Math.cos(a), cy = C + 30 * Math.sin(a);
+      for (let y = Math.floor(cy) - 3; y <= cy + 3; y++) for (let x = Math.floor(cx) - 3; x <= cx + 3; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        if (d < 1.4) { H.add(x, y, 1 * Math.sqrt(1 - (d / 1.4) ** 2)); BOLT[I64(x, y)] = 1; }
+      }
     }
-    return im;
+    return bake(H, (x, y) => {
+      const dx = x + 0.5 - C, dy = y + 0.5 - C, d = Math.hypot(dx, dy) / C, i = I64(x, y);
+      if (BOLT[i]) return [86, 86, 88];
+      if (d > 0.88) return shade([64, 66, 68], d > 0.97 ? 0.7 : d < 0.9 ? 0.75 : 1.08);
+      if (d < 0.36) return shade([40, 38, 37], d > 0.32 ? 1.35 : 1 - smooth(0.3, 0, d) * 0.3);
+      if (d < 0.4) return [26, 25, 24];
+      const f = wrap((Math.atan2(dy, dx) + d * 1.6) / (Math.PI * 2) * 16 * 64, 64) / 64;
+      const c = mix([86, 88, 90], [54, 56, 58], f);
+      return f > 0.9 ? [22, 22, 22] : shade(mix(c, [40, 36, 32], smooth(0.6, 0.4, d) * 0.5), 1);
+    }, 0.5, { cavity: 0.1, gloss: 0.25 });
   };
-  // Pulverised-coal flame, four frames (animated by a .mcmeta): white-yellow core, orange, red rim, flickering.
+
+  // Pulverised-coal flame, four frames (animated by a .mcmeta, interpolated): a turbulent incandescent cloud rising
+  // through the tile, white-yellow where it is thickest, orange, red at the thin edges. Each noise layer moves a whole
+  // number of tile heights over the four frames, so the loop closes and every frame tiles.
   T.flame = () => {
-    const F = 4, im = img(32, 32 * F), r = rng(4141), n = vnoise(r, 32, 32, 6);
-    for (let f = 0; f < F; f++) for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.hypot(x - 15.5, y - 15.5) / 16, t = n(x + f * 8, y + f * 5) * 0.5 + d;
-      const c = t < 0.35 ? [255, 250, 210] : t < 0.6 ? [255, 206, 80] : t < 0.85 ? [250, 132, 30] : [196, 60, 20];
-      put(im, x, y + f * 32, add(c, (r() - 0.5) * 10));
+    const F = 4, W = 64, im = img(W, W * F);
+    const big = fbm(4141, W, W, [32, 16], [1, 0.5]), mid = fbm(4142, W, W, [16, 8], [1, 0.6]), fine = fbm(4143, W, W, [8, 4], [1, 0.5]), warp = fbm(4144, W, W, [32], [1]);
+    for (let f = 0; f < F; f++) for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const wx = warp(x, y + f * 16) * 14, wy = warp(x + 21, y + f * 16) * 10;
+      const t = 0.5 + big(x + wx, y + f * 16 + wy) * 1.1 + mid(x - wx * 0.5, y + f * 32) * 0.55 + fine(x + f * 16, y + f * 48) * 0.25;
+      const c = t > 0.78 ? mix([255, 214, 96], [255, 248, 206], smooth(0.78, 1.05, t)) : t > 0.5 ? mix([250, 128, 30], [255, 214, 96], (t - 0.5) / 0.28)
+        : t > 0.25 ? mix([200, 62, 20], [250, 128, 30], (t - 0.25) / 0.25) : mix([150, 38, 14], [200, 62, 20], Math.max(0, t / 0.25));
+      put(im, x, y + f * W, c);
     }
-    return im;
-  };
-  // Boiler control board mimic: beige board, the furnace and convective pass in black, drum, steam line red,
-  // feed water green, air blue, flue gas yellow, burner positions orange.
-  T.mimic = () => {
-    const im = img(32, 32), r = grain(im, [204, 198, 176], 4151, 2, 2, 8);
-    const ink = [28, 28, 30];
-    rect(im, 4, 9, 10, 18, ink); rect(im, 5, 10, 8, 16, [204, 198, 176]);   // furnace
-    rect(im, 16, 9, 6, 18, ink); rect(im, 17, 10, 4, 16, [204, 198, 176]);  // convective pass
-    rect(im, 6, 4, 14, 3, ink); rect(im, 7, 5, 12, 1, [70, 120, 200]);     // drum
-    for (const y of [16, 21]) { rect(im, 3, y, 3, 2, [240, 130, 30]); }     // burners
-    rect(im, 19, 2, 1, 3, [190, 40, 30]); rect(im, 19, 2, 11, 1, [190, 40, 30]); // steam out
-    rect(im, 22, 24, 8, 1, [40, 140, 70]); rect(im, 29, 6, 1, 19, [40, 140, 70]); // feed water
-    rect(im, 0, 28, 8, 1, [50, 90, 190]); rect(im, 0, 18, 1, 11, [50, 90, 190]);  // air
-    rect(im, 22, 12, 6, 1, [220, 180, 30]);                                   // flue gas
-    for (let x = 0; x < 32; x++) { put(im, x, 0, [120, 116, 104]); put(im, x, 31, [120, 116, 104]); }
-    return im;
-  };
-  // Drum water level glass: steel frame, dark window, water in the lower half, a red mark at normal level.
-  T.level = () => {
-    const im = img(16, 16), r = rng(4161);
-    rect(im, 0, 0, 16, 16, [70, 72, 76]);
-    for (let y = 1; y < 15; y++) for (let x = 5; x < 11; x++) put(im, x, y, y > 8 ? add([70, 130, 170], (r() - 0.5) * 10) : add([34, 38, 44], (r() - 0.5) * 6));
-    rect(im, 4, 8, 8, 1, [200, 40, 30]);
-    return im;
-  };
-  // Boiler tubes: dark steel with oxide (economiser), and temper-tinted superheater steel (straw to purple-blue).
-  T.tube = () => {
-    const im = img(32, 32), r = grain(im, [74, 72, 70], 4171, 5, 8, 8);
-    for (let k = 0; k < 30; k++) put(im, r() * 32, r() * 32, [104, 76, 54]);
-    return im;
-  };
-  T.tube_hot = () => {
-    const im = img(32, 32), r = rng(4181), n = vnoise(r, 32, 32, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const t = n(x, y), c = t < 0.35 ? [96, 84, 120] : t < 0.6 ? [84, 98, 132] : t < 0.8 ? [130, 104, 70] : [92, 86, 84];
-      put(im, x, y, add(c, (r() - 0.5) * 10));
-    }
-    return im;
-  };
-  // Tube sheet of the tubular air heater: a grid of tube ends with dark bores and sooty rims.
-  T.tubesheet = () => {
-    const im = img(32, 32), r = grain(im, [96, 94, 90], 4191, 4, 4, 8);
-    for (let y = 2; y < 32; y += 4) for (let x = 2; x < 32; x += 4) {
-      rect(im, x - 1, y - 1, 3, 3, [130, 126, 120]); rect(im, x, y, 1, 1, [16, 14, 14]); put(im, x + 1, y, [40, 36, 34]);
-    }
-    return im;
-  };
-  // Soot-streaked dark grey paint of the induced draught fan.
-  T.id_paint = () => {
-    const im = img(32, 32), r = grain(im, [74, 78, 80], 4201, 4, 6, 8);
-    for (let k = 0; k < 7; k++) { const x = Math.floor(r() * 32), y0 = Math.floor(r() * 16); for (let j = 0; j < 8 + r() * 12; j++) put(im, x + (j > 6 ? 1 : 0), y0 + j, add(get(im, x, y0 + j), -22)); }
-    return im;
-  };
-  // Rotation arrow decal for the fan casings (red on the paint).
-  T.arrow = () => {
-    const im = img(16, 16);
-    rect(im, 0, 0, 16, 16, [210, 206, 196]);
-    rect(im, 3, 7, 8, 2, [190, 30, 24]);
-    for (let k = 0; k < 4; k++) rect(im, 10 + k, 4 + k, 1, 8 - 2 * k, [190, 30, 24]);
     return im;
   };
 
+  // Boiler control board mimic, the whole plate: cream enamel, the flow diagram in raised strips screwed on — furnace
+  // and convective pass outlined in black, the drum, steam out red, feed water green, air blue, flue gas yellow
+  // (GOST 14202 colours), burner positions orange; the enamel grimy along the foot where hands rest.
+  T.mimic = () => {
+    const W = 64, H = field(W, W), M = new Array(W * W).fill(null), peel = fbm(4151, W, W, [6, 3], [0.06, 0.04]), grime = fbm(4152, W, W, [16, 6], [1, 0.5]);
+    const ink = [32, 32, 34], BOARD = [204, 198, 176];
+    const strip = (x0, y0, w, h, c) => { for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) M[y * W + x] = c; };
+    const frame = (x0, y0, w, h) => { strip(x0, y0, w, 2, ink); strip(x0, y0 + h - 2, w, 2, ink); strip(x0, y0, 2, h, ink); strip(x0 + w - 2, y0, 2, h, ink); };
+    frame(8, 18, 20, 36); frame(32, 18, 12, 36);
+    strip(12, 8, 28, 6, ink); strip(14, 10, 24, 2, [70, 120, 200]);
+    for (const y of [32, 42]) strip(6, y, 6, 4, [240, 130, 30]);
+    strip(38, 4, 2, 6, [190, 40, 30]); strip(38, 4, 22, 2, [190, 40, 30]);
+    strip(44, 48, 16, 2, [40, 140, 70]); strip(58, 12, 2, 38, [40, 140, 70]);
+    strip(0, 56, 16, 2, [50, 90, 190]); strip(0, 36, 2, 22, [50, 90, 190]);
+    strip(44, 24, 12, 2, [220, 180, 30]);
+    // screws: a dark ring round a light centre at each strip end and every ~12 px along the long strips
+    const SC = new Uint8Array(W * W), scr = (cx, cy) => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) SC[wrap(cy + dy, W) * W + wrap(cx + dx, W)] = dx || dy ? 1 : 2; };
+    [[13, 11], [38, 11], [26, 11], [39, 5], [58, 5], [49, 5], [59, 49], [45, 49], [58, 30], [58, 14], [1, 57], [1, 37], [1, 47], [15, 57], [7, 57]].forEach(([cx, cy]) => scr(cx, cy));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y) + (SC[y * W + x] ? 0.9 * (SC[y * W + x] === 2 ? 1 : 0.4) : 0) + (M[y * W + x] ? 1 : 0) + (y < 2 || y > 61 ? 0.8 : 0));
+    return bake(H, (x, y) => {
+      if (y < 2 || y > 61) return [120, 116, 104];
+      const sc = SC[y * W + x];
+      if (sc) return sc === 2 ? [210, 206, 196] : [52, 50, 48];
+      const m = M[y * W + x];
+      if (m) return m;
+      const g = smooth(44, 61, y) * smooth(-0.1, 0.4, grime(x, y)), burner = Math.hypot(x - 9, Math.min(Math.abs(y - 34), Math.abs(y - 44))) < 9 ? 0.12 : 0;
+      const B2 = shade(BOARD, 1 + ((x + y) / 128 - 0.5) * 0.08);
+      const c = g > 0 ? mix(B2, [150, 142, 120], g * 0.5) : B2;
+      return burner ? mix(c, [160, 150, 128], burner) : c;
+    }, 0.6, { cavity: 0.1, gloss: 0.2 });
+  };
+
+  // Drum water level gauge, the whole plate: the steel body with its cover bolts, the glass window let into it
+  // (steam above, dark, a highlight down the glass), water below with the meniscus bright, the red normal-level
+  // pointer across.
+  T.level = () => {
+    const W = 32, H = field(W, W), grit = fbm(4161, W, W, [4, 2], [0.12, 0.08]), BOLTS = [];
+    for (const bx of [4, 27.5]) for (const by of [4, 10, 22, 28]) BOLTS.push([bx, by]);
+    const win = (x, y) => x >= 10 && x <= 21 && y >= 2 && y <= 29;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, grit(x, y) + (win(x, y) ? -1.2 : 0) + (x === 9 || x === 22 ? 0.5 : 0));
+    for (const [bx, by] of BOLTS) dome(H, bx, by, 1.6, 1.1);
+    return bake(H, (x, y) => {
+      if (y >= 16 && y <= 17 && x >= 8 && x <= 23) return [200, 40, 30];
+      if (BOLTS.some(([bx, by]) => Math.hypot(x + 0.5 - bx, y + 0.5 - by) < 1.6)) return [92, 94, 98];
+      if (!win(x, y)) return x === 9 || x === 22 ? [96, 98, 102] : [70, 72, 76];
+      const hi = x === 12 ? 1 : x === 13 ? 0.4 : 0;
+      if (y < 18) return mix([34, 38, 44], [120, 130, 140], hi * 0.6);
+      if (y === 18) return [150, 190, 214];
+      return mix(mix([76, 136, 176], [48, 96, 132], (x - 10) / 11), [170, 206, 226], hi * 0.6);
+    }, 0.6, { cavity: 0.12, gloss: 0.3 });
+  };
+
+  // Economiser tubes in the flue gas: dark oxide drawn along the tube, a few small brown flakes where the scale
+  // spalled, fly ash caked powdery on the upstream side of each tube.
+  T.tube = () => {
+    const W = 64, H = field(W, W), draw = fbm(4171, W, W, [32, 4], [1, 0.5]), flk = fbm(4172, W, W, [6, 3], [1, 0.5]), ashf = fbm(4173, W, W, [6, 3], [1, 0.5]);
+    const side = (x) => smooth(0.15, 0.85, wrap(x, 16) / 16);
+    const fl = (x, y) => flk(x, y) > 0.3, ashA = (x, y) => smooth(0.0, 0.3, side(x) * 0.9 + ashf(x, y) * 0.9 - 0.72);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, draw(x, y) * 0.25 + ashA(x, y) * 1.0 + (fl(x, y) ? -0.35 : 0));
+    return bake(H, (x, y) => {
+      let col = shade([70, 68, 66], 1 + draw(x, y) * 0.08);
+      if (fl(x, y)) col = mix(col, (!fl(x - 1, y - 1) || !fl(x, y - 1)) ? [104, 76, 56] : [90, 66, 50], 0.85);
+      else if (fl(x + 1, y + 1) || fl(x, y + 1)) col = shade(col, 0.8);
+      const a = ashA(x, y);
+      return a > 0 ? mix(col, [150, 144, 132], a * 0.65) : col;
+    }, 0.6, { cavity: 0.15 });
+  };
+  // Superheater platen tubes, hot alloy steel in about 1000 C gas: charcoal oxide, only narrow bronze and steel-blue
+  // bands along the tube, sintered tan ash lumped on the upstream face with a sheen where it fused.
+  T.tube_hot = () => {
+    const W = 64, H = field(W, W), band = streaks(4182, 8, [16, 6], [1, 0.5]), draw = fbm(4184, W, W, [32, 4], [1, 0.5]), lp = lumps(W, 70, 4183, 1.2, 2.6, 0.6), ashf = fbm(4185, W, W, [8, 4], [1, 0.5]);
+    const ashM = (x, y) => smooth(0.0, 0.3, smooth(0.2, 0.9, wrap(x, 16) / 16) * 0.9 + ashf(x, y) * 0.7 - 0.5);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, draw(x, y) * 0.2 + ashM(x, y) * (0.4 + lp(x, y).h * 1.2));
+    return bake(H, (x, y) => {
+      let col = shade([84, 84, 85], 1 + draw(x, y) * 0.08);
+      const b = band(x, y);
+      if (b > 0.3) col = mix(col, b > 0.45 ? [118, 98, 74] : [88, 94, 108], smooth(0.3, 0.5, b) * 0.15);
+      const a = ashM(x, y);
+      if (a > 0) col = mix(col, mix([150, 132, 110], [158, 120, 98], smooth(0.3, 0.9, lp(x, y).site.v)), a * 0.9);
+      return col;
+    }, 0.6, { cavity: 0.12, gloss: 0.3 });
+  };
+
+  // Top tube sheet of the tubular air heater: tube ends in a staggered pitch (eight rows, eight a row), each tube a
+  // thin ring expanded into the plate with a black sooted bore, a few leaking tubes plugged, fly ash drifted over the
+  // plate and choking some mouths, the plate rusting under it.
+  T.tubesheet = () => {
+    const W = 64, H = field(W, W), r = rng(4191), ash = fbm(4192, W, W, [16, 6, 3], [1, 0.5, 0.25]), rust = fbm(4193, W, W, [16, 6], [1, 0.5]);
+    const T2 = [], K = new Uint8Array(W * W);
+    for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) T2.push([(i + 0.5 + (j % 2) * 0.5) * 8, (j + 0.5) * 8, r() < 0.04]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, Math.max(0, ash(x, y)) * 1.8);
+    for (const [cx, cy, plug] of T2) for (let y = Math.floor(cy) - 3; y <= cy + 3; y++) for (let x = Math.floor(cx) - 3; x <= cx + 3; x++) {
+      let dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+      if (dx > 32) dx -= 64; if (dx < -32) dx += 64; if (dy > 32) dy -= 64; if (dy < -32) dy += 64;
+      const d = Math.hypot(dx, dy), i = I64(x, y), choked = ash(x, y) > 0.3;
+      if (d < 1.5 && !plug) { H.set(x, y, choked ? 0.4 : -2.5); K[i] = choked ? 5 : 1; } else if (d < 2.4) { H.set(x, y, plug ? 1 : 0.5 + Math.max(0, ash(x, y))); K[i] = plug ? 3 : 2; }
+    }
+    return bake(H, (x, y) => {
+      const i = I64(x, y), a = smooth(-0.05, 0.35, ash(x, y));
+      if (K[i] === 1) return [18, 16, 15];
+      if (K[i] === 5) return [96, 90, 82];
+      let c = K[i] === 2 ? [124, 120, 114] : K[i] === 3 ? [134, 128, 118] : mix([110, 108, 104], [112, 80, 58], smooth(0.0, 0.45, rust(x, y)) * 0.7);
+      return a > 0 ? mix(c, [152, 146, 134], a * 0.8 * (a < 0.5 ? 0.8 : 1)) : c;
+    }, 0.6, { cavity: 0.12 });
+  };
+  // Induced draught fan casing, dark grey paint on steel plate: a bolted flange across the casing, flue gas weeping out
+  // of the gaps between the bolts has left soot runs down below it, the paint round the flange is heat-faded and
+  // chipped where spanners hit it with rust bleeding from the chips, ash settled on top of the flange and the bolts.
+  T.id_paint = () => {
+    const W = 64, H = field(W, W), r = rng(4201), roll = streaks(4202, 8, [32, 16], [1, 0.5]), ash = fbm(4203, W, W, [16, 6], [1, 0.5]), ragged = fbm(4204, W, W, [8, 4], [1, 0.5]);
+    const SOOT = new Float32Array(W * W), CH = new Float32Array(W * W), RU = new Float32Array(W * W), FY = 24, FH = 4, BOLT = new Uint8Array(W * W);
+    const streak = streaks(4205, 6, [8, 4, 2], [1, 0.5, 0.25]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const fy = y - FY;
+      H.set(x, y, roll(x, y) * 0.3 + (fy >= 0 && fy < FH ? 1.6 : 0));
+    }
+    const bolts = [];
+    for (let k = 0; k < 8; k++) { const bx = k * 8 + 4, by = FY + 2; bolts.push([bx, by]); dome(H, bx, by, 1.9, 0.9); for (let y = by - 2; y <= by + 2; y++) for (let x = bx - 2; x <= bx + 2; x++) if (Math.hypot(x + 0.5 - bx, y + 0.5 - by) < 1.9) BOLT[I64(x, y)] = Math.hypot(x + 0.5 - bx, y + 0.5 - by) > 1.2 ? 1 : 2; }
+    // soot runs from the gaps between bolts (x = 0, 8, ...), spreading and fading downward, streaky along their length
+    for (const gx of [0, 8, 16, 24, 32, 40, 48, 56]) {
+      if (r() < 0.35) continue;
+      const len = 14 + r() * 24, wid = 1 + r() * 1.2, y0 = FY + FH;
+      for (let t = 0; t < len; t++) {
+        const w2 = wid * (1 + 2 * t / len), cx = gx + Math.sin(t * 0.12 + gx) * 1.2;
+        for (let o = -8; o <= 8; o++) {
+          const j = I64(cx + o, y0 + t), k = Math.exp(-(o * o) / (2 * w2 * w2)) * smooth(0, 2, t) * (1 - t / len) * (0.55 + streak(cx + o, y0 + t) * 0.7);
+          SOOT[j] = Math.max(SOOT[j], Math.min(0.7, k));
+        }
+      }
+    }
+    // chips along the flange edge and on the bolt heads
+    const spots = [];
+    for (const [bx, by] of bolts) if (r() < 0.45) spots.push([bx + (r() - 0.5) * 2, by + (r() - 0.5) * 2, 1 + r() * 0.8]);
+    for (let i = 0; i < 6; i++) spots.push([r() * W, r() < 0.5 ? FY : FY + FH, 1 + r() * r() * 2.5]);
+    for (const [cx, cy, e] of spots) {
+      let low = cy;
+      for (let y = Math.floor(cy - 5); y <= cy + 5; y++) for (let x = Math.floor(cx - 5); x <= cx + 5; x++) {
+        const m = 1 - Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / e + ragged(x, y) * 1.1, j = I64(x, y);
+        if (m > 0.35) { CH[j] = 1; H.add(x, y, -0.3); low = Math.max(low, y); } else if (m > 0.1) RU[j] = Math.max(RU[j], 0.4);
+      }
+      const run = 3 + r() * 6;
+      for (let t = 0; t < run; t++) { const j = I64(cx + Math.sin(t * 0.4) * 0.6, low + 1 + t); RU[j] = Math.max(RU[j], 0.45 * (1 - t / run)); }
+    }
+    return bake(H, (x, y) => {
+      const i = I64(x, y), fy = y - FY;
+      let c = shade([76, 80, 82], 1 + roll(x, y) * 0.1);
+      const dist = fy < 0 ? -fy : fy >= FH ? fy - FH + 1 : 0, fade = Math.exp(-dist / 12);
+      c = mix(c, [92, 94, 94], 0.3 * fade);
+      if (BOLT[i] === 1) c = [30, 30, 32]; else if (BOLT[i] === 2) c = shade(c, 1.1);
+      if (CH[i]) c = [88, 60, 44];
+      else if (RU[i] > 0) c = mix(c, [98, 68, 50], RU[i] * 0.8);
+      if (SOOT[i] > 0) c = mix(c, [36, 35, 34], SOOT[i] * 0.75);
+      const a = smooth(0.15, 0.6, ash(x, y)) * 0.3 + (fy === 0 || (BOLT[i] && BOLT[I64(x, y + 1)] === 0) ? 0.18 : 0);
+      return a > 0 ? mix(c, [120, 116, 108], a) : c;
+    }, 0.55, { cavity: 0.12, gloss: 0.12 });
+  };
+
+  // Rotation arrow, the whole plate: a riveted enamelled sign, red arrow on off-white, four rivets, grime at the foot.
+  T.arrow = () => {
+    const W = 32, H = field(W, W), grime = fbm(4211, W, W, [8, 4], [1, 0.5]);
+    const RIV = [[2.5, 2.5], [29.5, 2.5], [2.5, 29.5], [29.5, 29.5]];
+    const arrow = (x, y) => {
+      const px = x + 0.5, py = y + 0.5;
+      if (px >= 6 && px <= 21 && py >= 14 && py <= 18) return true;
+      return px >= 19 && px <= 27.5 && Math.abs(py - 16) <= (27.5 - px) * 0.95;
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (x === 0 || y === 0 || x === W - 1 || y === W - 1 ? -0.4 : 0) + (arrow(x, y) ? 0.15 : 0));
+    for (const [rx, ry] of RIV) dome(H, rx, ry, 1.3, 0.9);
+    return bake(H, (x, y) => {
+      if (RIV.some(([rx, ry]) => Math.hypot(x + 0.5 - rx, y + 0.5 - ry) < 1.3)) return [168, 168, 166];
+      let c = arrow(x, y) ? [190, 32, 26] : [212, 208, 198];
+      const g = smooth(18, 31, y) * smooth(0, 0.5, grime(x, y));
+      if (g > 0) c = mix(c, [150, 140, 122], g * 0.45);
+      return c;
+    }, 0.6, { cavity: 0.1, gloss: 0.25 });
+  };
   const MAT = Object.assign({}, PLANT.MAT, {
     wclad: { tex: TEX + 'wall_clad', P: 16 }, ww: { tex: TEX + 'waterwall', P: 16 }, wws: { tex: TEX + 'waterwall_slag', P: 16 },
     fb: { tex: TEX + 'firebrick', P: 16 }, fire: { tex: TEX + 'flame', P: 16 }, tube: { tex: TEX + 'tube', P: 16 },
@@ -415,7 +640,7 @@
   }
 
   window.WTB = {
-    paint, ids: Object.keys(BUILDS),
+    paint, ids: Object.keys(BUILDS), javaOf: (id) => BUILDS[id] && (BUILDS[id].java || id),
     build: realize,
     preview(root, ids, dx) {
       const m = BUILDS[ids[0]].model();

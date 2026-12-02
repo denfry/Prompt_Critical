@@ -13,27 +13,383 @@
 // x through (y 12, z 16) at x -16..-10; reciprocating crankshaft about x through (y 8, z 16), pistons along z at
 // x 13..15, y 10..12; floating roof moves in y.
 (function () {
-  const { rng, img, put, get, add, mix, rect, grain, vnoise } = PCART;
+  const { rng, img, put, mix, vnoise } = PCART;
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
   const { P, lamp, cabinet, vessel, drum, flange, motor, gauge, ladder } = FUTK;
   const D = 'm8field/', T = {};
 
-  T.tank_silver = () => { const im = img(32, 32), r = grain(im, [176, 180, 182], 36101, 3, 5, 8); for (let x = 0; x < 32; x++) { put(im, x, 15, [140, 144, 146]); put(im, x, 31, [140, 144, 146]); } for (const x of [7, 23]) for (let y = 0; y < 32; y++) put(im, x, y, add(get(im, x, y), -14)); return im; };
-  T.white = FUTK.enamel([226, 226, 220], 36102, 2);
-  T.gasband = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, y >= 6 && y < 10 ? [200, 40, 34] : [222, 184, 40]); return im; };
-  T.yellow_post = FUTK.enamel([226, 188, 40], 36103, 1);
-  T.greygreen = FUTK.enamel([104, 120, 108], 36104, 3);
-  T.greyblue = FUTK.enamel([112, 130, 146], 36105, 3);
-  T.travertine = () => { const im = img(16, 16), r = grain(im, [214, 200, 172], 36111, 6, 8, 4); for (let y = 2; y < 16; y += 4) for (let x = 0; x < 16; x++) if (r() < 0.6) put(im, x, y, [180, 164, 134]); return im; };
-  T.spring_water = () => { const im = img(16, 16), r = rng(36112); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([60, 190, 196], Math.sin(x * 0.7 + y * 0.5) * 10 + (r() - 0.5) * 10)); return im; };
-  T.cracked = () => { const im = img(16, 16), r = grain(im, [118, 110, 100], 36121, 8, 10, 4); for (let k = 0; k < 4; k++) { let x = r() * 16, y = r() * 16; for (let i = 0; i < 12; i++) { put(im, x, y, [36, 32, 30]); x += r() * 2 - 1; y += r() * 2 - 1; } } return im; };
-  T.cracked_hot = () => { const im = img(16, 16), r = grain(im, [118, 110, 100], 36121, 8, 10, 4); for (let k = 0; k < 4; k++) { let x = r() * 16, y = r() * 16; for (let i = 0; i < 12; i++) { put(im, x, y, [255, 170, 60]); x += r() * 2 - 1; y += r() * 2 - 1; } } return im; };
-  T.bitumen = () => { const im = img(16, 16), r = rng(36131); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([20, 18, 16], (r() - 0.5) * 6)); for (let k = 0; k < 7; k++) { const x = r() * 14, y = r() * 14; put(im, x, y, [80, 76, 70]); put(im, x + 1, y, [40, 38, 34]); put(im, x, y + 1, [40, 38, 34]); } return im; };
-  T.salt = () => { const im = img(16, 16), r = rng(36141); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const cell = (Math.floor(x / 4) * 7 + Math.floor(y / 4) * 3) % 5; put(im, x, y, add(mix([236, 220, 216], [214, 176, 172], cell / 5), (x % 4 === 0 || y % 4 === 0 ? -16 : 0) + (r() - 0.5) * 8)); } return im; };
-  const slick = (a) => () => { const im = img(16, 16), r = rng(36151); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const t = (Math.sin(x * 0.5 + y * 0.3) + 1) / 2; const c = t < 0.33 ? [120, 60, 150] : t < 0.66 ? [40, 140, 120] : [170, 140, 40]; put(im, x, y, [c[0], c[1], c[2], a]); } return im; };
-  T.slick0 = slick(170); T.slick1 = slick(130); T.slick2 = slick(90); T.slick3 = slick(50);
-  T.soot_red = () => { const im = img(16, 16), r = rng(36161); grain(im, [70, 30, 26], 36162, 6, 10, 4); for (let k = 0; k < 40; k++) put(im, r() * 16, r() * 16, [20, 18, 16]); return im; };
-  T.cryo = () => { const im = img(16, 16); rect(im, 0, 0, 16, 16, [40, 90, 170]); for (let k = -5; k <= 5; k++) { put(im, 8 + k, 8, [240, 240, 240]); put(im, 8, 8 + k, [240, 240, 240]); put(im, 8 + k, 8 + k, [240, 240, 240]); put(im, 8 + k, 8 - k, [240, 240, 240]); } return im; };
-  T.he = FUTK.enamel([150, 120, 80], 36171, 0);
+  // ---------------------------------------------------------------- relief painting (art restyle 2026-12)
+  // 4 px per model unit: a tile of period P units is 4P px, a face mapped by fixed UV is the old drawing scaled up
+  // as a whole. Each texture is a height field lit from the top left plus an albedo, every mark with a cause.
+  const wd = (d, n) => d - n * Math.round(d / n);
+  const c01 = (v) => Math.max(0, Math.min(1, v));
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  }
+  // What water carries down from (x, y): a run that narrows, wanders a little and fades out over len px.
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // Flakes knocked off a coat, [x, y, size] each with a torn outline: 2 bare metal, 1 primer rim, 0 paint.
+  function chipMap(W, list, seed) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]), C = new Uint8Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) { k = 2; break; }
+        if (d < 1.45) k = 1;
+      }
+      C[y * W + x] = k;
+    }
+    return (x, y) => C[wrap(y, W) * W + wrap(x, W)];
+  }
+  // A scrape len px long at angle a: a shallow groove, M marks where the coat is gone.
+  function scrape(H, M, x, y, len, a, depth) {
+    for (let t = 0; t < len; t += 0.5) {
+      const px = x + Math.cos(a) * t, py = y + Math.sin(a) * t, w = Math.sin(Math.PI * t / len);
+      H.add(px, py, -depth * w);
+      if (M && w > 0.25) M.set(px, py, Math.max(M.at(px, py), w));
+    }
+  }
+  // Paint over steel: the coat follows the plate under it (slow wave, mill scale), carries its brush furrows and is
+  // knocked through in chips with primer round the rim, bare steel inside, rust round the spot and run down below.
+  // o.marks adds the texture's own marks to the height field and masks; R rust, O oil, D dirt, S scraped.
+  function coat(o) {
+    const W = 64, r = rng(o.seed), H = field(W, W), R = field(W, W), O = field(W, W), D = field(W, W), S = field(W, W);
+    const wave = fbm(o.seed + 1, W, W, [32, 16], [1, 0.5]), tone = fbm(o.seed + 2, W, W, [24, 10], [1, 0.5]);
+    const scale = fbm(o.seed + 3, W, W, [16, 8, 4], [1, 0.6, 0.3]);
+    const sx = o.brushLen || 8, bn = o.brush === 'y' ? vnoise(r, W, W / sx, 2) : vnoise(r, W / sx, W, 2);
+    const brush = o.brush === 'y' ? (x, y) => bn(x, y / sx) : (x, y) => bn(x / sx, y);
+    const list = [];
+    for (let i = 0; i < o.chips; i++) list.push([r() * W, r() * W, o.chip[0] + r() * (o.chip[1] - o.chip[0])]);
+    const chip = chipMap(W, list, o.seed + 4);
+    if (!o.noRust) for (const [cx, cy, s] of list) {
+      dab(R, cx, cy, s * 1.9, 0.4);
+      if (r() < o.runs) smear(R, cx + (r() - 0.5) * s, cy + s, 6 + r() * 12, 0.5 + s * 0.3, 0.8, r);
+    }
+    const ctx = { W, r, H, R, O, D, S, chip, wave, tone };
+    if (o.marks) o.marks(ctx);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = chip(x, y);
+      H.add(x, y, wave(x, y) * o.wave + scale(x, y) * (o.scale || 0) + (brush(x, y) - 0.5) * (o.brushAmp || 0) - (k ? 0.7 : 0) - (k === 2 ? 0.3 : 0) - S.at(x, y) * 0.3);
+    }
+    return bake(H, (x, y) => {
+      const k = chip(x, y), s = c01(S.at(x, y));
+      let c = k === 2 ? o.bare : k === 1 ? o.primer : shade(o.base, 1 + tone(x, y) * o.tone + (brush(x, y) - 0.5) * (o.brushTone || 0));
+      if (o.tint) c = o.tint(c, x, y, k, ctx);
+      if (s > 0.2 && !k) c = mix(c, s > 0.6 ? o.bare : o.primer, 0.75);
+      const rust = c01(R.at(x, y)), oil = c01(O.at(x, y)), dirt = c01(D.at(x, y));
+      if (rust > 0.03) c = mix(c, o.rustC, Math.min(0.85, rust * (k === 2 || s > 0.6 ? 1 : 0.55)));
+      if (oil > 0.03) c = mix(c, o.oilC, oil * 0.75);
+      if (dirt > 0.03) c = mix(c, o.dirtC, Math.min(0.9, dirt));
+      return o.post ? o.post(c, x, y, k, ctx) : c;
+    }, o.k || 0.8, { gloss: o.gloss || 0, cavity: o.cavity });
+  }
+
+  // Aluminium paint on a storage tank shell (the leafing flake in the binder gives the dull metal sheen, sun and rain
+  // chalk it grey): one horizontal girth weld a course with its rippled bead standing proud, the coat failing first
+  // along the bead so rust bleeds out of it and runs down, grime caught on the bead and washed down in streaks.
+  T.tank_silver = () => {
+    const fleck = fbm(36106, 64, 64, [4, 2], [1, 0.6]);
+    return coat({
+      seed: 36101, base: [178, 182, 184], primer: [150, 146, 140], bare: [96, 92, 88], rustC: [142, 92, 58], oilC: [60, 56, 50], dirtC: [124, 122, 116],
+      wave: 0.6, scale: 0.2, brushAmp: 0, tone: 0.05, chips: 3, chip: [0.6, 1.4], runs: 0.8, gloss: 0.15,
+      tint: (c, x, y, k) => (k ? c : shade(c, 1 + fleck(x, y) * 0.05)),
+      marks: ({ r, H, R, D }) => {
+        for (let x = 0; x < 64; x++) for (let j = -2; j <= 2; j++) H.add(x, 60 + j, (1 - (j / 2.6) ** 2) * (0.9 + 0.25 * Math.sin(x * 1.7)));
+        for (let i = 0; i < 4; i++) { const x = r() * 64; dab(R, x, 61, 1.3, 0.6); smear(R, x, 62, 6 + r() * 10, 0.8, 0.8, r); }
+        for (let i = 0; i < 7; i++) smear(D, r() * 64, 62, 10 + r() * 22, 1 + r() * 1.5, 0.35, r);
+      },
+    });
+  };
+  // White on the LPG bullet, so the sun heats the gas less: a smooth sprayed coat, pinpoints of rust bleeding through
+  // from weld spatter under it, grey grime drawn down in faint streaks by rain.
+  T.white = () => {
+    const r0 = rng(36107), rain = vnoise(r0, 64, 8, 2);
+    return coat({
+      seed: 36102, base: [230, 230, 224], primer: [190, 186, 176], bare: [110, 104, 98], rustC: [170, 112, 72], oilC: [90, 86, 80], dirtC: [176, 172, 160],
+      wave: 0.5, scale: 0, brushAmp: 0, tone: 0.025, chips: 2, chip: [0.5, 1.1], runs: 0.9, gloss: 0.15,
+      marks: ({ r, R, D }) => {
+        for (let i = 0; i < 6; i++) { const x = r() * 64, y = r() * 64; dab(R, x, y, 0.7, 0.8); smear(R, x, y + 0.5, 3 + r() * 6, 0.5, 0.45, r); }
+        for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) D.add(x, y, smooth(0.55, 0.85, rain(x, y / 8)) * 0.22);
+      },
+    });
+  };
+  // GOST 14202 marking on gas pipework: yellow enamel brushed round the pipe, and the red warning ring of a flammable
+  // gas painted over it between masking lines (rows 24..40, where the old ring was), its edges a little ragged where
+  // the tape lifted; chips through the red to the yellow and through both to the steel, rust, grime.
+  T.gasband = () => {
+    const r0 = rng(36108), e1 = vnoise(r0, 64, 1, 3), e2 = vnoise(r0, 64, 1, 3);
+    const band = (x, y) => y + 0.5 > 24 + (e1(x, 0) - 0.5) * 1.2 && y + 0.5 < 40 + (e2(x, 0) - 0.5) * 1.2;
+    return coat({
+      seed: 36109, base: [222, 184, 42], primer: [222, 184, 42], bare: [90, 86, 80], rustC: [130, 72, 38], oilC: [60, 50, 36], dirtC: [120, 108, 88],
+      wave: 0.5, scale: 0.15, brushAmp: 0.18, brushLen: 16, brushTone: 0.04, tone: 0.05, chips: 5, chip: [0.6, 1.6], runs: 0.6, gloss: 0.12,
+      tint: (c, x, y, k) => (band(x, y) && k === 0 ? shade([194, 40, 34], c[0] / 222) : k === 1 && !band(x, y) ? [132, 126, 116] : c),
+      marks: ({ H, D, r }) => {
+        for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) if (band(x, y)) H.add(x, y, 0.18);
+        for (let i = 0; i < 8; i++) dab(D, r() * 64, 44 + r() * 20, 1.5 + r() * 2.5, 0.22);
+      },
+    });
+  };
+  // Yellow vehicle enamel on the vibrator truck and the test posts: glossy where it is clean, but they live in the
+  // field, so fine dust is sprayed up over the lower part, a few mud splashes, chips with rust.
+  T.yellow_post = () => coat({
+    seed: 36103, base: [228, 190, 44], primer: [140, 136, 126], bare: [90, 86, 80], rustC: [136, 78, 40], oilC: [60, 50, 36], dirtC: [166, 148, 114],
+    wave: 0.5, scale: 0.1, brushAmp: 0, tone: 0.04, chips: 4, chip: [0.6, 1.8], runs: 0.6, gloss: 0.22,
+    marks: ({ r, H, D }) => {
+      for (let i = 0; i < 90; i++) { const y = 64 * (1 - Math.pow(r(), 1.6)); dab(D, r() * 64, y, 0.4 + r() * 0.7, 0.55); }
+      for (let i = 0; i < 5; i++) { const x = r() * 64, y = 40 + r() * 24, s = 1 + r() * 1.6; for (let k = 0; k < 3; k++) { dab(D, x + (r() - 0.5) * s, y + (r() - 0.5) * s, s, 1.1); dab(H, x, y, s, 0.2); } }
+    },
+  });
+  // Grey-green machinery enamel on the reciprocating compressor, sprayed over plate: compressors are oily, so a thin
+  // film of lube oil darkens it in patches, weeps run down from the joints and packing, and dust sticks to the oil.
+  T.greygreen = () => {
+    const film = fbm(36113, 64, 64, [24, 10], [1, 0.5]);
+    return coat({
+      seed: 36104, base: [102, 120, 106], primer: [130, 126, 118], bare: [84, 80, 76], rustC: [112, 70, 44], oilC: [44, 40, 30], dirtC: [96, 92, 80],
+      wave: 0.7, scale: 0.3, brushAmp: 0, tone: 0.05, chips: 3, chip: [0.6, 1.6], runs: 0.4, gloss: 0.12,
+      marks: ({ r, H, O, D }) => {
+        for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) { const f = c01((film(x, y) - 0.1) * 1.6) * 0.3; O.add(x, y, f); D.add(x, y, f * 0.5); }
+        for (let i = 0; i < 3; i++) { const x = r() * 64, y = r() * 40; dab(O, x, y, 1.6, 0.8); smear(O, x, y, 14 + r() * 18, 0.9 + r() * 0.6, 1.2, r); smear(H, x, y, 12, 0.6, 0.2, r); }
+      },
+    });
+  };
+  // Grey-blue enamel on the cast casings of the turboexpander and the centrifugal compressor: the sand skin of the
+  // casting under the coat, white tide marks where condensate from the cold end dried and left its salts, a lube oil
+  // drip.
+  T.greyblue = () => {
+    const sand = fbm(36114, 64, 64, [3, 1.5], [1, 0.7]), tide = fbm(36115, 64, 64, [32, 16, 8], [1, 0.5, 0.25]);
+    return coat({
+      seed: 36105, base: [112, 130, 146], primer: [130, 126, 118], bare: [78, 76, 74], rustC: [110, 72, 48], oilC: [56, 46, 30], dirtC: [200, 202, 196],
+      wave: 0.6, scale: 0, brushAmp: 0, tone: 0.05, chips: 3, chip: [0.6, 1.6], runs: 0.4, gloss: 0.12,
+      marks: ({ r, H, O, D }) => {
+        for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+          H.add(x, y, sand(x, y) * 0.3);
+          const t = tide(x, y);
+          D.add(x, y, (smooth(0.05, 0.0, Math.abs(t - 0.12)) * 0.4 + smooth(0.04, 0.0, Math.abs(t + 0.18)) * 0.3) * smooth(-0.2, 0.3, t + 0.3));
+        }
+        const x = r() * 64, y = r() * 32; dab(O, x, y, 1.4, 0.9); smear(O, x, y, 22, 1, 1.2, r);
+      },
+    });
+  };
+
+  // Travertine round the hot spring: calcite laid down film by film from the cooling water, so it is banded in wavy
+  // laminae of cream and buff, some iron-stained ochre; elongated pores lie along the layers where gas bubbles were
+  // trapped. The top of the tile is the rim of the pool: wet there, with a green film of algae.
+  T.travertine = () => {
+    const W = 64, H = field(W, W), r = rng(36111), warp = fbm(36116, W, W, [32, 16], [1, 0.5]), grit = fbm(36117, W, W, [4, 2], [1, 0.6]), alg = fbm(36118, W, W, [12, 4], [1, 0.5]);
+    const yy = (x, y) => y + warp(x, y) * 7;
+    const lam = (x, y) => { const v = yy(x, y) / W * 2 * Math.PI; return Math.sin(v * 5 + 0.7) * 0.5 + Math.sin(v * 11 + 2.1) * 0.3 + Math.sin(v * 3) * 0.2; };
+    const pores = [];
+    for (let i = 0; i < 34; i++) pores.push([r() * W, r() * W, 1.2 + r() * 3, 0.5 + r() * 0.7]);
+    const PM = new Float32Array(W * W), py = pores.map(([cx, cy]) => yy(cx | 0, cy | 0));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) pores.forEach(([cx, , rx, ry], i) => {
+      const q = Math.hypot(wd(x + 0.5 - cx, W) / rx, wd(yy(x, y) - py[i], W) / ry);
+      if (q < 1) PM[y * W + x] = Math.max(PM[y * W + x], 1 - q);
+    });
+    const pore = (x, y) => PM[y * W + x];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const l = lam(x, y);
+      H.set(x, y, l * 0.6 - smooth(0.05, 0, Math.abs(l)) * 0.4 + grit(x, y) * 0.25 - pore(x, y) * 2);
+    }
+    return bake(H, (x, y) => {
+      const l = lam(x, y), p = pore(x, y);
+      let c = mix([212, 198, 168], [224, 214, 190], c01(l * 0.8 + 0.5));
+      if (Math.sin(yy(x, y) / W * 2 * Math.PI * 7 + 1) > 0.75) c = mix(c, [196, 150, 96], 0.35);
+      if (Math.abs(l) < 0.05) c = shade(c, 0.9);
+      if (p > 0) c = mix(c, [132, 116, 92], Math.min(1, p * 2));
+      const wet = smooth(10, 0, y) * c01(0.5 + alg(x, y) * 1.5);
+      return wet > 0 ? mix(c, [150, 158, 112], wet * 0.45) : c;
+    }, 0.7, { cavity: 0.2 });
+  };
+  // The hot spring pool from above: clear water over a pale bottom, deep blue over the vent in the middle where the
+  // conduit drops away, turquoise in the shallows; gas and steam bubble up over the vent and send rings of ripples
+  // out across the pool, a light wind wrinkle over all.
+  T.spring_water = () => {
+    const W = 64, H = field(W, W), r = rng(36119), wind = fbm(36120, W, W, [8, 4], [1, 0.5]), bub = [];
+    for (let i = 0; i < 14; i++) { const a = r() * 6.283, q = Math.pow(r(), 0.6) * 5; bub.push([32 + Math.cos(a) * q, 32 + Math.sin(a) * q, 0.6 + r() * 0.9]); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(wd(x + 0.5 - 32, W), wd(y + 0.5 - 32, W));
+      let h = Math.sin(d * 0.85) * 0.7 * Math.exp(-d / 18) * smooth(2, 6, d) + wind(x, y) * 0.35;
+      for (const [bx, by, s] of bub) { const q = Math.hypot(x + 0.5 - bx, y + 0.5 - by) / s; if (q < 1) h += Math.sqrt(1 - q * q) * 1.2; }
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const d = Math.hypot(wd(x + 0.5 - 32, W), wd(y + 0.5 - 32, W));
+      let c = mix([30, 118, 172], [84, 206, 204], smooth(4, 22, d));
+      for (const [bx, by, s] of bub) if (Math.hypot(x + 0.5 - bx, y + 0.5 - by) < s) c = mix(c, [214, 240, 240], 0.55);
+      return c;
+    }, 0.55, { gloss: 0.5, cavity: 0.05 });
+  };
+
+  // Ground over a gas seep: grey clay soil bleached where the gas kills the plants and reduces the iron, dried and
+  // shrunk into polygons with curled rims and open cracks, the soil round the cracks darkened by condensate, a few
+  // pebbles in the crust. The burning seep keeps the same cracks with the gas alight in them, the soil round them
+  // baked red and sooted.
+  function seepGround(hot) {
+    const W = 64, H = field(W, W), r = rng(36121), poly = cells(W, W, 22, 36122), mott = fbm(36123, W, W, [16, 6], [1, 0.5]), fine = fbm(36124, W, W, [3, 1.5], [1, 0.6]);
+    const peb = [];
+    for (let i = 0; i < 9; i++) peb.push([r() * W, r() * W, 0.8 + r() * 1.2, r()]);
+    const pebAt = (x, y) => peb.find(([px, py, s]) => Math.hypot(wd(x + 0.5 - px, W), wd(y + 0.5 - py, W)) < s);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const g = poly(x, y).gap, p = pebAt(x, y);
+      H.set(x, y, (g < 1.3 ? -1.6 : g < 3 ? 0.45 * (3 - g) / 1.7 : 0) + mott(x, y) * 0.5 + fine(x, y) * 0.15 + (p ? 0.8 : 0));
+    }
+    return bake(H, (x, y) => {
+      const g = poly(x, y).gap, p = pebAt(x, y);
+      if (g < 1.3) return [40, 36, 32];
+      let c = mix([124, 118, 110], [142, 130, 112], c01(mott(x, y) * 1.5 + 0.5));
+      if (g < 2.6) c = mix(c, hot ? [120, 62, 40] : [92, 84, 74], (2.6 - g) / 1.3 * (hot ? 0.7 : 0.45));
+      if (hot && g < 4) c = mix(c, [40, 34, 30], (4 - g) / 2.7 * 0.35);
+      if (p) c = mix([110, 104, 98], [156, 146, 128], p[3]);
+      return c;
+    }, 0.7, {
+      cavity: 0.2,
+      emit: hot ? (x, y) => { const g = poly(x, y).gap; return g < 1.3 ? mix([236, 112, 30], [255, 232, 150], c01((1.3 - g) / 1.0)) : null; } : null,
+    });
+  }
+  T.cracked = () => seepGround(false);
+  T.cracked_hot = () => seepGround(true);
+  // Natural bitumen oozing out at the surface: black and glossy where fresh, wrinkled into ropy folds as the skin
+  // cools and creeps, dulled grey-brown where the sun has oxidised it, sand and grit stuck in it, a gas bubble.
+  T.bitumen = () => {
+    const W = 64, H = field(W, W), r = rng(36131), warp = fbm(36132, W, W, [32, 16], [1, 0.5]), lump = fbm(36133, W, W, [32, 12], [1, 0.4]), ox = fbm(36134, W, W, [16, 6], [1, 0.5]);
+    const fold = (x, y) => Math.abs(Math.sin(2 * Math.PI * (4 * y + x) / W + warp(x, y) * 6));
+    const grit = new Map();
+    for (let i = 0; i < 30; i++) grit.set(Math.floor(r() * W) + W * Math.floor(r() * W), r());
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, lump(x, y) * 2.2 + fold(x, y) * 0.6 + (grit.has(x + W * y) ? 0.6 : 0));
+    const bx = r() * W, by = r() * W;
+    dab(H, bx, by, 3.2, 2.4);
+    return bake(H, (x, y) => {
+      const g = grit.get(x + W * y);
+      if (g !== undefined) return g < 0.5 ? [118, 106, 86] : [84, 78, 70];
+      const o = c01((ox(x, y) - 0.12) * 3);
+      return mix([16, 14, 13], [46, 42, 38], o * 0.8);
+    }, 0.8, { gloss: 0.55, cavity: 0.2 });
+  };
+  // Rock salt from the dome: coarse halite crystals interlocked, each its own grain cleaved in steps along its cube
+  // faces so the facets catch the light, milky white to pink where iron oxide stains it, the boundaries between
+  // grains fine and dark, a band of grey anhydrite clay running through the bed with dark specks.
+  T.salt = () => {
+    const W = 64, H = field(W, W), grain = cells(W, W, 30, 36141), warp = fbm(36142, W, W, [32, 16], [1, 0.5]), r = rng(36143);
+    const clay = (x, y) => { const v = y + warp(x, y) * 6; return Math.abs(wd(v - 40, W)) < 3.2 + warp(x, y) * 2; };
+    const specks = new Set();
+    for (let i = 0; i < 40; i++) specks.add(Math.floor(r() * W) + W * Math.floor(r() * W));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const p = grain(x, y), a = p.site.u * Math.PI / 2, step = 2.5 + p.site.v * 2.5;
+      const along = p.sdx * Math.cos(a) + p.sdy * Math.sin(a);
+      H.set(x, y, Math.floor(along / step) * 0.45 + (along / step - Math.floor(along / step)) * 0.12 - (p.gap < 0.8 ? 0.8 : 0));
+    }
+    return bake(H, (x, y) => {
+      const p = grain(x, y), v = p.site.v;
+      if (p.gap < 0.8) return [150, 132, 128];
+      let c = v < 0.45 ? [238, 232, 228] : v < 0.75 ? [228, 196, 190] : [214, 212, 214];
+      c = shade(c, 1 + smooth(6, 0, p.d) * 0.04);
+      if (clay(x, y)) c = specks.has(x + W * y) ? [70, 66, 62] : mix(c, [164, 158, 150], 0.65);
+      return c;
+    }, 0.6, { gloss: 0.15, cavity: 0.15 });
+  };
+  // Crude oil spreading on water (translucent): where the film is thickest it is dark brown, then as it thins the
+  // interference colours of a thin film in their order (bronze, purple, blue, green-gold, silver), drawn out by wind
+  // and current into swirls. Each age thinner: the fresh slick mostly brown with rainbow fringes, the old one a
+  // silvery sheen with a few coloured threads. Thicker film is more opaque.
+  const SHEEN = [[0, [176, 180, 184]], [0.12, [196, 196, 194]], [0.22, [150, 156, 96]], [0.31, [72, 104, 168]], [0.4, [130, 82, 132]], [0.5, [156, 108, 62]], [0.62, [92, 62, 38]], [1, [58, 40, 26]]];
+  const slick = (age, alpha) => () => {
+    const W = 64, im = img(W, W), warp = fbm(36151, W, W, [32, 16], [1, 0.6]), base = fbm(36152, W, W, [32, 16, 8], [1, 0.5, 0.25]), streak = fbm(36153, W, W, [8, 4], [1, 0.5]);
+    const th = new Float32Array(W * W);
+    let sa = 0;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const s = Math.sin(2 * Math.PI * (x + 2 * y) / W + warp(x, y) * 8) * 0.12;
+      th[y * W + x] = c01(0.52 + base(x, y) * 0.9 + s + streak(x, y) * 0.08 - age * 0.17);
+      sa += 0.55 + th[y * W + x] * 0.9;
+    }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = th[y * W + x];
+      let c = SHEEN[SHEEN.length - 1][1];
+      for (let i = 1; i < SHEEN.length; i++) if (t <= SHEEN[i][0]) { c = mix(SHEEN[i - 1][1], SHEEN[i][1], smooth(SHEEN[i - 1][0], SHEEN[i][0], t)); break; }
+      put(im, x, y, [c[0], c[1], c[2], Math.round(Math.min(255, alpha * (0.55 + t * 0.9) * W * W / sa))]);
+    }
+    return im;
+  };
+  T.slick0 = slick(0, 170); T.slick1 = slick(1, 130); T.slick2 = slick(2, 90); T.slick3 = slick(3, 50);
+  // The capping stack after it stood in a well fire: the rig red cooked brown and blistered, blisters burst to the
+  // grey primer, sheets of paint burnt off to blue-black heat-scaled steel, and over everything a dry velvet soot,
+  // thickest in the hollows, wiped off in streaks where the crews have handled it since.
+  T.soot_red = () => {
+    const W = 64, H = field(W, W), r = rng(36161), peel = fbm(36162, W, W, [24, 12, 6], [1, 0.6, 0.3]), soot = fbm(36163, W, W, [16, 6, 3], [1, 0.6, 0.3]), temper = fbm(36164, W, W, [12, 5], [1, 0.5]);
+    const B = field(W, W), burst = field(W, W), wipe = field(W, W);
+    for (let i = 0; i < 46; i++) { const x = r() * W, y = r() * W, s = 0.8 + Math.pow(r(), 2) * 2.2; dab(B, x, y, s, 1.2); if (r() < 0.35) dab(burst, x, y, s * 0.6, 1); }
+    for (let i = 0; i < 2; i++) { const y = r() * W, x0 = r() * W; for (let t = 0; t < 26; t++) dab(wipe, x0 + t, y + Math.sin(t * 0.2) * 1.5, 2.2, 0.35); }
+    const bare = (x, y) => peel(x, y) > 0.22;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, bare(x, y) ? -0.6 : c01(B.at(x, y)) * 1.1 - c01(burst.at(x, y)) * 1.2);
+    return bake(H, (x, y) => {
+      let c;
+      if (bare(x, y)) c = mix([44, 44, 52], [62, 68, 92], c01(temper(x, y) + 0.5));
+      else if (burst.at(x, y) > 0.4) c = [92, 88, 84];
+      else c = mix([96, 38, 30], [70, 34, 28], c01(B.at(x, y)));
+      const s = c01(0.55 + soot(x, y) * 1.4) * (1 - c01(wipe.at(x, y)) * 0.6);
+      return mix(c, [20, 19, 19], Math.min(0.85, s * 0.8));
+    }, 0.6, { cavity: 0.25 });
+  };
+  // Cryogenic warning plate on the cold box (the 16 px drawing scaled 4x, the snowflake about the same centre): blue
+  // stove enamel on a steel plate with a white six-armed snowflake, a rolled rim, four rivets in the corners; rime
+  // from the cold round the rim, a chip with rust at one corner.
+  T.cryo = () => {
+    const W = 64, H = field(W, W), r = rng(36171), rime = fbm(36172, W, W, [8, 3], [1, 0.6]), C = 34, RA = 22;
+    const seg = (px, py, ax, ay, bx, by) => { const vx = bx - ax, vy = by - ay, t = c01(((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)); return Math.hypot(px - ax - vx * t, py - ay - vy * t); };
+    const segs = [];
+    for (let k = 0; k < 6; k++) {
+      const a = -Math.PI / 2 + k * Math.PI / 3, ex = C + Math.cos(a) * RA, ey = C + Math.sin(a) * RA;
+      segs.push([C, C, ex, ey, 1.3]);
+      for (const [f, l] of [[0.5, 7], [0.75, 5]]) for (const s of [-1, 1]) {
+        const bx = C + Math.cos(a) * RA * f, by = C + Math.sin(a) * RA * f, b = a + s * Math.PI / 4;
+        segs.push([bx, by, bx + Math.cos(b) * l, by + Math.sin(b) * l, 1]);
+      }
+    }
+    const flake = (x, y) => segs.some(([ax, ay, bx, by, w]) => seg(x + 0.5, y + 0.5, ax, ay, bx, by) < w) || Math.hypot(x + 0.5 - C, y + 0.5 - C) < 3;
+    const RIV = [[5, 5], [59, 5], [5, 59], [59, 59]], edge = (x, y) => Math.min(x + 0.5, y + 0.5, W - x - 0.5, W - y - 0.5);
+    const chipAt = (x, y) => Math.hypot(x + 0.5 - 61, y + 0.5 - 61) + (rime(x, y) * 3) < 4;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const e = edge(x, y);
+      let h = e < 2.5 ? 0.8 * Math.sin(Math.PI * e / 2.5) + 0.2 : 0;
+      for (const [rx, ry] of RIV) { const q = Math.hypot(x + 0.5 - rx, y + 0.5 - ry) / 1.8; if (q < 1) h = 1 + Math.sqrt(1 - q * q); }
+      if (flake(x, y)) h += 0.12;
+      if (chipAt(x, y)) h -= 0.4;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      if (chipAt(x, y)) return mix([96, 90, 84], [124, 70, 40], 0.6);
+      for (const [rx, ry] of RIV) if (Math.hypot(x + 0.5 - rx, y + 0.5 - ry) < 1.8) return [150, 152, 156];
+      let c = flake(x, y) ? [238, 240, 240] : shade([40, 90, 170], 1 + rime(x, y) * 0.05);
+      const fr = smooth(8, 1, edge(x, y)) * c01(0.4 + rime(x, y) * 1.6);
+      return fr > 0 ? mix(c, [222, 232, 240], fr * 0.5) : c;
+    }, 0.6, { gloss: 0.2, cavity: 0.15 });
+  };
+  // Brown enamel of a helium cylinder (the GOST 949 colour), thick and hard, but cylinders are rolled about on their
+  // foot rings and knocked against racks: scrapes round the circumference through to the grey primer and the steel,
+  // rust in the older ones, chips, dust settled on the shoulder.
+  T.he = () => coat({
+    seed: 36175, base: [150, 120, 80], primer: [128, 124, 116], bare: [88, 84, 80], rustC: [120, 66, 36], oilC: [50, 42, 32], dirtC: [170, 160, 140],
+    wave: 0.5, scale: 0.15, brushAmp: 0, tone: 0.05, chips: 5, chip: [0.6, 1.6], runs: 0.5, gloss: 0.15,
+    marks: ({ r, H, R, S, D }) => {
+      for (let i = 0; i < 6; i++) {
+        const x = r() * 64, y = r() * 64, len = 12 + r() * 20, a = (r() - 0.5) * 0.14;
+        scrape(H, S, x, y, len, a, 0.35);
+        if (r() < 0.5) for (let t = 2; t < len - 2; t += 2) dab(R, x + Math.cos(a) * t, y + Math.sin(a) * t, 0.8, 0.35);
+      }
+      const dust = fbm(36176, 64, 64, [16, 6], [1, 0.5]);
+      for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) D.add(x, y, c01(dust(x, y) * 2) * 0.15);
+    },
+  });
 
   const MATX = {
     silver: { tex: D + 'tank_silver', P: 16 }, wbul: { tex: D + 'white', P: 16 }, gband: { tex: D + 'gasband', P: 16 }, ypost: { tex: D + 'yellow_post', P: 16 },

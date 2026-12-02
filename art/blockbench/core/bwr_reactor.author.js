@@ -17,154 +17,431 @@
 // the safety relief valve bonnets (-6, 61, 25) and (22, 61, 25) in controller coordinates.
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, rect, vnoise, grain, rivet, writePng } = PCART;
+  const { rng, img, put, mix, vnoise, writePng } = PCART;
   const TEX_REL = PCART.ASSETS + '/textures/block/bwr_reactor';
   const DIRS = ['north', 'south', 'east', 'west', 'up', 'down'];
   const T = {};
 
-  // Cast-in-place concrete: board-formed, tie holes on a 0.75 m grid, a few dark pours and pits.
+  // ------------------------------------------------------------------ relief painting, 4 px per model unit
+  // Every texture is a height field plus an albedo, lit from the top left and baked in (PCART.relief). The marks come
+  // from the real parts: formwork boards and tie cones in the concrete, oil-canned stainless cassettes with lapped
+  // edges and buckles, heat tint beside the girth welds of the process pipe, chips and rust runs in the paint.
+  const { wrap, ramp, smooth, fbm, field, bake, shade, cells } = PCART.relief;
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  // Value noise with cells gx px along x and gy px along y (rolling grain, plank grain, reflections); wraps.
+  function aniso(seed, W, H, gx, gy) {
+    if (gy >= gx) { const s = gy / gx, n = vnoise(rng(seed), W * s, H, gy); return (x, y) => n(x * s, y); }
+    const s = gx / gy, n = vnoise(rng(seed), W, H * s, gx);
+    return (x, y) => n(x, y * s);
+  }
+  // Soft ragged patches (paint chips, flash rust, smudges): 1 in the middle of a patch, 0 outside; .list = sites.
+  function blobs(W, H, seed, n, rmin, rmax, rag = 0.8, sy = 1) {
+    const r = rng(seed), m = new Float32Array(W * H), edge = fbm(seed + 7, W, H, [6, 3], [1, 0.7]), list = [];
+    for (let i = 0; i < n; i++) {
+      const cx = r() * W, cy = r() * H, rad = rmin + r() * (rmax - rmin), R = Math.ceil(rad * 2.2 / Math.min(1, sy));
+      list.push([cx, cy, rad]);
+      for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+        const px = wrap(cx + x, W), py = wrap(cy + y, H), d = Math.hypot(x, y * sy) / rad + edge(px, py) * rag;
+        if (d < 1) m[py * W + px] = Math.max(m[py * W + px], 1 - d);
+      }
+    }
+    const f = (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+    f.list = list;
+    return f;
+  }
+  // Paint flakes knocked out of a coat: angular chips, mostly specks, some gathered round a few knocks; 1 in the
+  // middle, 0 outside; .list = sites.
+  function flakes(W, H, seed, n, rmin, rmax, knocks = 2) {
+    const r = rng(seed), m = new Float32Array(W * H), list = [], hubs = [];
+    for (let i = 0; i < knocks; i++) hubs.push([r() * W, r() * H]);
+    for (let i = 0; i < n; i++) {
+      const hub = hubs.length && r() < 0.6 ? hubs[Math.floor(r() * hubs.length)] : null;
+      const cx = hub ? hub[0] + (r() - 0.5) * W * 0.3 : r() * W, cy = hub ? hub[1] + (r() - 0.5) * H * 0.3 : r() * H;
+      const rad = Math.max(1.3, rmin + (rmax - rmin) * Math.pow(r(), 2.2)), nv = 5 + Math.floor(r() * 3), a0 = r() * 6.283, vr = [];
+      for (let k = 0; k < nv; k++) vr.push(0.45 + r() * 0.75);
+      list.push([cx, cy, rad]);
+      const R = Math.ceil(rad * 1.3) + 1;
+      for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+        const px = Math.floor(cx) + x, py = Math.floor(cy) + y, dx = px + 0.5 - cx, dy = py + 0.5 - cy;
+        const t = (((Math.atan2(dy, dx) - a0) / 6.283) % 1 + 1) % 1 * nv, k = Math.floor(t), f = t - k;
+        const d = Math.hypot(dx, dy) / (rad * (vr[k] * (1 - f) + vr[(k + 1) % nv] * f)), i = wrap(py, H) * W + wrap(px, W);
+        if (d < 1) m[i] = Math.max(m[i], 1 - d);
+      }
+    }
+    const fn = (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+    fn.list = list;
+    return fn;
+  }
+  // Trickles running down from sources [x, y, length, strength] (rust under chips and tie holes); 0..1, wraps.
+  function runs(W, H, seed, src) {
+    const r = rng(seed), m = new Float32Array(W * H);
+    for (const [x0, y0, len, k] of src) {
+      let x = x0;
+      for (let t = 0; t < len; t++) {
+        x += (r() - 0.5) * 0.5;
+        const a = k * Math.pow(1 - t / len, 1.3) * (0.7 + r() * 0.3), wd = 0.4 + 1.1 * (1 - t / len);
+        for (let dx = -2; dx <= 2; dx++) {
+          const px = Math.floor(x) + dx, w = clamp(1 - Math.abs(px + 0.5 - x) / (wd + 0.3)), i = wrap(y0 + t, H) * W + wrap(px, W);
+          if (w > 0) m[i] = Math.max(m[i], a * w);
+        }
+      }
+    }
+    return (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+  }
+  // Round pit into a height field (blowholes, dings): depth at the centre, tag written into P where it bites.
+  function pit(F, P, cx, cy, rad, depth, tag) {
+    const R = Math.ceil(rad) + 1;
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+      const x = Math.floor(cx) + i, y = Math.floor(cy) + j, d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (d < 1) { F.add(x, y, -depth * (1 - d * d)); if (P && tag) P[wrap(y, F.h) * F.w + wrap(x, F.w)] = tag; }
+    }
+  }
+  const RUST = [[62, 38, 26], [92, 54, 32], [126, 70, 38], [150, 92, 50]];
+  // Paint over steel: plate waviness and orange peel in the film, chips through the primer to rusting steel, rust
+  // running down from the bigger chips, grime settling in broad patches, touch-up patches of fresher paint.
+  // o: base, primer, bare (chips down to stainless, no rust), chips [n, rmin, rmax], knocks, run, rust, grime,
+  // grimeCol, peel, brush 'x'|'y', brushAmp, touch, touchCol, gloss, k,
+  // height(x, y) and albedo(c, x, y) for the marks of the one part.
+  function coat(W, H, seed, o) {
+    const r = rng(seed), F = field(W, H), [cn, c0, c1] = o.chips;
+    const wave = fbm(seed + 1, W, H, [W / 2, W / 4], [1, 0.5]), peel = fbm(seed + 2, W, H, [3, 1.5], [1, 0.6]);
+    const brush = o.brush ? (o.brush === 'x' ? aniso(seed + 3, W, H, 22, 1.2) : aniso(seed + 3, W, H, 1.2, 22)) : null;
+    const chip = flakes(W, H, seed + 4, cn, c0, c1, 0), rusty = fbm(seed + 5, W, H, [6, 3], [1, 0.6]);
+    const touch = o.touch ? blobs(W, H, seed + 6, o.touch, W / 9, W / 5, 0.45) : null;
+    const run = runs(W, H, seed + 7, chip.list.filter((c) => c[2] > (c0 + c1) / 2)
+      .map(([x, y, rad]) => [x, y + rad * 0.6, (o.run || 14) * (0.5 + r()), 0.3 + r() * 0.4]));
+    const grime = fbm(seed + 8, W, H, [W / 2, W / 4, 8], [1, 0.6, 0.35]);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const c = chip(x, y);
+      let h = wave(x, y) * 0.9 + peel(x, y) * Math.min(o.peel == null ? 0.03 : o.peel, 0.03) + (brush ? (brush(x, y) - 0.5) * 0.1 : 0);
+      if (c > 0.1) h -= smooth(0.1, 0.2, c) * 0.6 + smooth(0.4, 0.55, c) * 0.25;
+      if (o.height) h += o.height(x, y);
+      F.set(x, y, h);
+    }
+    if (brush) { // a few bristle drags: thin raised lines along the brush direction, not tonal bands
+      const rb = rng(seed + 9);
+      for (let i = 0; i < 3; i++) {
+        const bx = Math.floor(rb() * W), by = Math.floor(rb() * H), L = 10 + Math.floor(rb() * 10);
+        for (let t = 0; t < L; t++) F.add(wrap(o.brush === 'x' ? bx + t : bx, W), wrap(o.brush === 'x' ? by : by + t, H), 0.25);
+      }
+    }
+    return bake(F, (x, y) => {
+      const c = chip(x, y);
+      let col = shade(o.base, 1 + wave(x, y) * 0.05 + (brush ? (brush(x, y) - 0.5) * 0.07 * Math.min(o.brushAmp || 0.3, 0.3) : 0) + peel(x, y) * 0.012);
+      if (touch && touch(x, y) > 0.12) col = mix(col, o.touchCol || shade(o.base, 1.07), 0.8);
+      if (c > 0.1) col = c < 0.4 ? (o.primer || [118, 62, 44]) : o.bare ? shade(o.bare, 1 + rusty(x, y) * 0.1) : ramp(RUST, 2 + rusty(x, y) * 3);
+      const ru = run(x, y);
+      if (ru > 0.02) col = mix(col, RUST[2], ru * (o.rust == null ? 0.6 : o.rust));
+      const g = grime(x, y) - 0.08;
+      if (g > 0) col = mix(col, o.grimeCol || [62, 58, 50], clamp(g * (o.grime || 0.6) * 2));
+      return o.albedo ? o.albedo(col, x, y) : col;
+    }, o.k || 0.6, { gloss: o.gloss || 0, cavity: 0.1 });
+  }
+
+  // Cast-in-place concrete of the floor and the pedestal, a 2 m tile: horizontal formwork boards 14-20 cm wide, each
+  // set a little proud or shy of the next and with the grain of its plank printed into the face, grout fins squeezed
+  // out at the board joints, the cold joint between two pours, form-tie cones on a 1 m grid (two patched with mortar,
+  // two open with the cut tie rusting and streaking down), blowholes where the vibrator missed, damp patches.
   T.concrete = () => {
-    const im = img(64, 64), r = rng(301), n = vnoise(r, 64, 64, 16);
-    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-      let c = add([150, 148, 140], (n(x, y) - 0.5) * 22 + (r() - 0.5) * 10);
-      if (y % 16 === 15) c = add(c, -14);
-      put(im, x, y, c);
+    const W = 128, r = rng(301), F = field(W, W), P = new Uint8Array(W * W), n = 11, ws = [], I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    for (let i = 0; i < n; i++) ws.push(9 + r() * 5);
+    const tot = ws.reduce((a, b) => a + b, 0), edge = [0], board = new Int8Array(W), bd = [];
+    for (let i = 0, acc = 0; i < n; i++) { acc += ws[i]; edge.push(Math.round(acc / tot * W)); }
+    for (let i = 0; i < n; i++) {
+      for (let y = edge[i]; y < edge[i + 1]; y++) board[y] = i;
+      bd.push({ set: (r() - 0.5) * 0.8, tone: (r() - 0.5) * 0.07, s: r() * W });
     }
-    for (let k = 0; k < 60; k++) put(im, r() * 64, r() * 64, [112, 110, 104]);
-    for (const [x, y] of [[12, 6], [44, 6], [12, 38], [44, 38]]) { rect(im, x, y, 2, 2, [92, 90, 86]); put(im, x, y, [70, 68, 66]); }
-    return im;
+    const plank = aniso(302, W, W, 40, 2.2), knot = aniso(303, W, W, 14, 1.6), seam = aniso(309, W, W, 40, 1), blot = fbm(304, W, W, [64, 32, 16], [1, 0.6, 0.35]);
+    const fine = fbm(305, W, W, [3, 1.5], [1, 0.7]), fin = aniso(306, W, W, 24, 1), damp = fbm(307, W, W, [64, 24], [1, 0.6]);
+    const lift = (x) => 70 + Math.round(Math.sin(x * 2 * Math.PI / W) * 1.5 + Math.sin(x * 6 * Math.PI / W + 1) * 0.8);
+    const fins = new Set(); // 3 runs of grout squeezed out of a joint, 10-30 px each
+    for (let i = 0; i < 3; i++) { const row = edge[1 + Math.floor(r() * (n - 1))], x0 = Math.floor(r() * W), len = 10 + Math.floor(r() * 20); for (let t = 0; t < len; t++) fins.add(I(x0 + t, row)); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const b = bd[board[y]], ly = lift(x);
+      let h = b.set + (plank(x + b.s, y) - 0.5) * 0.3 + (knot(x + b.s * 2, y) - 0.5) * 0.12 + fine(x, y) * 0.16 + blot(x, y) * 0.5;
+      if (y === edge[board[y]]) { if (fins.has(I(x, y))) { h += 0.6; P[I(x, y)] = 1; } else { h -= 0.25; P[I(x, y)] = 7; } } // joint: continuous line
+      if (y === ly) { h -= 0.7; P[I(x, y)] = 2; } else if (y > ly && y < ly + 3) h -= 0.25;
+      F.set(x, y, h);
+    }
+    for (let k = 0, made = 0; k < 400 && made < 48; k++) {
+      const x = r() * W, y = r() * W, rad = 0.5 + r() * r() * 1.3;
+      if (blot(x, y) + (r() - 0.5) * 0.5 < 0.05) continue;
+      pit(F, P, x, y, rad, 0.9, rad > 1 ? 3 : 8); made++;
+    }
+    const open = [];
+    [[22, 30], [87, 29], [23, 95], [86, 94]].forEach(([x, y], i) => {
+      pit(F, P, x, y, 2.8, i % 3 ? 2.6 : 1.0, i % 3 ? 5 : 4);
+      if (i % 3) { P[I(x, y)] = 6; open.push([x, y + 2, 22 + r() * 16, 0.6]); }
+    });
+    const rust = runs(W, W, 308, open);
+    return bake(F, (x, y) => {
+      const b = bd[board[y]], t = P[I(x, y)];
+      let c = mix([164, 162, 154], [132, 131, 126], clamp(0.5 + blot(x, y) * 1.7));
+      c = shade(c, 1 + b.tone + (plank(x + b.s, y) - 0.5) * 0.03);
+      const dp = damp(x, y) - 0.12;
+      if (dp > 0) c = mix(c, [116, 116, 112], clamp(dp * 2.4) * 0.45);
+      if (t === 1) c = shade(c, 1.06); else if (t === 7) c = shade(c, 0.9); else if (t === 2) c = shade(c, 0.86); else if (t === 3) c = mix(c, [98, 96, 92], 0.5); else if (t === 8) c = shade(c, 0.9);
+      else if (t === 4) c = [170, 166, 156]; else if (t === 5) c = [70, 68, 64]; else if (t === 6) c = [106, 62, 38];
+      const ru = rust(x, y);
+      return ru > 0.02 ? mix(c, [134, 92, 62], ru * 0.55) : c;
+    }, 0.6, { cavity: 0.15 });
   };
-  // Reflective metal insulation: stainless cassettes 1 m square, a raised seam with toggle latches on every joint.
+  // Reflective metal insulation of the vessel: a 1 m stainless cassette per tile. Its folded edge laps over the next
+  // one along the top and the left, a toggle buckle closes each joint at mid-length; the thin sheet is oil-canned into
+  // soft dents, the rolling grain runs down the panel, the room shows in broad reflections, and hands have left greasy
+  // smudges round the buckles.
   T.rmi = () => {
-    const im = img(32, 32), r = rng(311), n = vnoise(r, 32, 32, 16);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      let c = add([178, 182, 184], (n(x, y) - 0.5) * 26 + (r() - 0.5) * 5 + (y < 16 ? 4 : 0));
-      if (x === 0 || y === 0) c = [206, 210, 212];
-      if (x === 1 || y === 1) c = [118, 122, 126];
-      if (x === 31 || y === 31) c = [142, 146, 150];
-      put(im, x, y, c);
+    const W = 64, F = field(W, W), K = new Uint8Array(W * W);
+    const grain = aniso(312, W, W, 1.2, 24), bandR = rng(313), bands = Array.from({ length: 8 }, () => bandR() - 0.5), env = (x, y) => bands[(x >> 3) & 7] + 0.5;
+    // greasy hands only round the two toggle buckles
+    const smudge = (x, y) => Math.max(0, 1 - Math.min(Math.hypot(x - 32, y - 2), Math.hypot(x - 2, y - 32)) / 9) * 0.7;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const e = Math.min(x, y);
+      let h = Math.sin(Math.PI * x / 64) * Math.sin(Math.PI * y / 64) * 0.6 + (grain(x, y) - 0.5) * 0.12; // one oil-can dome
+      if (e < 3) { h = Math.max(h, 1.1 - (e === 0 ? 0.25 : 0) - (e === 2 ? 0.35 : 0)); K[y * W + x] = 1; }
+      F.set(x, y, h);
     }
-    for (const [x, y] of [[15, 0], [0, 15]]) {
-      rect(im, x, y, 3, 2, [96, 98, 100]); put(im, x, y, [220, 222, 224]);
+    for (const [bx, by, w, hh] of [[29, 0, 7, 4], [0, 29, 4, 7]]) for (let y = by; y < by + hh; y++) for (let x = bx; x < bx + w; x++) {
+      const edge = x === bx || y === by || x === bx + w - 1 || y === by + hh - 1;
+      F.set(x, y, edge ? 2.4 : 2.9); K[y * W + x] = edge ? 2 : 3;
     }
-    for (let k = 0; k < 5; k++) { const x = 4 + r() * 22, y = 4 + r() * 22; put(im, x, y, [150, 154, 158]); put(im, x + 1, y, [200, 204, 206]); }
-    return im;
+    return bake(F, (x, y) => {
+      const k = K[y * W + x];
+      if (k === 3) return [128, 132, 136];
+      if (k === 2) return [104, 108, 112];
+      let c = shade([174, 178, 181], 1 + (env(x, y) - 0.5) * 0.18 + (grain(x, y) - 0.5) * 0.06);
+      if (k === 1) c = shade(c, 1.03);
+      const s = smudge(x, y);
+      return s > 0 ? mix(c, [146, 144, 138], s * 0.35) : c;
+    }, 0.7, { gloss: 0.35, cavity: 0.12 });
   };
-  // Top head insulation seen from above: radial cassettes round a central vent boss.
+  // Top head insulation from above: stainless cassettes in three rings round the vent boss, six gores in the inner
+  // ring, twelve in the others with the outer joints staggered half a gore, each panel domed a little by its
+  // stiffening, lapped seams; dust has settled on the flat top and banked against the laps.
   T.head = () => {
-    const im = img(64, 64), r = rng(321);
-    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-      const dx = x + 0.5 - 32, dy = y + 0.5 - 32, d = Math.hypot(dx, dy) / 32, a = Math.atan2(dy, dx);
-      let c = add([176, 180, 182], (r() - 0.5) * 6 - d * 18);
-      const seg = ((a / (Math.PI * 2)) * 12 + 12) % 1;
-      if (seg < 0.04) c = [120, 124, 128];
-      for (const ring of [0.36, 0.68]) if (Math.abs(d - ring) < 0.025) c = [124, 128, 132];
-      if (d > 0.96) c = add(c, -30);
-      if (d < 0.14) c = add([92, 96, 100], (r() - 0.5) * 6);
-      put(im, x, y, c);
+    const W = 128, F = field(W, W), K = new Uint8Array(W * W), dent = fbm(322, W, W, [32, 16], [1, 0.5]);
+    const dust = fbm(323, W, W, [24, 8, 3], [1, 0.6, 0.4]), env = aniso(324, W, W, 48, 20);
+    const RINGS = [[0.15, 0.37, 6, 0], [0.37, 0.68, 12, 0], [0.68, 0.96, 12, 0.5]];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dx = x + 0.5 - 64, dy = y + 0.5 - 64, d = Math.hypot(dx, dy) / 64, a = Math.atan2(dy, dx) / (2 * Math.PI) + 0.5;
+      let h = 0, k = 0;
+      if (d < 0.15) {
+        h = d < 0.075 ? 3.4 : 2.6; k = d < 0.075 ? 5 : 4;
+        const bolt = Math.round(a * 8 - 0.5), ba = (bolt + 0.5) / 8 * 2 * Math.PI - Math.PI;
+        if (Math.hypot(dx - Math.cos(ba) * 7.4, dy - Math.sin(ba) * 7.4) < 1.6) { h = 3.3; k = 6; }
+      } else if (d < 0.96) {
+        const [lo, hi, n, off] = RINGS.find((q) => d < q[1]), u = (d - lo) / (hi - lo), g = (a * n + off) % 1;
+        const arc = Math.min(g, 1 - g) / n * 2 * Math.PI * d * 64;
+        h = Math.sin(Math.PI * u) * Math.sin(Math.PI * g) * 0.6 + dent(x, y) * 0.5;
+        if (arc < 0.8 || (d - lo) * 64 < 1) { h = 1.1; k = 1; }
+        else if ((hi - d) * 64 < 1.2) { h = 0.1; k = 2; }
+      } else { h = 1 - (d - 0.96) * 30; k = 3; }
+      F.set(x, y, h);
     }
-    return im;
+    return bake(F, (x, y) => {
+      const k = K[y * W + x], dx = x + 0.5 - 64, dy = y + 0.5 - 64;
+      if (k === 4) return [92, 96, 100];
+      if (k === 5) return [110, 114, 118];
+      if (k === 6) return [150, 152, 154];
+      let c = shade([172, 176, 179], 1 + (env(x, y) - 0.5) * 0.16 - Math.hypot(dx, dy) / 64 * 0.08);
+      if (k === 3) c = shade(c, 0.8);
+      const ds = dust(x, y) + (k === 2 ? 0.25 : 0);
+      return ds > 0 ? mix(c, [150, 145, 134], clamp(ds * 1.4) * 0.4) : c;
+    }, 0.7, { gloss: 0.3, cavity: 0.2 });
   };
-  // Open steel floor grating: load bars every 2 px, cross rods every 8, the dark under-floor between.
+  // Galvanised pressure-locked floor grating: load bars on a 4 px pitch (25 mm) with serrated 2 px tops, twisted
+  // cross rods pressed in flush every 16 px, the dark pit under the deck between them. Spangle in the zinc, white
+  // rust in a few spots, the bar tops polished by boots along a walking line, dirt packed in the corners at the rods.
   T.grating = () => {
-    const im = img(32, 32), r = rng(331);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      let c = [26, 27, 28];
-      if (x % 2 === 0) c = add([92, 94, 96], (r() - 0.5) * 14);
-      if (y % 8 === 0) c = add([104, 106, 108], (r() - 0.5) * 10);
-      put(im, x, y, c);
+    const W = 64, F = field(W, W), K = new Uint8Array(W * W), r = rng(331);
+    const span = cells(W, W, 48, 332), walk = fbm(333, W, W, [32, 16], [1, 0.5]), dirt = fbm(334, W, W, [8, 3], [1, 0.6]);
+    const below = fbm(335, W, W, [16, 6], [1, 0.6]), white = blobs(W, W, 336, 5, 1, 3, 0.9);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const bx = x % 4, ry = y % 16, bar = bx === 1 || bx === 2, rod = ry === 0 || ry === 1;
+      let h = -5 + below(x, y), k = 0;
+      if (bar) { h = 2.4 - ((y + (x >> 2) * 2) % 3 === 0 ? 0.6 : 0); k = 1; }
+      else if (rod) { h = 2.2 + (((x + (ry ? 1 : 0)) % 3) === 0 ? -0.5 : 0.1); k = 2; }
+      else if ((ry === 2 || ry === 15) && dirt(x, y) > -0.05) { h = -1.5; k = 3; }
+      F.set(x, y, h); K[y * W + x] = k;
     }
-    return im;
+    return bake(F, (x, y) => {
+      const k = K[y * W + x];
+      if (k === 0) return shade([30, 30, 30], 1 + below(x, y) * 0.5);
+      if (k === 3) return shade([74, 66, 54], 1 + dirt(x, y) * 0.3);
+      let c = shade([116, 119, 119], 1 + (span(x, y).site.v - 0.5) * 0.12);
+      if (k === 1) c = shade(c, 1 + clamp(walk(x, y) * 1.5) * 0.18);
+      if (white(x, y) > 0.2) c = mix(c, [176, 178, 172], 0.5);
+      return dirt(x, y) > 0.3 ? mix(c, [80, 72, 60], 0.4) : c;
+    }, 0.5, { cavity: 0.2 });
   };
-  // Safety yellow on handrails and toe boards (GOST 12.4.026), worn through to steel on the top rail.
+  // Safety yellow on hand rails and toe boards (GOST 12.4.026): alkyd enamel brushed on along the rail over red
+  // oxide primer, chipped where tools and boots strike, worn thin to grey steel in long rubs where hands slide, and
+  // dulled by grime.
   T.yellow = () => {
-    const im = img(32, 32), r = grain(im, [204, 164, 32], 341, 5, 8, 8);
-    for (let k = 0; k < 14; k++) put(im, r() * 32, r() * 32, [86, 84, 80]);
-    for (let y = 0; y < 32; y += 16) for (let x = 0; x < 32; x++) if (r() < 0.2) put(im, x, y, [128, 120, 96]);
-    return im;
+    const W = 64, rub = blobs(W, W, 342, 4, 5, 12, 0.6, 3);
+    return coat(W, W, 341, {
+      base: [200, 162, 54], primer: [150, 92, 62], chips: [6, 0.7, 2.2], knocks: 0, run: 10, rust: 0.35, grime: 0.4, grimeCol: [112, 96, 62],
+      brush: 'x', brushAmp: 0.3, peel: 0.02, gloss: 0.12,
+      albedo: (c, x, y) => { const v = rub(x, y); return v > 0.2 ? mix(c, [218, 192, 118], clamp((v - 0.2) * 2) * 0.35) : c; },
+    });
   };
-  // Painted steel of the support skirt, deck frame and columns: Soviet machinery grey-green.
+  // Painted steel of the support skirt, deck frame and columns: Soviet machinery grey-green sprayed over red oxide,
+  // the mill scale showing through the thin coat as faint blotches, chips with rust running down, a couple of
+  // brushed touch-up patches in a fresher green, dust settled on it.
   T.frame = () => {
-    const im = img(32, 32), r = grain(im, [86, 98, 92], 351, 4, 6, 8);
-    for (let k = 0; k < 10; k++) put(im, r() * 32, r() * 32, [104, 72, 50]);
-    return im;
+    const W = 64, scale = fbm(352, W, W, [12, 5], [1, 0.6]);
+    return coat(W, W, 351, {
+      base: [88, 100, 93], primer: [116, 62, 46], chips: [8, 0.7, 3.6], knocks: 1, run: 16, grime: 0.45, grimeCol: [92, 88, 76],
+      touch: 2, touchCol: [92, 108, 96], peel: 0.2,
+      height: (x, y) => scale(x, y) * 0.25,
+      albedo: (c, x, y) => shade(c, 1 + scale(x, y) * 0.06),
+    });
   };
-  // Stainless process pipe with a faint weld every metre and a lengthwise polish.
+  // Stainless process pipe: the rolling grain lengthwise, broad reflections, a girth weld at the top of the tile
+  // (TIG bead with its ripples) and the heat tint either side of it, straw to bronze to blue, fading into the steel.
   T.pipe = () => {
-    const im = img(32, 32), r = rng(361);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      let c = add([150, 154, 158], Math.sin(x * 0.4) * 5 + (r() - 0.5) * 6);
-      if (y === 0) c = [118, 116, 110];
-      if (y === 1) c = [174, 170, 160];
-      put(im, x, y, c);
+    const W = 64, F = field(W, W), grain = aniso(361, W, W, 1.2, 26), env = aniso(362, W, W, 32, 64), wob = fbm(363, W, W, [16, 6], [1, 0.6]);
+    const dist = (x, y) => { const d = Math.abs(wrap(y + 32, W) - 32.5); return d + wob(x, y) * 2.5; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const yd = Math.abs(wrap(y + 32, W) - 32.5);
+      let h = (grain(x, y) - 0.5) * 0.15 + (env(x, y) - 0.5) * 0.4;
+      if (yd < 1.6) h += 1.3 * (1 - (yd / 1.6) ** 2) + Math.sin(x * Math.PI) * 0.15;
+      F.set(x, y, h);
     }
-    return im;
+    const TINT = [[0, [128, 122, 114]], [1.6, [196, 172, 112]], [3, [164, 116, 72]], [4.4, [112, 98, 136]], [6, [146, 154, 170]], [8.5, null]];
+    return bake(F, (x, y) => {
+      let c = shade([150, 154, 158], 1 + (env(x, y) - 0.5) * 0.2 + (grain(x, y) - 0.5) * 0.07);
+      const d = dist(x, y);
+      for (let i = 0; i + 1 < TINT.length; i++) if (d < TINT[i + 1][0]) {
+        const t = clamp((d - TINT[i][0]) / (TINT[i + 1][0] - TINT[i][0])), nx = TINT[i + 1][1] || c;
+        c = mix(c, mix(TINT[i][1], nx, t), i === 0 ? 1 : 0.55);
+        break;
+      }
+      return c;
+    }, 0.7, { gloss: 0.3 });
   };
-  // Forged and machined closure flange, studs and nuts: dark oiled steel with tool marks.
+  // Forged and machined steel of the closure flange, studs and nuts: broad chatter bands left by the tool, an oil
+  // film gone dark and tacky in patches, flash rust blooming where it was wiped off, a few dings with raised lips.
   T.forging = () => {
-    const im = img(32, 32), r = rng(371), n = vnoise(r, 32, 32, 16);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      put(im, x, y, add([96, 98, 102], (y % 3 === 0 ? -8 : 0) + (n(x, y) - 0.5) * 18 + (r() - 0.5) * 6));
+    const W = 64, r = rng(371), F = field(W, W), P = new Uint8Array(W * W), R = new Uint8Array(W * W), D = new Uint8Array(W * W);
+    const oil = fbm(373, W, W, [32, 12], [1, 0.6]), chat = [9, 31, 50];
+    const band = (y) => chat.reduce((a, c) => a + Math.exp(-(((y - c) / 3.5) ** 2)), 0);
+    // turning: fine feed ridges every 3 px along the tool path, three broader chatter bands
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) F.set(x, y, (y % 3 === 0 ? 0.12 : 0) + band(y) * 0.22 + oil(x, y) * 0.2);
+    for (const [cx, cy] of [[18, 22], [47, 44]]) { // two dings: a pit with a raised lip
+      for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) {
+        const d = Math.hypot(i, j); if (d < 2.1) F.add(cx + i, cy + j, -0.6 * (1 - d / 2.1)); else if (d < 3.1) F.add(cx + i, cy + j, 0.3 * (1 - (d - 2.1)));
+      }
     }
-    return im;
+    // flash rust: clusters of 1 px specks that thin out with distance, and a wipe arc where the oil was rubbed off
+    for (const [cx, cy] of [[10, 40], [38, 12], [54, 56]]) for (let k = 0; k < 16; k++) {
+      const a = r() * 6.283, d = Math.abs(r() + r() - 1) * 6;
+      R[wrap(cy + Math.sin(a) * d, W) * W + wrap(cx + Math.cos(a) * d, W)] = 1;
+    }
+    for (let t = 0; t < 60; t++) { const a = 0.2 + t * 0.025; D[wrap(30 + Math.sin(a) * 20, W) * W + wrap(8 + Math.cos(a) * 20 + t * 0.2, W)] = 1; }
+    return bake(F, (x, y) => {
+      let c = shade([106, 109, 114], 1 + (band(y) - 0.3) * 0.06 + (y % 3 === 0 ? 0.03 : 0));
+      const o = oil(x, y) - 0.05;
+      if (o > 0) c = mix(c, [72, 72, 74], clamp(o * 2.5) * 0.45);
+      if (D[y * W + x]) c = shade(c, 1.12);
+      return R[y * W + x] ? [140, 82, 48] : c;
+    }, 0.7, { gloss: 0.25, cavity: 0.15 });
   };
 
-  // Atlas of one-off parts (64 px, 4 px per uv unit): desk face, its lamps, the vessel nameplate and pipe bands.
+  // Atlas of one-off parts (painted at 128 px, 8 px per uv unit; the rects below stay in the 64 px layout the
+  // model's uv were made from): desk face, its lamps, the vessel nameplate, pipe bands, the scram button, a valve tag.
   const A = {
     desk: [0, 0, 40, 16], lamps_off: [0, 16, 40, 4], lamps_on: [0, 20, 40, 4], nameplate: [40, 0, 16, 8],
     band_steam: [40, 8, 8, 4], band_water: [48, 8, 8, 4], scram: [56, 0, 8, 8], valve_tag: [40, 12, 8, 4],
   };
+  // 3x5 stencil letters for the plates.
+  const FONT = {
+    'В': ['110', '101', '110', '101', '110'], 'К': ['101', '110', '100', '110', '101'], 'П': ['111', '101', '101', '101', '101'],
+    '-': ['000', '000', '111', '000', '000'], '5': ['111', '100', '110', '001', '110'], '0': ['111', '101', '101', '101', '111'],
+    '1': ['010', '110', '010', '010', '111'],
+  };
   T.parts = () => {
-    const im = img(64, 64), r = rng(381);
-    // desk face: a grey enamel panel with a core mimic (vessel, recirculation loops, steam lines) and four meters
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 40; x++) {
-      let c = add([150, 156, 150], (r() - 0.5) * 6);
-      if (x === 0 || y === 0) c = [180, 186, 180];
-      if (x === 39 || y === 15) c = [96, 100, 96];
-      put(im, x, y, c);
+    const W = 128, Al = img(W, W), F = field(W, W), E = new Map(), used = new Uint8Array(W * W), r = rng(381);
+    const enamel = fbm(382, W, W, [3, 1.5], [1, 0.6]), wear = fbm(383, W, W, [16, 6], [1, 0.5]);
+    const px = (x, y, c, h) => { put(Al, x, y, c); F.set(x, y, h); used[y * W + x] = 1; };
+    const recol = (x, y, c, dh) => { x = Math.round(x); y = Math.round(y); put(Al, x, y, c); F.add(x, y, dh || 0); };
+    const text = (x0, y0, s, f) => { for (const ch of s) { FONT[ch].forEach((row, j) => [...row].forEach((b, i) => { if (b === '1') f(x0 + i, y0 + j); })); x0 += 4; } };
+    // desk face 80 x 32: grey enamel in a pressed rim, the mimic in applied strips, four meters, six switches
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 80; x++) {
+      const e = Math.min(x, y, 79 - x, 31 - y);
+      px(x, y, shade([150, 156, 150], 1 + wear(x, y) * 0.06), (e < 2 ? 1 : 0) + enamel(x, y) * 0.1);
     }
-    const line = (x0, y0, x1, y1, c) => { for (let t = 0; t <= 1; t += 0.02) put(im, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, c); };
-    rect(im, 4, 3, 5, 9, [60, 66, 72]); rect(im, 5, 4, 3, 4, [196, 120, 40]);          // vessel with the core
-    line(9, 4, 16, 4, [190, 40, 34]); line(16, 4, 16, 2, [190, 40, 34]);               // main steam, red
-    line(9, 10, 14, 10, [40, 140, 70]); line(14, 10, 14, 13, [40, 140, 70]); line(2, 13, 14, 13, [40, 140, 70]); line(2, 13, 2, 9, [40, 140, 70]);
-    line(2, 9, 4, 9, [40, 140, 70]);                                                    // recirculation loop, green
+    const strip = (x0, y0, x1, y1, c) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) recol(x, y, c, 0.35); };
+    for (let y = 6; y < 24; y++) for (let x = 8; x < 18; x++) if (!((y === 6 || y === 23) && (x === 8 || x === 17))) recol(x, y, [60, 66, 72], 0.6);
+    for (let y = 8; y < 16; y++) for (let x = 10; x < 16; x++) recol(x, y, [190, 116, 44]);
+    const RED = [176, 44, 36], GRN = [44, 132, 70];
+    strip(18, 8, 33, 9, RED); strip(32, 3, 33, 9, RED);
+    strip(18, 20, 29, 21, GRN); strip(28, 20, 29, 27, GRN); strip(4, 26, 29, 27, GRN); strip(4, 18, 5, 27, GRN); strip(4, 18, 8, 19, GRN);
     for (let k = 0; k < 4; k++) {
-      const x0 = 19 + k * 5;
-      rect(im, x0, 2, 4, 5, [24, 24, 22]); rect(im, x0 + 0.5, 2.5, 3, 3, [226, 220, 196]);
-      put(im, x0 + 1 + (k % 2), 4, [30, 30, 30]); put(im, x0 + 2, 5, [190, 40, 30]);
+      const x0 = 38 + k * 10;
+      for (let y = 3; y < 15; y++) for (let x = x0; x < x0 + 8; x++) recol(x, y, [26, 26, 24], 1.3);
+      for (let y = 4; y < 12; y++) for (let x = x0 + 1; x < x0 + 7; x++) recol(x, y, [222, 216, 192], -0.8);
+      for (const [i, j] of [[1, 7], [2, 6], [3, 5], [4, 5], [5, 6]]) recol(x0 + i, j, [92, 88, 78]);
+      recol(x0 + 6, 7, [184, 46, 34]);
+      const [ex, ey] = [[2, 7], [3, 6], [5, 6], [4, 6]][k];
+      for (let t = 0; t <= 1; t += 0.25) recol(x0 + 4 + (ex - 4) * t, 10 + (ey - 10) * t, [22, 22, 22]);
+      recol(x0 + 1, 4, [250, 250, 244]); recol(x0 + 2, 4, [240, 238, 228]); recol(x0 + 4, 13, [150, 150, 146], 0.3);
     }
-    for (let k = 0; k < 6; k++) { rect(im, 19 + k * 3.4, 10, 2, 3, [44, 46, 48]); put(im, 19.5 + k * 3.4, 10, [120, 122, 124]); }
-    // lamp row, off and lit: green, green, amber, red, white
-    const lamp = (oy, on) => {
-      for (let y = 0; y < 4; y++) for (let x = 0; x < 40; x++) put(im, x, oy + y, add([132, 138, 132], (r() - 0.5) * 6));
-      const cols = [[60, 220, 90], [60, 220, 90], [255, 176, 40], [255, 60, 40], [240, 240, 220]];
-      cols.forEach((c, k) => {
-        const x0 = 4 + k * 7;
-        rect(im, x0, oy + 1, 3, 2, on ? c : mix(c, [30, 30, 30], 0.75));
-        if (on) put(im, x0, oy + 1, [255, 255, 240]);
+    for (let k = 0; k < 6; k++) {
+      const x0 = Math.round(37 + k * 6.8);
+      for (let y = 19; y < 27; y++) for (let x = x0; x < x0 + 6; x++) recol(x, y, [176, 178, 172], 0.3);
+      for (let y = 20; y < 26; y++) for (let x = x0 + 1; x < x0 + 5; x++) {
+        const edge = (y === 20 || y === 25) && (x === x0 + 1 || x === x0 + 4);
+        if (!edge) recol(x, y, x === x0 + 2 + (k % 2) && y < 23 ? [214, 214, 206] : [40, 42, 44], 1.8);
+      }
+    }
+    // lamp strips, dark and lit: green, green, amber, red, white lenses in chrome bezels
+    const LC = [[60, 220, 90], [60, 220, 90], [255, 176, 40], [255, 60, 40], [240, 240, 220]];
+    for (const [oy, on] of [[32, false], [40, true]]) {
+      for (let y = oy; y < oy + 8; y++) for (let x = 0; x < 80; x++) px(x, y, shade([132, 138, 132], 1 + wear(x, y) * 0.05), enamel(x, y) * 0.1 + (y === oy ? 0.6 : 0));
+      LC.forEach((c, k) => {
+        const cx = 11 + k * 14, cy = oy + 4;
+        for (let y = oy; y < oy + 8; y++) for (let x = cx - 4; x < cx + 4; x++) {
+          const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+          if (d < 2.4) {
+            F.set(x, y, 1.2 + Math.sqrt(1 - (d / 2.4) ** 2) * 0.8);
+            if (on) { put(Al, x, y, c); E.set(y * W + x, mix(c, [255, 255, 240], clamp(1 - d / 2.4) * 0.6)); } else put(Al, x, y, mix(c, [28, 30, 28], 0.72));
+          } else if (d < 3.5) { F.set(x, y, 1.6); put(Al, x, y, [150, 152, 156]); }
+        }
       });
-    };
-    lamp(16, false); lamp(20, true);
-    // cast nameplate: dark ground, raised border and lettering lines
-    for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) {
-      let c = add([62, 64, 70], (r() - 0.5) * 6);
-      if (x === 0 || y === 0 || x === 15 || y === 7) c = [168, 170, 172];
-      put(im, 40 + x, y, c);
     }
-    for (const [y, a, b] of [[2, 3, 12], [4, 2, 13], [5, 5, 10]]) for (let x = a; x <= b; x++) if (r() < 0.7) put(im, 40 + x, y, [196, 198, 200]);
-    // identification bands, GOST 14202: steam red with a white arrow, water green
-    for (let y = 0; y < 4; y++) for (let x = 0; x < 8; x++) {
-      put(im, 40 + x, 8 + y, add([170, 36, 30], (r() - 0.5) * 8));
-      put(im, 48 + x, 8 + y, add([40, 128, 64], (r() - 0.5) * 8));
+    // cast aluminium nameplate 32 x 16: dark painted ground, raised rim, four screws, the type raised and bare
+    for (let y = 0; y < 16; y++) for (let x = 80; x < 112; x++) {
+      const e = Math.min(x - 80, y, 111 - x, 15 - y);
+      px(x, y, e < 1 ? [172, 174, 176] : shade([62, 64, 70], 1 + enamel(x, y) * 0.1), e < 1 ? 1.2 : 0);
     }
-    for (const [x, y] of [[2, 1], [3, 1], [4, 1], [5, 1], [4, 0], [4, 2]]) { put(im, 40 + x, 8 + y + 0.5, [236, 236, 230]); put(im, 48 + x, 8 + y + 0.5, [236, 236, 230]); }
-    // mushroom scram button on a yellow collar
-    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
-      const d = Math.hypot(x + 0.5 - 4, y + 0.5 - 4);
-      put(im, 56 + x, y, d < 2.6 ? add([200, 30, 26], (y < 3 ? 30 : 0) + (r() - 0.5) * 8) : d < 3.9 ? [214, 172, 30] : [132, 138, 132]);
+    for (const [sx, sy] of [[82, 2], [109, 2], [82, 13], [109, 13]]) { recol(sx, sy, [190, 190, 186], 0.9); recol(sx + 1, sy, [150, 150, 148], 0.5); }
+    text(86, 3, 'ВК-50', (x, y) => recol(x, y, [200, 202, 204], 1.1));
+    for (const yy of [10, 12]) for (let x = 85; x < 107; x++) if ((x * 7 + yy) % 5 !== 0 && r() < 0.8) recol(x, yy, [176, 178, 180], 0.7);
+    // identification bands (GOST 14202): steam red, water green, each with the white stencilled flow arrow
+    for (const [x0, base] of [[80, [168, 38, 32]], [96, [42, 124, 64]]]) {
+      for (let y = 16; y < 24; y++) for (let x = x0; x < x0 + 16; x++) {
+        const ax = x - x0, ay = y + 0.5 - 20, arrow = (ax >= 3 && ax < 10 && Math.abs(ay) < 1) || (ax >= 10 && ax < 14 && Math.abs(ay) < (14 - ax) * 0.8);
+        px(x, y, arrow ? [234, 232, 224] : shade(base, 1 + enamel(x, y) * 0.08 + wear(x, y) * 0.05), enamel(x, y) * 0.15 + (arrow ? 0.2 : 0));
+      }
     }
-    // valve tag: yellow plate with black stencil
-    for (let y = 0; y < 4; y++) for (let x = 0; x < 8; x++) put(im, 40 + x, 12 + y, y > 0 && y < 3 && x > 0 && x < 7 && r() < 0.5 ? [30, 30, 28] : [210, 170, 34]);
+    // mushroom scram button on its yellow collar, 16 x 16
+    for (let y = 0; y < 16; y++) for (let x = 112; x < 128; x++) {
+      const d = Math.hypot(x + 0.5 - 120, y + 0.5 - 8);
+      if (d < 5.2) px(x, y, [192, 34, 28], 1.2 + Math.sqrt(1 - (d / 5.2) ** 2) * 3);
+      else if (d < 7.6) px(x, y, [208, 168, 44], 1 - (d - 5.2) * 0.2);
+      else px(x, y, [132, 138, 132], 0);
+    }
+    // valve tag 16 x 8: yellow plate on a wire, the number stencilled black, rust from the wire hole
+    for (let y = 24; y < 32; y++) for (let x = 80; x < 96; x++) {
+      const e = Math.min(x - 80, y - 24, 95 - x, 31 - y);
+      px(x, y, shade([206, 168, 50], 1 + enamel(x, y) * 0.1 - (e < 1 ? 0.12 : 0)), e < 1 ? 0.4 : 0.6);
+    }
+    for (const [x, y] of [[81, 27], [82, 27], [81, 28], [82, 28]]) recol(x, y, [40, 36, 30], -1);
+    for (let y = 29; y < 32; y++) recol(82, y, mix([206, 168, 50], [130, 80, 44], 0.6 - (y - 29) * 0.15));
+    text(84, 25, 'ПК1', (x, y) => recol(x, y, [32, 30, 28]));
+    const im = bake(F, (x, y) => PCART.get(Al, x, y), 0.6, { gloss: 0.3, cavity: 0.1, emit: (x, y) => E.get(y * W + x) });
+    for (let i = 0; i < W * W; i++) if (!used[i]) im.d[i * 4 + 3] = 0;
     return im;
   };
 

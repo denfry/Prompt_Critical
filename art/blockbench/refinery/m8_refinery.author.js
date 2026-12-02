@@ -13,19 +13,230 @@
   const { P, lamp, cabinet, vessel, drum, flange, motor, gauge, ladder } = FUTK;
   const D = 'm8ref/', T = {};
 
-  T.sblue = FUTK.enamel([118, 136, 150], 35101, 3);
-  T.finned = () => { const im = img(16, 16), r = rng(35111); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(x % 2 ? [150, 154, 156] : [96, 100, 104], (y % 4 === 0 ? -30 : 0) + (r() - 0.5) * 8)); return im; };
-  T.refr = () => { const im = img(32, 32), r = grain(im, [138, 134, 128], 35121, 6, 8, 8); for (let k = 0; k < 30; k++) put(im, r() * 32, r() * 32, [104, 100, 94]); return im; };
-  T.frost = () => { const im = img(16, 16), r = rng(35131); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(r() < 0.5 ? [214, 226, 234] : [176, 192, 204], (r() - 0.5) * 10)); return im; };
-  T.sulfur = () => { const im = img(16, 16), r = rng(35141); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(mix([214, 150, 40], [236, 196, 70], (Math.sin(x * 0.6 + y * 0.4) + 1) / 2), (r() - 0.5) * 10)); return im; };
-  T.sulfur_dust = () => { const im = img(16, 16), r = grain(im, [212, 196, 90], 35151, 6, 8, 4); return im; };
-  T.drips = () => {
-    const im = img(16, 16), r = rng(35161); grain(im, [118, 136, 150], 35162, 3, 4, 8);
-    for (let k = 0; k < 6; k++) { const x = Math.floor(r() * 16), l = 3 + Math.floor(r() * 10); for (let y = 0; y < l; y++) put(im, x, y, [214, 180, 50]); put(im, x, l, [190, 150, 30]); }
-    return im;
+  // ------------------------------------------------------------ relief painters of the art restyle (4 px a model unit)
+  // Height field plus albedo, lit from the top left and baked in (PCART.relief); every mark has a cause in the material.
+  const { wrap, smooth, fbm, field, bake, shade, cells } = PCART.relief;
+  const wd = (d, n) => d - n * Math.round(d / n);
+  // A round dent (v < 0) or boss with a smooth profile, on a height field or a mask.
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  }
+  // What water carries down from (x, y): rust, oil or dirt in a soft run that narrows, wanders and fades.
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // Paint knocked off in flakes [x, y, size]: 2 inside (bare metal), 1 on the torn rim (primer), 0 on the paint.
+  function chips(W, list, seed) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    return (x, y) => {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) return 2;
+        if (d < 1.45) k = 1;
+      }
+      return k;
+    };
+  }
+  // Value noise stretched sx times along x (sx divides w): rolling and brush marks.
+  const streaks = (r, w, h, g, sx) => { const n = vnoise(r, w / sx, h, g); return (x, y) => n(x / sx, y); };
+  const lerpc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+  // Painted or primed plate seen close: a faint rolled-in wave, brush marks along x, paint chipped at the edges with
+  // rust round the bare metal and run down below it, butt-weld beads on o.seams (x) and o.seamsY (y), bolt heads on
+  // o.bolts with a rust tear under each, soot over the paint where o.soot is set (soft, thicker in blotches).
+  function plate(W, o) {
+    const r = rng(o.seed), H = field(W, W), R = field(W, W), S = field(W, W);
+    const wave = fbm(o.seed + 1, W, W, [W / 2, W / 4, W / 8], [1, 0.5, 0.25]), brush = streaks(r, W, W, 2, 8), fine = streaks(r, W, W, 1, 4);
+    const blot = fbm(o.seed + 2, W, W, [W / 4, W / 8, W / 16], [1, 0.6, 0.3]), flakes = [];
+    for (let i = 0; i < (o.chips || 0); i++) {
+      const s = 0.8 + r() * r() * 2.4, cx = r() * W, cy = r() * W;
+      flakes.push([cx, cy, s]); dab(R, cx, cy, s * 2, 0.5); smear(R, cx, cy + s, 4 + r() * 9, 0.5 + s * 0.35, 0.9, r);
+    }
+    for (let i = 0; i < (o.streaks || 0); i++) smear(S, r() * W, r() * W * 0.6, 14 + r() * 22, 1.2, 0.5, r);
+    const chip = chips(W, flakes, o.seed + 3), seams = o.seams || [], seamsY = o.seamsY || [];
+    for (const [bx, by] of o.bolts || []) { dab(H, bx, by, 1.7, 0.9); dab(R, bx, by + 1, 2.2, 0.35); smear(R, bx, by + 1.5, 5 + r() * 5, 0.7, 0.55, r); }
+    const bead = (x, y) => {
+      let b = 0;
+      for (const sx of seams) b = Math.max(b, 1 - Math.abs(wd(x + 0.5 - sx, W)) / 2.3) * (0.88 + 0.12 * Math.sin(y * 1.2 + sx));
+      for (const sy of seamsY) b = Math.max(b, 1 - Math.abs(wd(y + 0.5 - sy, W)) / 2.3) * (0.88 + 0.12 * Math.sin(x * 1.2 + sy));
+      return Math.max(0, b);
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = chip(x, y);
+      H.set(x, y, H.at(x, y) + wave(x, y) * (o.wave || 0.8) + (brush(x, y) - 0.5) * (o.brush || 0.3) + (fine(x, y) - 0.5) * 0.12 + bead(x, y) * 1.1 - (k ? 0.7 : 0) - (k === 2 ? 0.3 : 0));
+    }
+    const dirt = o.dirt || [0.9, 0.88, 0.84];
+    return bake(H, (x, y) => {
+      const k = chip(x, y), b = bead(x, y);
+      let c = k === 2 ? (o.bare || [86, 80, 74]) : k === 1 ? (o.under || lerpc(o.base, [118, 112, 104], 0.5)) : shade(o.base, 1 + wave(x, y) * 0.05 + (brush(x, y) - 0.5) * 0.05);
+      const rust = Math.min(1, R.at(x, y) * (o.rust == null ? 1 : o.rust) + b * 0.25 * smooth(-0.1, 0.4, blot(x, y)));
+      if (rust > 0.05) c = lerpc(c, o.rustc || [118, 66, 40], Math.min(0.85, rust) * (k === 2 ? 1 : 0.6));
+      const d = smooth(0.12, 0.5, blot(x, y)); if (d > 0) c = [c[0] * (1 - d * (1 - dirt[0])), c[1] * (1 - d * (1 - dirt[1])), c[2] * (1 - d * (1 - dirt[2]))];
+      if (o.soot) c = lerpc(c, o.soot[0], o.soot[1] * smooth(-0.25, 0.35, blot(x, y)));
+      if (S.at(x, y) > 0.02) c = shade(c, 1 - Math.min(0.3, S.at(x, y) * 0.3));
+      const t = o.tint && o.tint(x, y, blot(x, y)); if (t) c = lerpc(c, t[0], t[1]);
+      return c;
+    }, 0.8, { cavity: 0.14, gloss: o.gloss || 0 });
+  }
+
+  // Aluminium sheet jacketing over insulation: sheets lapped downwards, the upper edge of each sheet standing a little
+  // proud with its screws every 25 cm (a washer boss, rust and a dirty tear below it), a faint stucco embossing, two soft
+  // dents where a boot landed, dirt gathered under the laps, oxide bloom in patches.
+  function cladding(W, o) {
+    const r = rng(o.seed), H = field(W, W), D = field(W, W);
+    const stucco = fbm(o.seed + 1, W, W, [6, 3], [0.5, 0.3]), wave = fbm(o.seed + 2, W, W, [W / 2, W / 4], [1, 0.5]), roll = streaks(r, W, W, 2, 8);
+    const oxide = fbm(o.seed + 3, W, W, [W / 4, W / 8, W / 16], [1, 0.6, 0.3]), laps = o.laps;
+    const below = (y) => { let u = 0; for (const l of laps) { const d = wd(y + 0.5 - l, W); if (d > 0 && d < 5) u = Math.max(u, 1 - d / 5); } return u; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let sheet = 0;                                            // the sheet step: a lap is a ridge, below it the sheet goes under
+      for (const l of laps) { const d = wd(y + 0.5 - l, W); sheet += d >= 0 && d < 1.8 ? 1.1 : d < 0 && d > -0.8 ? -0.4 : 0; }
+      H.set(x, y, sheet + wave(x, y) * 0.5 + stucco(x, y) * 0.5 + (roll(x, y) - 0.5) * 0.12);
+    }
+    for (const l of laps) for (let sx = 4; sx < W; sx += 16) {
+      dab(H, sx + (r() - 0.5), l + 3, 1.6, 0.7); dab(D, sx, l + 4, 1.8, 0.3); smear(D, sx, l + 4.5, 6 + r() * 10, 0.9, 0.7, r);
+    }
+    for (let i = 0; i < (o.dents == null ? 2 : o.dents); i++) dab(H, r() * W, r() * W, 4 + r() * 3, -1.1);
+    for (let i = 0; i < (o.drips || 0); i++) smear(D, r() * W, r() * W, 6 + r() * 12, 1.1, 0.5, r);
+    return bake(H, (x, y) => {
+      let c = shade(o.base, 1 + wave(x, y) * 0.04 + (roll(x, y) - 0.5) * 0.06 + stucco(x, y) * 0.04);
+      const ox = smooth(0.1, 0.55, oxide(x, y)); if (ox > 0) c = lerpc(c, o.oxide || [148, 152, 154], ox * 0.55);
+      const dirt = Math.min(1, D.at(x, y) + below(y) * 0.12 * smooth(-0.2, 0.3, oxide(x, y)));
+      if (dirt > 0.02) c = lerpc(c, o.dirt || [112, 104, 92], dirt * 0.7);
+      const t = o.tint && o.tint(x, y, oxide(x, y)); return t ? lerpc(c, t[0], t[1]) : c;
+    }, 0.8, { cavity: 0.16, gloss: o.gloss == null ? 0.12 : o.gloss });
+  }
+  // Copies a small painted image into an atlas.
+  function blit(im, sub, ox, oy) { for (let y = 0; y < sub.h; y++) for (let x = 0; x < sub.w; x++) { const i = (y * sub.w + x) * 4; im.d[((oy + y) * im.w + ox + x) * 4] = sub.d[i]; im.d[((oy + y) * im.w + ox + x) * 4 + 1] = sub.d[i + 1]; im.d[((oy + y) * im.w + ox + x) * 4 + 2] = sub.d[i + 2]; im.d[((oy + y) * im.w + ox + x) * 4 + 3] = sub.d[i + 3]; } }
+  // Gunned fireproofing concrete: a rough sprayed skin, pits where rebound fell off, pebbles of aggregate, a few
+  // shrinkage crazing cracks, rust and dirt washed down from the steel above.
+  function gunite(W, o) {
+    const r = rng(o.seed), H = field(W, W), D = field(W, W), c = cells(W, W, 6, o.seed + 1);
+    const sk = fbm(o.seed + 2, W, W, [W / 4, W / 8, W / 16, 4, 2], [1.2, 0.9, 0.7, 0.5, 0.35]), tone = fbm(o.seed + 3, W, W, [W / 2, W / 4, W / 8], [1, 0.6, 0.4]);
+    const crack = (x, y) => { const q = c(x, y); return q.gap < 0.55 && q.site.v < 0.7; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, sk(x, y) - (crack(x, y) ? 0.6 : 0));
+    for (let i = 0; i < 40; i++) dab(H, r() * W, r() * W, 1 + r() * 0.8, 0.8);
+    for (let i = 0; i < 26; i++) dab(H, r() * W, r() * W, 0.8 + r() * 1.2, -0.9);
+    for (let i = 0; i < 5; i++) smear(D, r() * W, r() * W * 0.5, 12 + r() * 20, 1.4, 0.6, r);
+    return bake(H, (x, y) => {
+      let col = shade(o.base, 1 + tone(x, y) * 0.08 + sk(x, y) * 0.03);
+      if (crack(x, y)) col = shade(col, 0.72);
+      const d = Math.min(1, D.at(x, y));
+      return d > 0.02 ? lerpc(col, [112, 96, 78], d * 0.55) : col;
+    }, 0.7, { cavity: 0.2 });
+  }
+  // Bar grating: bearing bars on edge along y every 25 cm, twisted cross rods every 50 cm a little below their tops, the
+  // gaps dark; galvanising dull on the bars, dirt in the roots, a few rusty spots.
+  function grating(W, seed) {
+    const r = rng(seed), H = field(W, W), tone = fbm(seed + 1, W, W, [W / 4, W / 8], [1, 0.6]), rustF = field(W, W);
+    const bar = (x) => (x & 3) < 2, cross = (y) => (y & 7) < 2;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, bar(x) ? ((x & 3) === 0 ? 1.7 : 1.5) : cross(y) ? 0.9 : 0);
+    for (let i = 0; i < 7; i++) dab(rustF, r() * W, r() * W, 1.5 + r() * 1.5, 0.9);
+    const gap = (x, y) => !bar(x) && !cross(y);
+    return bake(H, (x, y) => {
+      if (gap(x, y)) return [24, 24, 26];
+      const col = shade(bar(x) ? [106, 108, 110] : [88, 90, 92], 1 + tone(x, y) * 0.1);
+      const q = Math.min(1, rustF.at(x, y)); return q > 0.05 ? lerpc(col, [112, 74, 50], q * 0.7) : col;
+    }, 0.8, { cavity: 0.2 });
+  }
+  // Stamped nameplate on a stainless plate (24 x 12 px): rolled edge, four screws, lines of lettering.
+  function namePlate(seed) {
+    const w = 24, h = 12, H = field(w, h), r = rng(seed), ink = new Uint8Array(w * h), edge = (x, y) => x === 0 || y === 0 || x === w - 1 || y === h - 1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) H.set(x, y, edge(x, y) ? 0.9 : 0.4);
+    for (const row of [3, 5, 7, 9]) { let x = 2; while (x < w - 3) { const len = 1 + Math.floor(r() * 3); for (let i = 0; i < len && x + i < w - 3; i++) { ink[row * w + x + i] = 1; H.add(x + i, row, -0.5); } x += len + 1; if (r() < 0.2) x += 2; } }
+    for (const [bx, by] of [[1.5, 1.5], [22.5, 1.5], [1.5, 10.5], [22.5, 10.5]]) dab(H, bx, by, 0.9, 0.5);
+    return bake(H, (x, y) => (ink[y * w + x] ? [48, 50, 52] : edge(x, y) ? [150, 152, 150] : [172, 174, 170]), 0.8, { cavity: 0.1, gloss: 0.1 });
+  }
+
+  const { lumps } = PCART.relief;
+  // Steel-blue machinery enamel on rolled plate, weld bead, bolt heads, a few chips with rust.
+  T.sblue = () => plate(64, { seed: 35101, base: [118, 136, 150], bare: [90, 88, 84], chips: 4, seams: [24], seamsY: [50], bolts: [[10, 10], [10, 40], [44, 10], [44, 40]], wave: 0.8, brush: 0.35, gloss: 0.14 });
+  // Finned tube bundle of the air cooler from the side (32 px = 8 units): four tube rows 6 cm apart, each a rounded
+  // aluminium sleeve with the faint ribbing of its fins, dark where the rows meet, grime caught between the fins,
+  // a patch where a few fins were flattened.
+  T.finned = () => {
+    const W = 32, H = field(W, W), r = rng(35111), grime = fbm(35112, W, W, [16, 8, 4], [1, 0.6, 0.4]), flat = field(W, W);
+    for (let i = 0; i < 2; i++) dab(flat, r() * W, r() * W, 3 + r() * 2, 1);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const v = ((y % 4) + 0.5) / 4;                                  // across one tube row
+      H.set(x, y, Math.sin(v * Math.PI) * 1.4 + ((x & 1) ? 0.12 : 0) - flat.at(x, y) * 0.5 + grime(x, y) * 0.2);
+    }
+    return bake(H, (x, y) => {
+      const v = ((y % 4) + 0.5) / 4;
+      let c = shade([136, 140, 144], (0.55 + 0.45 * Math.sin(v * Math.PI)) * (1 + grime(x, y) * 0.18) * (flat.at(x, y) > 0.2 ? 1.12 : 1));
+      return lerpc(c, [90, 86, 80], Math.max(0, grime(x, y)) * 0.5);
+    }, 0.6, { cavity: 0.1, gloss: 0.12 });
   };
-  T.cfr = FUTK.enamel([170, 40, 34], 35171, 0);
-  T.cloth = () => { const im = img(16, 16), r = rng(35181); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(x % 4 === 0 ? [80, 82, 80] : [150, 148, 136], (r() - 0.5) * 10)); return im; };
+  // Firebrick lining: 230 x 65 mm bricks laid as stretchers in thin joints, each its own buff-grey with iron specks, a
+  // chipped corner here and there, soot darkening the joints and the top of the tile.
+  T.refr = () => {
+    const W = 64, H = field(W, W), r = rng(35121), spk = fbm(35122, W, W, [8, 4, 2], [1, 0.8, 0.6]), soot = fbm(35123, W, W, [32, 16, 8], [1, 0.6, 0.4]);
+    const bricks = [];
+    for (let k = 0; k < 8; k++) { const row = []; for (let j = 0; j < 4; j++) row.push({ t: 1 + (r() - 0.5) * 0.14, hue: (r() - 0.5), chip: r() < 0.14 ? [r() * 15, r() * 7, 2 + r() * 2.5] : null }); bricks.push(row); }
+    const at = (x, y) => { const k = Math.floor(y / 8), v = y % 8, uu = wrap(x - (k % 2) * 8, 64), j = Math.floor(uu / 16), u = uu % 16; return { b: bricks[k][j], u, v, joint: v === 7 || u === 15 }; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const p = at(x, y); let h = p.joint ? 0 : 1.6 + spk(x, y) * 0.3;
+      if (!p.joint && (p.u === 0 || p.v === 0)) h -= 0.25;
+      if (p.b.chip && !p.joint && Math.hypot(p.u - p.b.chip[0], (p.v - p.b.chip[1]) * 1.4) < p.b.chip[2]) h -= 0.9;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const p = at(x, y);
+      if (p.joint) return shade([120, 112, 100], 0.8 + soot(x, y) * 0.2);
+      let c = shade(lerpc([138, 134, 128], [146, 130, 112], 0.5 + p.b.hue), p.b.t * (1 + spk(x, y) * 0.08));
+      if (spk(x, y) > 0.55) c = lerpc(c, [96, 74, 56], 0.5);
+      return lerpc(c, [60, 56, 52], Math.max(0, smooth(0.1, 0.5, soot(x, y))) * 0.5);
+    }, 0.7, { cavity: 0.15 });
+  };
+  // Frost on a cold line: plates of ice crystals standing out of a white rime, bluish in the hollows.
+  T.frost = () => {
+    const W = 64, H = field(W, W), c = cells(W, W, 34, 35131, 1, 0.55), fz = fbm(35132, W, W, [16, 8, 4, 2], [1, 0.7, 0.5, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const q = c(x, y); H.set(x, y, smooth(0, 3, q.gap) * (0.6 + q.site.v * 0.8) + fz(x, y) * 0.7); }
+    return bake(H, (x, y) => { const q = c(x, y), t = smooth(0, 3, q.gap); return lerpc([168, 188, 202], [222, 232, 238], 0.35 + 0.5 * t * (0.6 + q.site.v * 0.4) + fz(x, y) * 0.2); }, 0.7, { cavity: 0.15, gloss: 0.25 });
+  };
+  // Prilled sulphur: little yellow-orange beads in a heap, bright on their tops, dull in the gaps.
+  T.sulfur = () => {
+    const W = 64, L = lumps(W, 150, 35141, 3, 4.4, 0.9), H = field(W, W), tone = fbm(35142, W, W, [16, 8], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, L(x, y).h);
+    return bake(H, (x, y) => { const q = L(x, y); return shade(lerpc([214, 150, 40], [236, 196, 70], Math.min(1, q.site.v * 0.8 + 0.2 + tone(x, y) * 0.3)), 1 - q.crev * 0.18); }, 0.9, { cavity: 0.12, gloss: 0.3 });
+  };
+  // Sulphur dust: a fine powder settled in soft drifts, a few caked lumps.
+  T.sulfur_dust = () => {
+    const W = 64, H = field(W, W), r = rng(35151), dr = fbm(35152, W, W, [32, 16, 8, 4], [1.4, 0.8, 0.4, 0.2]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, dr(x, y));
+    for (let i = 0; i < 9; i++) dab(H, r() * W, r() * W, 1.5 + r() * 1.5, 0.9);
+    return bake(H, (x, y) => shade([212, 196, 90], 1 + dr(x, y) * 0.07), 0.6, { cavity: 0.1 });
+  };
+  // Steel-blue plate with molten sulphur dripping down it: solid yellow runs of different length, each ending in a
+  // rounded bead, a dull skin over the older ones.
+  T.drips = () => {
+    const W = 64, H = field(W, W), D = field(W, W), r = rng(35161), wave = fbm(35162, W, W, [32, 16, 8], [1, 0.5, 0.3]);
+    const runs = [];
+    for (let i = 0; i < 6; i++) { const x = 5 + i * 10 + Math.floor(r() * 5), l = 12 + Math.floor(r() * 36), y0 = Math.floor(r() * 12); runs.push([x, y0, l, 1.2 + r() * 0.8]); }
+    for (const [x, y0, l, w] of runs) { for (let t = 0; t < l; t++) dab(D, x, y0 + t, w, 0.9); dab(D, x, y0 + l, w * 1.5, 1.2); dab(H, x, y0 + l, w * 1.5, 0.9); for (let t = 0; t < l; t++) dab(H, x, y0 + t, w, 0.4); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.add(x, y, wave(x, y) * 0.6);
+    return bake(H, (x, y) => D.at(x, y) > 0.35 ? shade(lerpc([190, 150, 30], [220, 184, 54], Math.min(1, D.at(x, y) - 0.2)), 1) : shade([118, 136, 150], 1 + wave(x, y) * 0.05), 0.8, { cavity: 0.15, gloss: 0.3 });
+  };
+  // Signal-red enamel on the cast engine block, glossy, chipped at the edges, oil weeping from the joints.
+  T.cfr = () => plate(64, { seed: 35171, base: [170, 40, 34], bare: [96, 92, 88], under: [120, 70, 60], chips: 3, seams: [34], streaks: 4, wave: 0.7, brush: 0.4, gloss: 0.25, dirt: [0.9, 0.84, 0.82] });
+  // Filter cloth on the dewaxing drum: a woven twill, threads 1 cm apart, dirty where wax has dried into it, the odd pulled thread.
+  T.cloth = () => {
+    const W = 64, H = field(W, W), r = rng(35181), wax = fbm(35182, W, W, [16, 8, 4], [1, 0.7, 0.4]), pull = field(W, W);
+    for (let i = 0; i < 4; i++) { const x = r() * W, y = r() * W; for (let t = 0; t < 8; t++) dab(pull, x + t, y, 0.9, 0.8); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const up = ((x + y) % 4) < 2 ? 1 : 0;                        // twill: over two, under two, stepping each row
+      H.set(x, y, up * 0.8 + wax(x, y) * 0.5 - pull.at(x, y) * 0.6);
+    }
+    return bake(H, (x, y) => lerpc(shade([150, 148, 136], 1 + wax(x, y) * 0.1), [210, 204, 180], Math.max(0, smooth(0.15, 0.6, wax(x, y))) * 0.35), 0.7, { cavity: 0.15 });
+  };
 
   const MATX = {
     sb: { tex: D + 'sblue', P: 16 }, finned: { tex: D + 'finned', P: 8 }, refr: { tex: D + 'refr', P: 16 }, frost: { tex: D + 'frost', P: 16 },

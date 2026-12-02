@@ -19,40 +19,120 @@
   const TEX_REL = PCART.ASSETS + '/textures/block/ventilation_door';
   const T = {};
 
-  // Door planks, vertical, tarred dark, joints and nail heads.
+  // Relief painters (art restyle): 4 px per model unit, height field + albedo, lit from the top left, baked in.
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
+  const W = 64;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  // Tileable rust or tar runs: a few sources, each a streak that fades downwards.
+  const runs = (seed, n, l0, l1, S) => {
+    const r = rng(seed), s = [];
+    for (let i = 0; i < n; i++) s.push({ x: r() * S, y: r() * S, l: l0 + r() * (l1 - l0), w: 0.7 + r() * 0.9 });
+    return (x, y) => {
+      let m = 0;
+      for (const q of s) {
+        let dx = Math.abs(x - q.x); if (dx > S / 2) dx = S - dx;
+        if (dx > q.w + 1) continue;
+        const dy = wrap(y - q.y, S); if (dy > q.l) continue;
+        m = Math.max(m, (1 - dx / (q.w + 1)) * (1 - dy / q.l));
+      }
+      return m;
+    };
+  };
+  // Tileable 1-D profile along y (rolling marks, board tone).
+  const prof1 = (seed, S, cell) => { const n = PCART.vnoise(rng(seed), 1, S, cell); return (y) => n(0, wrap(y, S)); };
+
+  // Door planks, vertical, tarred: four 25 cm boards a tile with the grain running down them, a knot, open joints
+  // where the tar pooled dark, tar drips from the top, square-cut nail heads top and bottom with rust bleeding.
   T.planks = () => {
-    const im = img(32, 32), r = rng(1401);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const board = Math.floor(x / 8), tone = [[92, 70, 50], [100, 76, 54], [86, 66, 48], [96, 72, 52]][board];
-      put(im, x, y, add(tone, (x % 8 === 0 ? -30 : 0) + Math.sin(y * 0.7 + board * 3) * 4 + (r() - 0.5) * 10));
+    const H = field(W, W), warp = fbm(1402, W, W, [16, 6], [1, 0.4]), tone = fbm(1403, W, W, [12], [1]), r = rng(1401);
+    const heads = [], KY = [20, 40, 12, 46];
+    for (let b = 0; b < 4; b++) for (const y of [6, 56]) heads.push([b * 16 + 8, y]);
+    const drip = runs(1404, 6, 6, 18, W);
+    const gr = (x, y, b) => Math.sin((x + warp(x, y) * 1.2 + (Math.hypot((x - b * 16 - 8) * 0.6, (y - KY[b]) * 0.22) < 6 ? (6 - Math.hypot((x - b * 16 - 8) * 0.6, (y - KY[b]) * 0.22)) * 1.2 : 0)) * 2 * Math.PI / 3.6);
+    const hrun = (x, y) => { let m = 0; for (const [cx, cy] of heads) { const dy = wrap(y - cy, W), dx = Math.abs(x - cx); if (dy > 0 && dy < 9 && dx < 1.2) m = Math.max(m, (1 - dx / 1.2) * (1 - dy / 9)); } return m; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const b = Math.floor(x / 16), xx = x % 16;
+      H.set(x, y, gr(x, y, b) * 0.2 + (xx === 0 || xx === 15 ? -1.2 : 0) + tone(x, y) * 0.3);
     }
-    for (let b = 0; b < 4; b++) for (const y of [3, 28]) put(im, b * 8 + 4, y, [150, 146, 140]);
-    return im;
+    for (const [cx, cy] of heads) for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) H.add(cx + i, cy + j, 0.8);
+    return bake(H, (x, y) => {
+      const b = Math.floor(x / 16), xx = x % 16;
+      let col = mix([104, 78, 56], [86, 64, 46], smooth(-0.7, 0.9, gr(x, y, b)));
+      col = shade(col, 0.88 + tone(x, y) * 0.24 + (b % 2) * 0.06);
+      if (xx === 0 || xx === 15) col = [30, 24, 20];
+      const kd = Math.hypot((x - b * 16 - 8) * 0.6, (y - KY[b]) * 0.22);
+      if (kd < 1.8) col = mix(col, [48, 34, 26], 0.7);
+      const dr = drip(x, y); if (dr > 0.2) col = shade(col, 1 - dr * 0.3);
+      for (const [cx, cy] of heads) if (Math.abs(x - cx) <= 1 && Math.abs(y - cy) <= 1) col = [118, 112, 106];
+      const hr = hrun(x, y); if (hr > 0.1) col = mix(col, [112, 62, 34], hr * 0.7);
+      return shade(col, 1 + (r() - 0.5) * 0.03);
+    }, 0.9, { cavity: 0.25, gloss: 0.1 });
   };
-  // Conveyor belting: black rubber with the fabric ply showing at worn spots.
+
+  // Conveyor belting on the pressure side: black rubber, dull and slightly dished between fine ply-edge scuffs along
+  // the belt, worn through at a few spots to the tan fabric ply with its woven threads showing.
   T.belting = () => {
-    const im = img(32, 32), r = grain(im, [34, 34, 36], 1411, 3, 4, 8);
-    for (let k = 0; k < 6; k++) {
-      const x = Math.floor(r() * 28), y = Math.floor(r() * 28);
-      for (let j = 0; j < 4; j++) for (let i = 0; i < 5; i++) if (Math.hypot(i - 2, j - 1.5) < 2.2 && r() < 0.6) put(im, x + i, y + j, add([66, 60, 52], (r() - 0.5) * 10));
+    const H = field(W, W), wear = fbm(1412, W, W, [14, 6], [1, 0.5]), tone = fbm(1413, W, W, [20, 8], [1, 0.5]), r = rng(1411), sc = runs(1414, 8, 6, 14, W);
+    const bare = (x, y) => wear(x, y) > 0.5;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const weave = ((x >> 1) + (y >> 1)) % 2 === 0 ? 0.22 : -0.1;
+      H.set(x, y, bare(x, y) ? -0.9 + weave : tone(x, y) * 0.7 + (sc(x, y) > 0.3 ? 0.25 : 0));
     }
-    return im;
+    return bake(H, (x, y) => {
+      if (bare(x, y)) { const t = ((x >> 1) + (y >> 1)) % 2 === 0; return t ? [114, 100, 76] : [88, 76, 58]; }
+      let col = mix([30, 30, 32], [44, 44, 46], smooth(-0.3, 0.3, tone(x, y)));
+      if (wear(x, y) > 0.34) col = mix(col, [72, 66, 56], smooth(0.34, 0.5, wear(x, y)) * 0.6);
+      if (sc(x, y) > 0.3) col = mix(col, [62, 62, 64], 0.5);
+      return shade(col, 1 + (r() - 0.5) * 0.04);
+    }, 0.8, { cavity: 0.2, gloss: 0.08 });
   };
-  // Frame and blade steel, painted grey-green, rust pitting through the paint.
+
+  // Frame and blade steel, painted grey-green over rolled plate: orange peel, paint blistering round rust pits that
+  // broke through, rust weeping down from them, rolling marks along the section.
   T.steel = () => {
-    const im = img(32, 32), r = grain(im, [84, 96, 88], 1421, 3, 5, 8);
-    for (let k = 0; k < 18; k++) { const x = Math.floor(r() * 31), y = Math.floor(r() * 31); put(im, x, y, [104, 70, 48]); if (r() < 0.5) put(im, x + 1, y, [92, 64, 44]); }
-    return im;
+    const H = field(W, W), peel = fbm(1422, W, W, [3, 7], [0.5, 0.4]), tone = fbm(1423, W, W, [18], [1]), r = rng(1421), rows = prof1(1424, W, 2);
+    const pr = rng(1425), pits = []; for (let i = 0; i < 9; i++) pits.push({ x: pr() * W, y: pr() * W, s: 1.2 + pr() * 1.6 });
+    const pit = (x, y) => { let m = 0; for (const q of pits) { let dx = Math.abs(x + 0.5 - q.x), dy = Math.abs(y + 0.5 - q.y); if (dx > W / 2) dx = W - dx; if (dy > W / 2) dy = W - dy; m = Math.max(m, 1 - Math.hypot(dx, dy) / q.s); } return m; };
+    const wp = runs(1426, 5, 8, 20, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const p = pit(x, y);
+      H.set(x, y, peel(x, y) * 0.2 + (rows(y) - 0.5) * 0.25 + (p > 0.45 ? -0.9 : p > -0.9 && p > 0 ? 0.45 * p : 0));
+    }
+    return bake(H, (x, y) => {
+      const p = pit(x, y);
+      let col = mix([82, 94, 86], [92, 104, 96], smooth(-0.3, 0.3, tone(x, y)));
+      if (p > 0.45) col = mix([104, 66, 44], [70, 46, 34], p);
+      else if (p > 0) col = mix(col, [104, 98, 78], p * 0.4);
+      const w = wp(x, y); if (w > 0.15) col = mix(col, [118, 68, 40], w * 0.55);
+      return shade(col, 1 + (r() - 0.5) * 0.03);
+    }, 1.0, { cavity: 0.15, gloss: 0.1 });
   };
-  // Door sign: red board with a white band, the "keep the door shut" plate every mine door carries.
+
+  // Door sign (32 px, fixed UV): vitreous-enamel plate, red with a white band carrying black lettering as word
+  // dashes, a dark rim, two mounting holes with rust, enamel chipped at one corner down to the iron, a gloss.
   T.sign = () => {
-    const im = img(16, 16), r = rng(1431);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([176, 36, 30], (r() - 0.5) * 10));
-    rect(im, 1, 6, 14, 4, [226, 222, 212]);
-    for (let x = 2; x < 14; x += 2) put(im, x, 7 + (x % 4 === 0 ? 1 : 0), [40, 36, 34]);
-    for (let i = 0; i < 16; i++) { put(im, i, 0, [60, 58, 56]); put(im, i, 15, [60, 58, 56]); put(im, 0, i, [60, 58, 56]); put(im, 15, i, [60, 58, 56]); }
+    const S = 32, im = img(S, S), r = rng(1431), tone = fbm(1432, S, S, [8], [1]);
+    const word = (x0, x1, y0) => { for (let x = x0; x <= x1; x++) { const gap = (x - x0) % 4 === 3 || ((x - x0) * 7 + y0) % 11 === 0; if (!gap) for (let y = y0; y < y0 + 3; y++) put(im, x, y, [34, 30, 28]); } };
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const edge = Math.min(x, y, S - 1 - x, S - 1 - y);
+      let col = mix([174, 34, 28], [160, 30, 26], tone(x, y));
+      if (edge < 1) col = [54, 52, 50]; else if (edge === 1) col = [226, 220, 208];
+      if (y >= 11 && y < 21 && edge >= 2) col = mix([228, 224, 212], [214, 210, 198], tone(x, y));
+      if (edge >= 2 && x + y * 0.6 > 8 && x + y * 0.6 < 12) col = mix(col, [255, 255, 255], 0.12);
+      put(im, x, y, col);
+    }
+    word(4, 27, 12); word(4, 20, 16);
+    for (const [hx, hy] of [[4, 4], [27, 4], [4, 27], [27, 27]]) {
+      put(im, hx, hy, [38, 34, 32]); put(im, hx + 1, hy, [110, 80, 60]); put(im, hx, hy + 1, [96, 58, 38]);
+      if (hy > 20) put(im, hx, hy + 2, [128, 70, 40]);
+    }
+    for (const [cx, cy] of [[1, 1], [2, 1], [1, 2], [3, 1], [1, 3], [2, 2]]) put(im, cx, cy, cx + cy > 4 ? [120, 66, 44] : [92, 88, 84]);
     return im;
   };
+
+  // Brightness trim against the old textures (kept within 15 percent of them).
+  const GAIN = {planks: 1.22, belting: 0.88, sign: 0.93};
+  for (const n of Object.keys(GAIN)) { const f0 = T[n]; T[n] = () => { const im = f0(); for (let i = 0; i < im.d.length; i += 4) for (let j = 0; j < 3; j++) im.d[i + j] = im.d[i + j] * GAIN[n]; return im; }; }
 
   const MAT = {
     pl: { tex: 'ventilation_door/planks', P: 16 }, belt: { tex: 'ventilation_door/belting', P: 16 },
@@ -136,7 +216,13 @@
   window.VDR = {
     paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
-    exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
+    ids: Object.keys(BUILDS),
+    // synchronous through PCART.realize/save at call time: the headless runner swaps in its own
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'mining', id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) {
       let m = door().merge(doorOpen(), 20, 0, 0, 'o_');
       STEPS.forEach(([id, th], i) => { m = m.merge(regulator(th), 40 + i * 20, 0, 0, `r${i}_`); });

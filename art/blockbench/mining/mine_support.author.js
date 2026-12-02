@@ -12,62 +12,158 @@
 // to the next set.
 (function () {
   const path = require('path');
-  const { rng, img, put, add, mix, rect, grain, vnoise, writePng } = PCART;
+  const { rng, img, put, add, mix, rect, vnoise, writePng } = PCART;
   const TEX_REL = PCART.ASSETS + '/textures/block/mine_support';
   const T = {};
 
-  // Pine bark on round props: long plates split by vertical furrows, resin runs, mine dust.
+  // Relief painters (art restyle): 4 px per model unit, height field + albedo, lit from the top left, baked in.
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
+  const W = 64;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  // Tileable rust or tar runs: a few sources, each a streak that fades downwards.
+  const runs = (seed, n, l0, l1, S) => {
+    const r = rng(seed), s = [];
+    for (let i = 0; i < n; i++) s.push({ x: r() * S, y: r() * S, l: l0 + r() * (l1 - l0), w: 0.7 + r() * 0.9 });
+    return (x, y) => {
+      let m = 0;
+      for (const q of s) {
+        let dx = Math.abs(x - q.x); if (dx > S / 2) dx = S - dx;
+        if (dx > q.w + 1) continue;
+        const dy = wrap(y - q.y, S); if (dy > q.l) continue;
+        m = Math.max(m, (1 - dx / (q.w + 1)) * (1 - dy / q.l));
+      }
+      return m;
+    };
+  };
+  // Tileable 1-D profile along y (rolling marks, board tone).
+  const prof1 = (seed, S, cell) => { const n = vnoise(rng(seed), 1, S, cell); return (y) => n(0, wrap(y, S)); };
+
+  // Pine bark on round props: broad scaly plates cut by deep furrows, dry and lichen-free, resin weeping in the
+  // furrows, grey mine dust settled in the hollows.
   T.bark = () => {
-    const im = img(32, 32), r = rng(1301), n = vnoise(r, 32, 32, 6);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const furrow = (x % 6 === 0 || (x + Math.floor(y / 9)) % 11 === 0) ? -34 : 0;
-      put(im, x, y, add(mix([104, 74, 50], [70, 54, 40], n(x, y)), furrow + (r() - 0.5) * 12));
+    const c = cells(W, W, 11, 1301, 1, 0.34), H = field(W, W), fib = fbm(1302, W, W, [16, 5], [1, 0.5]);
+    const dust = fbm(1304, W, W, [10], [1]), r = rng(1303), resin = runs(1305, 3, 8, 18, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const p = c(x, y);
+      H.set(x, y, Math.sqrt(Math.min(p.gap, 7)) * 1.4 - p.d * 0.03 + fib(x, y) * 0.5 + Math.sin(x * 2 * Math.PI * 12 / W + fib(x, y) * 4) * 0.16);
     }
-    for (let k = 0; k < 4; k++) { const x = Math.floor(r() * 32), y0 = Math.floor(r() * 24); for (let j = 0; j < 6; j++) put(im, x, y0 + j, [176, 138, 70]); }
-    return im;
+    return bake(H, (x, y) => {
+      const p = c(x, y);
+      if (p.gap < 1.5) return [34, 25, 20];
+      let col = mix([116, 78, 54], [88, 60, 44], p.site.v);
+      col = mix(col, [104, 96, 86], clamp(0.18 + dust(x, y) * 0.4, 0, 0.35));
+      const rs = resin(x, y);
+      if (rs > 0.15 && p.gap < 3.2) col = mix(col, [190, 140, 58], rs);
+      return shade(col, 1 + (r() - 0.5) * 0.06);
+    }, 0.8, { cavity: 0.2 });
   };
-  // Sawn end grain of a prop or cap: rings about the centre, a radial check, bark rim.
+
+  // Sawn end grain of a mine prop (32 px for the 22 cm disc): growth rings with a dark late-wood line, wavy where
+  // the stem was not round, a drying check running out from the pith, saw kerf marks, bark rim.
   T.endgrain = () => {
-    const im = img(16, 16), r = rng(1311);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const d = Math.hypot(x + 0.5 - 8, y + 0.5 - 8);
-      let c = d > 7.2 ? [86, 62, 42] : Math.floor(d * 1.3) % 2 ? [190, 156, 108] : [170, 134, 88];
-      if (Math.abs(x - 8) < 0.6 && y < 8 && d < 7) c = [96, 72, 48];
-      put(im, x, y, add(c, (r() - 0.5) * 8));
+    const S = 32, C = 16, H = field(S, S), wob = fbm(1312, S, S, [8, 4], [1.4, 0.7]), r = rng(1311), kerf = fbm(1313, S, S, [6], [1]);
+    const at = (x, y) => {
+      const dx = x + 0.5 - C - 0.6, dy = y + 0.5 - C + 0.4, d = Math.hypot(dx, dy) + wob(x, y) * 0.5;
+      return { d, ph: d / 2.5, ang: Math.atan2(dy, dx) };
+    };
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const q = at(x, y), f = q.ph - Math.floor(q.ph);
+      let h = q.d > 13.4 ? 1.2 + Math.sin(q.ang * 9 + wob(x, y)) * 0.4 : f > 0.68 ? 0.35 : 0;
+      if (q.d < 13.4 && Math.abs(q.ang + Math.PI / 2 - 0.1) < 0.045 * (13 / Math.max(q.d, 3)) && q.d > 1.2) h -= 0.9;
+      H.set(x, y, h + (kerf(x, y) - 0.5) * 0.25);
     }
-    return im;
+    return bake(H, (x, y) => {
+      const q = at(x, y), f = q.ph - Math.floor(q.ph);
+      if (q.d > 13.4) return [74, 52, 36];
+      if (q.d < 1.1) return [112, 80, 52];
+      const late = smooth(0.62, 0.8, f) * (1 - smooth(0.92, 1, f));
+      const base = mix([200, 164, 114], [160, 120, 76], late * 0.9);
+      return shade(base, 0.96 + kerf(x, y) * 0.1 + (r() - 0.5) * 0.02);
+    }, 1.0, { cavity: 0.25 });
   };
-  // Rough-sawn lagging plank and wedges, grey with age and coal dust.
+
+  // Rough-sawn lagging plank and wedges: grain along the plank bending round a knot, circular-saw ripples across,
+  // grey with age and coal dust lying in the hollows. Two boards a tile, an open joint between them.
   T.plank = () => {
-    const im = img(32, 32), r = rng(1321);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const grainLine = Math.sin((x + Math.sin(y * 0.4) * 2) * 1.3) * 8;
-      put(im, x, y, add([126, 104, 76], grainLine + (r() - 0.5) * 12 - (y % 16 === 0 ? 30 : 0)));
+    const H = field(W, W), warp = fbm(1322, W, W, [16, 6], [1.2, 0.5]), dust = fbm(1323, W, W, [8], [1]), r = rng(1321);
+    const KX = 20, KY = 14;
+    const gr = (x, y) => {
+      const kd = Math.hypot((x - KX) * 0.7, (y - KY) * 0.25);
+      return Math.sin((x + warp(x, y) * 1.1 + (kd < 9 ? (9 - kd) * 1.6 * Math.sign(x - KX + 0.01) : 0)) * 2 * Math.PI / 3.4);
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const yy = y % 32, seam = yy === 0 || yy === 31 ? -1.8 : 0;
+      H.set(x, y, gr(x, y) * 0.22 + Math.sin((y + warp(x, y)) * 2 * Math.PI / 9.5) * 0.08 + seam);
     }
-    return im;
+    return bake(H, (x, y) => {
+      const yy = y % 32;
+      if (yy === 0 || yy === 31) return [38, 30, 24];
+      const kd = Math.hypot((x - KX) * 0.7, (yy - KY) * 0.25);
+      let col = mix([138, 112, 82], [112, 90, 66], smooth(-0.6, 0.9, gr(x, y)));
+      if (kd < 2.2 && y < 32) col = mix(col, [62, 44, 30], 0.7);
+      col = mix(col, [66, 62, 58], clamp(0.2 + dust(x, y) * 0.5, 0, 0.45));
+      return shade(col, 1 + (r() - 0.5) * 0.04);
+    }, 0.9, { cavity: 0.3 });
   };
-  // Trough-section arch steel: dark paint gone to rust, the flange edges brighter.
+
+  // Trough-section arch steel: red-oxide primer gone dull, worn through along the flange to rust, blue-grey mill
+  // scale where the paint never took, rolling marks along the section, rust running down from the wear.
   T.arch = () => {
-    const im = img(32, 32), r = grain(im, [86, 60, 44], 1331, 5, 10, 6);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      if (r() < 0.25) put(im, x, y, mix([86, 60, 44], [52, 50, 48], 0.6 + r() * 0.3));
+    const H = field(W, W), wear = fbm(1332, W, W, [20, 7, 3], [0.9, 0.5, 0.25]), pit = cells(W, W, 40, 1333), r = rng(1331);
+    const run = runs(1335, 7, 10, 26, W), rows = prof1(1336, W, 2);
+    const worn = (x, y) => wear(x, y) + run(x, y) * 0.35;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const w = worn(x, y), p = pit(x, y);
+      H.set(x, y, (w > 0.3 ? -0.6 - Math.max(0, 0.5 - p.d / 2.2) * 0.6 : 0) + (rows(y) - 0.5) * 0.3);
     }
-    return im;
+    return bake(H, (x, y) => {
+      const w = worn(x, y), rs = rows(y);
+      let col = mix([98, 64, 48], [82, 56, 44], rs);
+      if (w > 0.3) col = mix([122, 70, 40], [88, 52, 34], smooth(0.3, 0.6, w));
+      else if (w < -0.45) col = mix(col, [64, 66, 70], 0.55);
+      if (run(x, y) > 0.2) col = mix(col, [146, 80, 40], run(x, y) * 0.55);
+      return shade(col, 1 + (r() - 0.5) * 0.04);
+    }, 0.9, { cavity: 0.2 });
   };
-  // Welded wire mesh lagging, 4 px pitch, open cells transparent.
+
+  // Welded wire mesh lagging: rod on an 8 px (12 cm) pitch, the longitudinal rods on top and each cross rod welded
+  // under them, galvanised grey with red rust at the welds, holes clear.
   T.mesh = () => {
-    const im = img(32, 32), r = rng(1341);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      if (x % 4 === 0 || y % 4 === 0) put(im, x, y, add([96, 90, 84], (r() - 0.5) * 20));
-    }
-    return im;
+    const H = field(W, W), r = rng(1341), rust = fbm(1342, W, W, [12], [1]), P = 8, TH = 2.4;
+    const cd = (v) => Math.abs((((v % P) + P) % P) - P / 2 + 0.5);
+    const rod = (d) => d < TH / 2 ? Math.sqrt(Math.max(0, 1 - Math.pow(d / (TH / 2), 2))) : 0;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, Math.max(rod(cd(x)) * 1.6, rod(cd(y)) * 1.1));
+    return bake(H, (x, y) => {
+      const a = rod(cd(x)), b = rod(cd(y));
+      let col = mix([128, 130, 128], [102, 104, 102], rust(x, y));
+      if (a > 0 && b > 0) col = mix(col, [120, 70, 44], 0.55);
+      else if (rust(x, y) > 0.68) col = mix(col, [128, 74, 46], 0.5);
+      return shade(col, 1 + (r() - 0.5) * 0.05);
+    }, 1.2, { cavity: 0.05, emit: (x, y) => rod(cd(x)) <= 0 && rod(cd(y)) <= 0 ? [0, 0, 0, 0] : null });
   };
-  // Broken shale fallen from the roof.
+
+  // Broken shale from the roof: thin beds in dark grey-brown, fractured into slabs with stepped faces along the
+  // bedding, a lighter siltstone band now and then.
   T.rock = () => {
-    const im = img(32, 32), r = grain(im, [82, 80, 78], 1351, 6, 10, 6);
-    for (let y = 0; y < 32; y += 3 + Math.floor(r() * 2)) for (let x = 0; x < 32; x++) put(im, x, y, add([60, 58, 56], (r() - 0.5) * 8));
-    return im;
+    const H = field(W, W), c = cells(W, W, 9, 1351, 0.4, 1), warp = fbm(1352, W, W, [16, 6], [1.5, 0.6]), r = rng(1353);
+    const bedAt = (x, y) => (y + warp(x, y) * 2) / 5.2;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const p = c(x, y);
+      H.set(x, y, p.site.v * 1.2 + Math.sqrt(Math.min(p.gap, 5)) * 0.6 + Math.sin(bedAt(x, y) * 2 * Math.PI) * 0.28 + Math.floor(bedAt(x, y)) * 0.12 * (p.site.u - 0.5));
+    }
+    return bake(H, (x, y) => {
+      const p = c(x, y), b = Math.floor(bedAt(x, y));
+      let col = mix([86, 84, 82], [64, 62, 62], Math.sin(b * 12.9) * 0.5 + 0.5);
+      if (((b % 7) + 7) % 7 === 3) col = mix(col, [118, 112, 100], 0.6);
+      if (p.gap < 1.1) col = shade(col, 0.5);
+      col = mix(col, [76, 72, 70], p.site.v * 0.3);
+      return shade(col, 1 + (r() - 0.5) * 0.05);
+    }, 0.7, { cavity: 0.25 });
   };
+
+  // Brightness trim against the old textures (kept within 15 percent of them).
+  const GAIN = {bark: 1.18, endgrain: 1.18, plank: 1.15, rock: 1.17, mesh: 0.9};
+  for (const n of Object.keys(GAIN)) { const f0 = T[n]; T[n] = () => { const im = f0(); for (let i = 0; i < im.d.length; i += 4) for (let j = 0; j < 3; j++) im.d[i + j] = im.d[i + j] * GAIN[n]; return im; }; }
 
   const MAT = {
     bark: { tex: 'mine_support/bark', P: 16 }, plank: { tex: 'mine_support/plank', P: 16 },
@@ -184,7 +280,13 @@
   window.MSP = {
     paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
-    exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
+    ids: Object.keys(BUILDS),
+    // synchronous through PCART.realize/save at call time: the headless runner swaps in its own
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'mining', id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) {
       return PCART.realize(root, timber().merge(damaged(), 0, 0, 20, 'd_').merge(arch(), 0, 0, 40, 'a_'), 'mine_support_preview');
     },

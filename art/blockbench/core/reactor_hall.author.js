@@ -16,59 +16,307 @@
 // neighbours, and the channel heads stand on the top face, as on the top plate of a channel-type reactor.
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, rect, vnoise, grain, writePng } = PCART;
+  const { rng, img, put, mix, writePng } = PCART;
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
   const TEX = 'reactor/';
   const T = {};
 
-  // Reactor graphite: dark grey machined blocks, 8 px courses, a fine machining sheen.
-  T.graphite = () => {
-    const im = img(32, 32), r = rng(13101);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const joint = y % 16 === 15 || x % 16 === 15;
-      put(im, x, y, joint ? [24, 24, 26] : add([62, 64, 68], (x % 3 === 0 ? 6 : 0) + (r() - 0.5) * 8));
+  // ---------------------------------------------------------------- relief helpers (4 px per model unit)
+  const idx = (W) => (x, y) => wrap(y, W) * W + wrap(x, W);
+  // Value noise with its own cell size along x and y (brushing, streaks), tileable on a W x W tile.
+  function vn2(seed, W, gx, gy) {
+    const r = rng(seed), nx = Math.max(1, Math.round(W / gx)), ny = Math.max(1, Math.round(W / gy)), v = [];
+    for (let i = 0; i < nx * ny; i++) v.push(r());
+    const at = (i, j) => v[wrap(j, ny) * nx + wrap(i, nx)];
+    return (x, y) => {
+      const fx = x / W * nx, fy = y / W * ny, i = Math.floor(fx), j = Math.floor(fy), tx = fx - i, ty = fy - j;
+      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+      const a = at(i, j) + (at(i + 1, j) - at(i, j)) * sx, b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * sx;
+      return a + (b - a) * sy - 0.5;
+    };
+  }
+  // Ragged blob (a dent, a stain, a scrape): fn(x, y, t) for every pixel inside, t = 1 at the centre, 0 at the rim.
+  function blob(W, cx, cy, rad, r, fn, sx = 1) {
+    const hs = [[2, 0.5], [3, 0.34], [4, 0.24], [5, 0.18], [7, 0.12]].map(([k, a]) => [k, (r() - 0.5) * a, r() * 6.28]);
+    const t = sx === 1 ? r() * Math.PI : 0, ct = Math.cos(t), st = Math.sin(t), R = Math.ceil(rad * 1.7 * Math.max(sx, 1)) + 1;
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+      const u = i * ct + j * st, v = -i * st + j * ct, a = Math.atan2(v, u), d = Math.hypot(u / sx, v);
+      let rr = rad; for (const [k, am, ph] of hs) rr += rad * am * Math.sin(k * a + ph);
+      if (d < rr) fn(wrap(cx + i, W), wrap(cy + j, W), 1 - d / rr);
     }
-    return im;
+  }
+  // A run (rust, grime) from (x, y) down the face, meandering, thinning and fading over len px.
+  function run(W, x, y, len, wid, r, fn) {
+    for (let t = 0; t < len; t++) {
+      if (r() < 0.22) x += r() < 0.5 ? -0.5 : 0.5;
+      const f = 1 - t / len, w = wid * (0.45 + 0.55 * f), n = Math.ceil(w);
+      for (let i = -n; i <= n; i++) { const e = 1 - Math.abs(i) / (w + 0.5); if (e > 0) fn(wrap(x + i, W), wrap(y + t, W), e * f); }
+    }
+  }
+  // Supersampled coverage of a shape (trefoils): the share of 4x4 sub-pixels inside.
+  const cover = (x, y, inside) => { let n = 0; for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) if (inside(x + (i + 0.5) / 4, y + (j + 0.5) / 4)) n++; return n / 16; };
+  // Radiation trefoil (GOST 17925 proportions) of outer radius R about (cx, cy).
+  const trefoil = (cx, cy, R) => (px, py) => {
+    const dx = px - cx, dy = py - cy, d = Math.hypot(dx, dy) / R, a = (Math.atan2(dy, dx) * 180 / Math.PI + 450) % 120;
+    return d < 0.24 || (d > 0.36 && d < 1 && a > 30 && a < 90);
   };
-  // Graphite top with the channel bore (the head covers it).
-  T.graphite_bore = () => {
-    const im = T.graphite();
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) { const d = Math.hypot(x - 15.5, y - 15.5); if (d < 7) put(im, x, y, d < 5.5 ? [16, 16, 18] : [150, 150, 146]); }
-    return im;
+  const FONT = {
+    'Л': ['.11', '1.1', '1.1', '1.1', '1.1'], 'П': ['111', '1.1', '1.1', '1.1', '1.1'], 'Р': ['11.', '1.1', '11.', '1..', '1..'],
+    'З': ['11.', '..1', '.1.', '..1', '11.'], 'Б': ['111', '1..', '11.', '1.1', '11.'], '0': ['111', '1.1', '1.1', '1.1', '111'],
+    '1': ['.1.', '11.', '.1.', '.1.', '111'], '2': ['11.', '..1', '.1.', '1..', '111'], '4': ['1.1', '1.1', '111', '..1', '..1'],
+    '-': ['...', '...', '111', '...', '...'], '.': ['...', '...', '...', '...', '.1.'], ' ': ['...', '...', '...', '...', '...'],
   };
-  // Lead bricks: dull blue-grey, interlocking chevron courses.
+  function letters(s, x0, y0, fn) {
+    [...s].forEach((ch, k) => (FONT[ch] || FONT[' ']).forEach((row, j) => [...row].forEach((b, i) => { if (b === '1') fn(x0 + k * 4 + i, y0 + j); })));
+  }
+
+  // Reactor graphite (GR-280 type), four machined blocks a face: each with its own tone, a small chamfer on every edge,
+  // the arcs of the face mill, black graphite dust rubbed in where hands and slings held it, one corner chipped.
+  // With bore = true the top face of a channel column: the bore through the middle, lined by the steel channel tube.
+  function graphite(bore) {
+    const W = 64, I = idx(W), r = rng(13101), H = field(W, W), tone = [], mill = [], D = new Float32Array(W * W);
+    for (let k = 0; k < 4; k++) { tone.push(0.93 + r() * 0.12); mill.push([r() * 6.28, 30 + r() * 30, r() < 0.5]); }
+    const fine = fbm(13102, W, W, [8, 3], [0.18, 0.1]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const lx = (x + 16) % 32, ly = (y + 16) % 32, k = (((y + 16) % 64) >> 5) * 2 + (((x + 16) % 64) >> 5), [ph, R, vert] = mill[k];
+      const e = Math.min(lx, 30 - lx, ly, 30 - ly);
+      let h = Math.min(Math.max(e, -0.5), 1) * 0.5 + fine(x, y);
+      const cx = vert ? 16 : -R + 16, cy = vert ? -R + 16 : 16;
+      h += Math.sin(Math.hypot(lx - cx, ly - cy) * 2.6 + ph) * 0.07;
+      if (lx === 31 || ly === 31) h = -1.6;
+      H.set(x, y, h);
+    }
+    for (let y = 0; y < 5; y++) for (let x = 0; x < 5 - y; x++) H.add(14 - x, 14 - y + 32, -0.8);
+    for (let n = 0; n < 5; n++) blob(W, r() * W, r() * W, 2.5 + r() * 3, r, (x, y, t) => { const i = I(x, y); D[i] = Math.max(D[i], t); }, 0.6 + r());
+    const c = 32;
+    if (bore) for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x + 0.5 - c, y + 0.5 - c);
+      if (d < 11) H.set(x, y, -4 - (11 - d) * 0.1); else if (d < 14) H.set(x, y, 0.6 + (d < 12 ? 0.4 : 0));
+    }
+    return bake(H, (x, y) => {
+      const i = I(x, y), lx = (x + 16) % 32, ly = (y + 16) % 32, k = (((y + 16) % 64) >> 5) * 2 + (((x + 16) % 64) >> 5);
+      if (bore) { const d = Math.hypot(x + 0.5 - c, y + 0.5 - c); if (d < 11) return [22, 22, 24]; if (d < 14) return shade([148, 148, 144], 1 - (d - 11) * 0.03); }
+      if (lx === 31 || ly === 31) return [26, 26, 28];
+      let col = shade([62, 64, 68], tone[k]);
+      if (D[i] > 0) col = mix(col, [36, 36, 38], D[i] * 0.45);
+      return col;
+    }, 0.5, { cavity: 0.16, gloss: 0.08 });
+  }
+  T.graphite = () => graphite(false);
+  T.graphite_bore = () => graphite(true);
+  // Lead shielding bricks (chevron-edged, 25 x 12.5 cm on the face) stacked dry in running bond: dull soft lead with hairline
+  // joints and a 1 px battered edge, two bright scratches from handling, white carbonate bloom as a powdery tint along the
+  // lower brick edges and the joints.
   T.lead = () => {
-    const im = img(32, 32), r = rng(13111);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const row = Math.floor(y / 8), joint = y % 8 === 7 || (x + row * 8) % 16 === 15;
-      put(im, x, y, joint ? [70, 74, 80] : add([118, 124, 132], (r() - 0.5) * 10));
+    const W = 64, I = idx(W), r = rng(13111), H = field(W, W), S = new Uint8Array(W * W);
+    const cast = fbm(13112, W, W, [6, 3], [0.25, 0.12]), btone = Array.from({ length: 32 }, () => 0.93 + r() * 0.12), powder = fbm(13113, W, W, [3, 1.5], [1, 0.6]);
+    const brick = (x, y) => { const k = y >> 3, off = (k & 1) * 8; return { lx: wrap(x + off, 16), ly: y & 7, id: k * 4 + (wrap(x + off, W) >> 4) }; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const b = brick(x, y), e = Math.min(b.lx, 14 - b.lx, b.ly, 6 - b.ly);
+      H.set(x, y, b.lx === 15 || b.ly === 7 ? -0.8 : Math.min(Math.max(e, 0), 1) * 0.3 + cast(x, y));
+    }
+    for (let n = 0; n < 9; n++) blob(W, r() * W, r() * W, 0.8 + r() * 1.4, r, (x, y, t) => H.add(x, y, -0.7 * t));
+    for (let n = 0; n < 2; n++) {
+      const x0 = r() * W, y0 = r() * W, a = (r() - 0.5) * 1.2, len = 4 + r() * 9;
+      for (let t = 0; t < len; t++) { const x = x0 + t * Math.cos(a), y = y0 + t * Math.sin(a); S[I(x, y)] = 1; H.add(x, y, -0.3); }
+    }
+    return bake(H, (x, y) => {
+      const i = I(x, y), b = brick(x, y);
+      if (b.lx === 15 || b.ly === 7) return [92, 94, 98];
+      let c = shade([112, 114, 118], btone[b.id]);
+      const edge = (b.ly >= 5 ? 0.12 : 0) + (b.ly === 6 ? 0.1 : 0) + (b.lx >= 13 ? 0.08 : 0);
+      if (edge > 0) c = mix(c, [158, 160, 158], Math.min(0.3, edge * (0.6 + powder(x, y) * 0.8)));
+      if (S[i]) c = mix(c, [168, 172, 178], 0.35);
+      return c;
+    }, 0.5, { cavity: 0.18 });
+  };
+  // Hand-and-foot monitor front (fixed UV, 64 px): cream enamel panel, the two hand slots with their dark detector
+  // pockets and the grime of hands round them, the count display, the steel kick plate scuffed by boots, a trefoil
+  // sticker.
+  T.hfm = () => {
+    const W = 64, I = idx(W), r = rng(13121), H = field(W, W), K = new Uint8Array(W * W), G = new Float32Array(W * W), emit = new Array(W * W).fill(null);
+    const peel = fbm(13122, W, W, [3, 1.5], [0.12, 0.08]), tone = fbm(13123, W, W, [24, 8], [0.03, 0.015]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = peel(x, y);
+      if (x < 2 || y < 2 || x > 61 || y > 61) h += 0.8;
+      H.set(x, y, h);
+    }
+    for (const sx of [8, 40]) {
+      for (let y = 12; y < 20; y++) for (let x = sx; x < sx + 16; x++) { H.set(x, y, -3); K[I(x, y)] = 1; }
+      for (let y = 9; y < 24; y++) for (let x = sx - 4; x < sx + 20; x++) {
+        const dx = Math.max(sx - x, 0, x - sx - 15), dy = Math.max(12 - y, 0, y - 19), d = Math.hypot(dx, dy);
+        if (d > 0 && d < 4) G[I(x, y)] = Math.max(G[I(x, y)], (1 - d / 4) * (0.5 + 0.5 * (y > 16 ? 1 : 0.5)));
+      }
+    }
+    letters('Л', 14, 22, (x, y) => { K[I(x, y)] = 5; });
+    letters('П', 46, 22, (x, y) => { K[I(x, y)] = 5; });
+    for (let y = 27; y < 39; y++) for (let x = 19; x < 45; x++) {
+      const rim = y === 27 || y === 38 || x === 19 || x === 44;
+      H.set(x, y, rim ? 0.6 : -0.8); K[I(x, y)] = rim ? 2 : 3;
+    }
+    letters('0.12', 24, 30, (x, y) => { K[I(x, y)] = 4; emit[I(x, y)] = [120, 240, 140]; });
+    for (let y = 48; y < 58; y++) for (let x = 8; x < 56; x++) { H.set(x, y, 0.5 + (y === 48 || y === 57 || x === 8 || x === 55 ? 0.3 : 0)); K[I(x, y)] = 6; }
+    for (const [x, y] of [[10, 50], [53, 50], [10, 55], [53, 55]]) { H.add(x, y, 0.8); K[I(x, y)] = 7; }
+    const scuff = []; for (let n = 0; n < 6; n++) scuff.push([10 + r() * 44, 49 + r() * 7, 2 + r() * 5]);
+    for (let y = 6; y < 14; y++) for (let x = 28; x < 36; x++) {
+      const k = cover(x, y, trefoil(32, 10, 3.4)), edge = x === 28 || y === 6 || x === 35 || y === 13;
+      K[I(x, y)] = 8; G[I(x, y)] = edge ? 1 : k;
+    }
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = shade([212, 211, 202], 1 + tone(x, y));
+      switch (K[i]) {
+        case 1: return [34, 34, 38];
+        case 2: return [70, 72, 70];
+        case 3: return [18, 30, 22];
+        case 4: return [120, 240, 140];
+        case 5: return [70, 70, 70];
+        case 6: {
+          let k = shade([92, 92, 96], 1 + tone(x, y) * 2);
+          for (const [sx, sy, L] of scuff) { const dx = x - sx, dy = y - sy; if (dx > 0 && dx < L && Math.abs(dy) < 0.8) k = mix(k, [40, 40, 42], 0.5 * Math.sin(Math.PI * dx / L)); }
+          return k;
+        }
+        case 7: return [150, 150, 146];
+        case 8: return mix([226, 188, 36], [30, 30, 28], G[i]);
+        default: break;
+      }
+      if (G[i] > 0) c = mix(c, [150, 146, 134], G[i] * 0.45);
+      if (y > 58) c = mix(c, [168, 164, 150], (y - 58) / 6 * 0.5);
+      return c;
+    }, 0.5, { cavity: 0.14, emit: (x, y) => emit[I(x, y)] });
+  };
+  // RTG radiator fins: smooth steel plate with faint rolling streaks along the fin, the radial heat gradient of the source
+  // in the middle, a fine oxide mottle and a few small flake edges.
+  const finRelief = (seed, W, flakes) => {
+    const H = field(W, W), I = idx(W), streak = vn2(seed, W, 20, 48), r = rng(seed + 5), F = new Uint8Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, streak(x, y) * 0.2);
+    for (let n = 0; n < flakes; n++) blob(W, r() * W, r() * W, 0.9 + r() * 0.7, r, (x, y, t) => { H.add(x, y, t < 0.35 ? 0.15 : -0.1); F[I(x, y)] = t < 0.35 ? 1 : 0; });
+    return { H, I, F };
+  };
+  T.rtg_hot = () => {
+    const W = 64, { H, I, F } = finRelief(13132, W, 8), mott = fbm(13134, W, W, [4, 3], [0.08, 0.06]), flick = fbm(13135, W, W, [16, 6], [1, 0.5]);
+    return bake(H, (x, y) => {
+      const d = Math.hypot(x + 0.5 - 32, y + 0.5 - 32) / 32, heat = Math.max(0, Math.min(1, 1.05 - d * 0.75 + flick(x, y) * 0.35));
+      let col = shade(mix([84, 26, 16], [198, 80, 34], heat), 1 + mott(x, y));
+      if (F[I(x, y)]) col = shade(col, 1.12);
+      return col;
+    }, 0.3, { cavity: 0.1 });
+  };
+  // The same fins on a spent source, cold: grey steel, soft concentric temper bands (straw, brown, purple, blue towards the
+  // middle) left by years of heat, rust bleeding down, dust.
+  T.rtg_cold = () => {
+    const W = 64, { H, I, F } = finRelief(13142, W, 6), r = rng(13141), R = new Float32Array(W * W), dust = fbm(13143, W, W, [16, 6], [1, 0.5]);
+    for (let n = 0; n < 5; n++) run(W, r() * W, r() * W, 8 + r() * 16, 0.6 + r() * 0.6, r, (x, y, e) => { const i = I(x, y); R[i] = Math.max(R[i], e); });
+    const stops = [[0.8, [84, 86, 90]], [0.6, [150, 128, 84]], [0.46, [120, 84, 56]], [0.32, [96, 76, 110]], [0.16, [74, 92, 130]]];
+    const temper = (d) => {
+      if (d >= stops[0][0]) return stops[0][1];
+      for (let k = 1; k < stops.length; k++) if (d >= stops[k][0]) return mix(stops[k][1], stops[k - 1][1], (d - stops[k][0]) / (stops[k - 1][0] - stops[k][0]));
+      return stops[stops.length - 1][1];
+    };
+    return bake(H, (x, y) => {
+      const i = I(x, y), d = Math.hypot(x + 0.5 - 32, y + 0.5 - 32) / 32;
+      let col = mix([84, 86, 90], temper(d), 0.5);
+      if (F[i]) col = shade(col, 1.08);
+      if (R[i] > 0) col = mix(col, [118, 72, 44], R[i] * 0.5);
+      return mix(col, [120, 116, 106], smooth(0.2, 0.6, dust(x, y)) * 0.25);
+    }, 0.5, { cavity: 0.16 });
+  };
+  // Bitumen compound set in the drum: glossy black skin with one or two broad flow folds where it cooled, gas bubbles burst
+  // to craters, irregular grains of the radwaste salts caught pale in it.
+  T.bitumen = () => {
+    const W = 64, I = idx(W), r = rng(13151), H = field(W, W), wr = vn2(13152, W, 24, 24), wr2 = fbm(13153, W, W, [16, 6], [1, 0.5]), S = [];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, Math.pow(Math.max(0, 1 - Math.abs(wr(x + wr2(x, y) * 3, y + wr2(y, x) * 3) * 2)), 2) * 1.0 + wr2(x, y) * 0.6);
+    for (let n = 0; n < 6; n++) {
+      const cx = r() * W, cy = r() * W, rad = 1 + r() * 1.6;
+      for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) { const d = Math.hypot(i, j); if (d < rad + 1) H.add(cx + i, cy + j, d < rad ? -0.9 * (1 - d / rad) - 0.3 : 0.5); }
+    }
+    for (let n = 0; n < 10; n++) S.push({ x: r() * W, y: r() * W, rx: 0.7 + r() * 1.1, ry: 0.5 + r() * 0.7, a: r() * Math.PI });
+    const G = new Float32Array(W * W);
+    for (const g of S) for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) {
+      const px = Math.floor(g.x) + i, py = Math.floor(g.y) + j, ca = Math.cos(g.a), sa = Math.sin(g.a);
+      const cv = cover(px, py, (u, v) => { const dx = u - g.x, dy = v - g.y, p = dx * ca + dy * sa, q = -dx * sa + dy * ca; return (p / g.rx) ** 2 + (q / g.ry) ** 2 < 1; });
+      if (cv > 0) { const ii = I(px, py); G[ii] = Math.max(G[ii], cv); H.add(px, py, 0.1 * cv); }
+    }
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = [24, 22, 20];
+      if (G[i] > 0) c = mix(c, [128, 124, 114], G[i] * 0.5);
+      return c;
+    }, 0.6, { cavity: 0.1, gloss: 0.35 });
+  };
+  // Radwaste drum, 200 l, in yellow: two rolling hoops swaged into the sheet, the trefoil sprayed through a stencil,
+  // scrapes along the hoops from rolling it, rust in the scrapes, a dent, grime run down from the lid.
+  T.drum = () => {
+    const W = 64, I = idx(W), r = rng(13161), H = field(W, W), K = new Float32Array(W * W), Rr = new Float32Array(W * W), G = new Float32Array(W * W);
+    const wave = fbm(13162, W, W, [32, 16], [0.6, 0.3]), mott = fbm(13163, W, W, [24, 8], [0.05, 0.025]);
+    const hoop = (y) => { for (const c of [12.5, 50.5]) { const d = Math.abs(y + 0.5 - c - 0.5); if (d < 2.5) return Math.cos(Math.PI * d / 5) * 1.6; } return 0; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) + hoop(y));
+    for (let n = 0; n < 5; n++) {
+      const cx = r() * W, cy = [12, 51, r() * W][n % 3] + (r() - 0.5) * 3;
+      blob(W, cx, cy, 1 + r() * 1.4, r, (x, y, t) => { const i = I(x, y); K[i] = Math.max(K[i], t); H.add(x, y, -0.3); }, 3 + r() * 2);
+      if (r() < 0.7) run(W, cx, cy + 1.5, 5 + r() * 12, 0.6, r, (x, y, e) => { const i = I(x, y); Rr[i] = Math.max(Rr[i], e); });
+    }
+    for (let j = -5; j <= 5; j++) for (let i = -5; i <= 5; i++) { const d = Math.hypot(i, j); if (d < 5) H.add(46 + i, 32 + j, -(1 + Math.cos(Math.PI * d / 5)) * 0.4); }
+    for (let n = 0; n < 4; n++) run(W, r() * W, 0, 10 + r() * 14, 1 + r(), r, (x, y, e) => { const i = I(x, y); G[i] = Math.max(G[i], e); });
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = shade([212, 178, 42], 1 + mott(x, y));
+      if (G[i] > 0) c = mix(c, [150, 128, 70], G[i] * 0.35);
+      const tf = cover(x, y, trefoil(32, 32, 8.6));
+      if (tf > 0) c = mix(c, [30, 28, 24], tf * 0.94);
+      if (K[i] > 0.25) c = mix(c, [112, 108, 100], Math.min(1, (K[i] - 0.25) * 2));
+      if (Rr[i] > 0) c = mix(c, [122, 74, 40], Rr[i] * 0.5);
+      return c;
+    }, 0.5, { cavity: 0.14 });
+  };
+  // Lead glass of a hot-cell window, half a metre thick: yellow-brown and deepening downwards, a hall light fitting caught
+  // as a soft horizontal rectangle near the top with the faint edge of its frame, a dust film and finger smudges on it.
+  T.lead_glass = () => {
+    const W = 64, im = img(W, W), smudge = fbm(13171, W, W, [12, 5], [1, 0.5]), dust = fbm(13172, W, W, [6, 3], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = 0.5 - 0.5 * Math.cos(2 * Math.PI * (y - 8) / W);
+      let c = mix([156, 146, 74], [64, 60, 28], t);
+      const inX = smooth(9, 12, x) * (1 - smooth(52, 55, x)), inY = smooth(7, 9, y) * (1 - smooth(14, 16, y));
+      c = mix(c, [236, 232, 200], inX * inY * 0.18);
+      if ((y === 7 || y === 16) && x > 9 && x < 55) c = mix(c, [236, 232, 200], 0.06);
+      c = mix(c, [170, 164, 140], smooth(0.2, 0.5, smudge(x, y)) * 0.18 + smooth(0.3, 0.6, dust(x, y)) * 0.08);
+      put(im, x, y, c);
     }
     return im;
   };
-  // Hand-and-foot monitor front: hand slots, foot plate outline, the count display.
-  T.hfm = () => {
-    const im = img(32, 32), r = grain(im, [210, 210, 202], 13121, 2, 2, 8);
-    rect(im, 4, 6, 8, 4, [40, 40, 44]); rect(im, 20, 6, 8, 4, [40, 40, 44]);
-    rect(im, 10, 14, 12, 5, [16, 26, 20]); for (let x = 12; x < 20; x++) if (r() < 0.7) put(im, x, 16, [90, 230, 120]);
-    rect(im, 4, 24, 24, 5, [80, 80, 84]);
-    return im;
+  // Mini-pleat HEPA pack (P = 8, 32 px): white glass-fibre paper folded in fine V pleats (2 px, the finest the grid
+  // allows), faint threads of hot-melt glue across them, grey dust drawn in where the air went through fastest.
+  T.hepa = () => {
+    const W = 32, I = idx(W), H = field(W, W), dust = fbm(13181, W, W, [16, 8], [1, 0.5]), wob = vn2(13182, W, 32, 8);
+    const bead = (x, y) => { const v = y - Math.sin(2 * Math.PI * x / W) * 0.6, P = W / 5; return ((v % P) + P) % P < 1 ? 1 : 0; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const xx = x + wob(x, y) * 0.15, p = Math.abs((((xx % 2) + 2) % 2) - 1);
+      H.set(x, y, p * 0.32 + bead(x, y) * 0.1);
+    }
+    return bake(H, (x, y) => {
+      let c = [244, 242, 234];
+      if (bead(x, y)) c = mix(c, [214, 206, 176], 0.12);
+      return mix(c, [150, 148, 140], smooth(0.05, 0.5, dust(x, y)) * 0.18);
+    }, 0.45, { cavity: 0.14 });
   };
-  // RTG fins glowing dull red when fresh, cold grey when depleted.
-  T.rtg_hot = () => { const im = img(16, 16), r = rng(13131); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(x % 4 < 2 ? [176, 70, 40] : [110, 40, 26], (r() - 0.5) * 10)); return im; };
-  T.rtg_cold = () => { const im = img(16, 16), r = rng(13141); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(x % 4 < 2 ? [96, 98, 100] : [60, 62, 64], (r() - 0.5) * 8)); return im; };
-  // Bitumen and waste drum yellow with a trefoil band.
-  T.bitumen = () => { const im = img(16, 16), r = grain(im, [24, 22, 20], 13151, 4, 4, 4); for (let k = 0; k < 6; k++) put(im, r() * 16, r() * 16, [70, 66, 60]); return im; };
-  T.drum = () => {
-    const im = img(32, 32), r = grain(im, [210, 176, 40], 13161, 4, 5, 8);
-    for (const y of [6, 25]) for (let x = 0; x < 32; x++) { put(im, x, y, [150, 120, 20]); put(im, x, y + 1, [236, 210, 90]); }
-    for (let y = 12; y < 20; y++) for (let x = 12; x < 20; x++) { const a = Math.atan2(y - 15.5, x - 15.5), d = Math.hypot(x - 15.5, y - 15.5); if (d < 1.3 || (d < 4 && Math.floor((a + Math.PI) / (Math.PI / 3)) % 2 === 0)) put(im, x, y, [24, 22, 20]); }
-    return im;
+  // Spent-fuel rack cell walls (P = 8, 32 px): brushed stainless wrappers spot-welded over the borated-aluminium
+  // absorber sheets, one pocket per 25 cm cell, a faint straw heat tint round each weld, a faint crud film.
+  T.rack = () => {
+    const W = 32, I = idx(W), H = field(W, W), brush = vn2(13191, W, 1, 16), crud = fbm(13192, W, W, [16, 6], [1, 0.5]), welds = [];
+    for (const x of [1, 14, 17, 30]) for (let k = 0; k < 6; k++) welds.push([x + 0.5, Math.round(k * W / 6 + 2) + 0.5]);
+    const pocket = (x) => (x >= 3 && x <= 12) || (x >= 19 && x <= 28);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, brush(x, y) * 0.25 + (pocket(x) ? 0.8 : (x === 2 || x === 13 || x === 18 || x === 29) ? 0.4 : 0));
+    for (const [wx, wy] of welds) for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const d = Math.hypot(i, j); if (d < 1) H.add(wx - 0.5 + i, wy - 0.5 + j, -0.3); }
+    return bake(H, (x, y) => {
+      let c = shade([160, 164, 168], 1 + brush(x, y) * 0.12);
+      for (const [wx, wy] of welds) {
+        const d = Math.hypot(x + 0.5 - wx, wrap(y + 0.5 - wy + 16, W) - 16);
+        if (d < 1.2) { c = shade(c, 0.9); break; }
+        if (d < 2.2) { c = mix(c, [190, 170, 120], 0.12); break; }
+      }
+      return mix(c, [150, 132, 104], smooth(0.2, 0.6, crud(x, y)) * 0.18);
+    }, 0.5, { cavity: 0.14 });
   };
-  // Lead glass of hot cell windows (yellowish, deep).
-  T.lead_glass = () => { const im = img(16, 16), r = rng(13171); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(mix([150, 140, 70], [70, 66, 30], y / 16), (r() - 0.5) * 6 + (x - y === 3 ? 40 : 0))); return im; };
-  // HEPA pleats.
-  T.hepa = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, x % 2 ? [236, 234, 222] : [196, 192, 178]); return im; };
-  // Fuel rack cell walls (boral sandwich, stainless).
-  T.rack = () => { const im = img(16, 16), r = grain(im, [176, 180, 184], 13181, 3, 3, 4); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (x % 4 === 0 || y % 4 === 0) put(im, x, y, [110, 114, 118]); return im; };
 
   const MAT = Object.assign({}, PLANT.MAT, {
     gph: { tex: TEX + 'graphite', P: 16 }, bore: { tex: TEX + 'graphite_bore', P: 16 }, lead: { tex: TEX + 'lead', P: 16 },

@@ -196,24 +196,81 @@
   };
   const CHAR = [[16, 15, 16], [28, 27, 29], [42, 41, 44], [58, 58, 63], [80, 82, 90]];
 
-  // Bellows leather: brown, folds every 4 px.
+  // Bellows leather: oiled, vegetable-tanned cowhide laid in four folds across the block (a fold every 16 px).
+  // Creases are dark and polished where the leather flexes, flat panels keep a pebbled grain, the stitching runs
+  // along the lower edge of each fold.
   T.leather = () => {
-    const im = img(16, 16), r = rng(5121);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(y % 4 === 0 ? [74, 46, 28] : [116, 74, 44], (r() - 0.5) * 12));
-    return im;
-  };
-  // Anvil body: dark wrought iron; face: ground bright steel.
-  T.anvil = () => { const im = img(16, 16); grain(im, [58, 58, 62], 5131, 3, 4, 6); return im; };
-  T.anvil_face = () => { const im = img(16, 16), r = rng(5141); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([176, 178, 184], (r() - 0.5) * 16 + (x === y ? 18 : 0))); return im; };
-  // Oak stump: end grain rings on top, bark on the sides.
-  T.stump_top = () => {
-    const im = img(16, 16), r = rng(5151);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const d = Math.hypot(x + 0.5 - 8, y + 0.5 - 8);
-      put(im, x, y, d > 7 ? [70, 50, 34] : add(Math.floor(d) % 2 ? [168, 132, 86] : [146, 110, 70], (r() - 0.5) * 10));
+    const W = 64, H = field(W, W), grn = fbm(5121, W, W, [4, 2], [1, 0.7]), pores = fbm(5122, W, W, [16], [1]), wear = fbm(5123, W, W, [4], [1]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = (y % 16) / 16, fold = Math.sin(t * Math.PI);
+      H.set(x, y, fold * 2.4 - Math.exp(-Math.pow(((y % 16) + 0.5) / 1.6, 2)) * 1.6 + grn(x, y) * 0.3 + Math.max(0, pores(x, y) - 0.12) * 1.4);
     }
-    return im;
+    return bake(H, (x, y) => {
+      const t = (y % 16) / 16, crease = Math.exp(-Math.pow(((y % 16) + 0.5) / 2, 2));
+      const worn = smooth(0.05, 0.3, wear(x, y)) * 0.5 + Math.sin(t * Math.PI) * 0.35;
+      let c = mix([84, 50, 28], [132, 86, 50], worn);
+      c = shade(c, 1 - crease * 0.35);
+      if ((y % 16) === 13 && x % 5 < 3) c = mix(c, [186, 164, 118], 0.8);
+      return c;
+    }, 0.7, { gloss: 0.18, cavity: 0.18 });
   };
+  // Anvil body: forged wrought iron. Drawn out under the hammer, so a faint fibre runs along x; hammer scale leaves a
+  // dull blue-black skin with scattered pits, rust only in the pits.
+  T.anvil = () => {
+    const W = 64, H = field(W, W), lo = fbm(5131, W, W, [4, 2], [1, 0.6]), fine = fbm(5132, W, W, [32], [1]);
+    const streak = []; { const r = rng(5133); for (let i = 0; i < W; i++) streak.push(r() - 0.5); }
+    const pits = cells(W, W, 40, 5134, 1, 1);
+    const pitOf = (x, y) => { const c = pits(x, y); return c.site.v > 0.62 ? Math.max(0, 1 - c.d / (1.5 + c.site.u * 1.5)) : 0; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, lo(x, y) * 0.9 + streak[y] * 0.5 + fine(x, y) * 0.25 - pitOf(x, y) * 1.6);
+    return bake(H, (x, y) => {
+      const col = mix([50, 50, 56], [76, 76, 82], smooth(-0.5, 0.5, lo(x, y)) * 0.6 + streak[y] * 0.3 + 0.2);
+      return mix(col, [92, 56, 38], pitOf(x, y) * 0.55);
+    }, 0.9, { gloss: 0.1, cavity: 0.1 });
+  };
+  // Anvil face: hardened steel plate forge-welded on, ground and polished by use: fine grinding lines along x, a few
+  // dished hammer dents, a bluish heat tint at one corner where hot work lies.
+  T.anvil_face = () => {
+    const W = 64, H = field(W, W), r = rng(5141), lo = fbm(5142, W, W, [4, 2], [1, 0.5]), fine = fbm(5144, W, W, [32], [1]), dents = [];
+    const line = []; { const q = rng(5143); for (let i = 0; i < W; i++) line.push(q() - 0.5); }
+    for (let i = 0; i < 7; i++) dents.push([r() * W, r() * W, 2 + r() * 3.5, 0.5 + r() * 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = line[y] * 0.3 + lo(x, y) * 0.12 + fine(x, y) * 0.08;
+      for (const [dx0, dy0, rad, d] of dents) { let dx = x - dx0, dy = y - dy0; dx = ((dx + W * 1.5) % W) - W / 2; dy = ((dy + W * 1.5) % W) - W / 2; h -= d * Math.max(0, 1 - Math.hypot(dx, dy) / rad); }
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const heat = smooth(0.35, 1, 1 - Math.hypot(wrap(x + 20, W) / W - 0.5, wrap(y + 14, W) / W - 0.5) * 2) * 0.5;
+      return mix(mix([150, 152, 158], [184, 186, 192], 0.5 + lo(x, y) * 0.5 + line[y] * 0.25), [128, 134, 168], heat);
+    }, 1.2, { gloss: 0.45, cavity: 0.1 });
+  };
+  // Oak stump: sawn end grain. Growth rings of uneven width (late wood dark and dense, early wood pale), a pith off
+  // centre, radial drying checks from the middle, bark ring at the rim.
+  T.stump_top = () => {
+    const W = 64, H = field(W, W), wob = fbm(5151, W, W, [6, 3], [5, 2.5]), pores = fbm(5152, W, W, [32], [1]);
+    const cx = 31, cy = 33, r = rng(5153), cracks = [];
+    for (let i = 0; i < 4; i++) cracks.push([r() * Math.PI * 2, 8 + r() * 14, r() * 0.4]);
+    const ringW = []; { let d = 1.5; for (let i = 0; i < 12; i++) { ringW.push(d); d += 2 + r() * 2.2; } }
+    const info = (x, y) => {
+      const dx = x + 0.5 - cx, dy = y + 0.5 - cy, rr = Math.hypot(dx, dy), d = rr + wob(x, y), a = Math.atan2(dy, dx);
+      let ph = 0; for (let i = 0; i < ringW.length; i++) if (d >= ringW[i]) ph = i;
+      const w0 = ringW[ph], w1 = ringW[ph + 1] || w0 + 3, t = Math.max(0, Math.min(1, (d - w0) / (w1 - w0)));
+      let crack = 0;
+      for (const [ca, len, wd] of cracks) { let da = a - ca; da = Math.atan2(Math.sin(da), Math.cos(da)); if (rr < len && rr > 1.5) crack = Math.max(crack, Math.max(0, 1 - Math.abs(da) * rr / (0.8 + wd))); }
+      return { d: rr, t, crack };
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const { d, t, crack } = info(x, y);
+      H.set(x, y, (d > 27 ? 0.6 : -Math.pow(t, 3) * 0.35) - crack * 1.3 - Math.max(0, pores(x, y) - 0.1) * 0.5);
+    }
+    return bake(H, (x, y) => {
+      const { d, t, crack } = info(x, y);
+      if (d > 27.5) return mix([66, 48, 34], [90, 66, 46], smooth(0, 1, pores(x, y) + 0.5));
+      let c = mix([178, 140, 92], [124, 88, 54], smooth(0.35, 1, t));
+      c = mix(c, [60, 40, 26], crack * 0.7);
+      return d < 3 ? mix(c, [100, 66, 40], 0.5) : c;
+    }, 1.0, { cavity: 0.15 });
+  };
+
   // Bark of a felled pole: plates elongated along the trunk (y) between deep furrows, fibres in the plates, grey-green
   // and a few orange lichen patches.
   T.bark = () => {
@@ -360,9 +417,26 @@
     return bake(H, (x, y) => mix([96, 60, 36], [148, 106, 68], Math.max(0, pleat(y)) * 0.6), 0.8, { gloss: 0.3 });
   };
 
-  // MF4: copper winding wire, and the edge of a stacked core: thin bright steel lines with dark varnish between them.
-  T.copper = () => { const im = img(16, 16), r = rng(5181); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(y % 2 ? [178, 98, 54] : [204, 124, 72], (r() - 0.5) * 14)); return im; };
-  T.lams = () => { const im = img(16, 16), r = rng(5191); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(y % 2 ? [62, 60, 70] : [138, 142, 156], (r() - 0.5) * 8)); return im; };
+  // MF4: copper winding wire, and the edge of a stacked core.
+  // Enamelled copper wire wound turn by turn: each turn a round bead 8 px across lit as a cylinder, amber enamel dulls
+  // the copper, a slight wander makes the turns lie like hand winding, a dark gap sits between turns.
+  T.copper = () => {
+    const W = 64, H = field(W, W), wan = fbm(5181, W, W, [4], [0.7]), tone = fbm(5182, W, W, [4, 2], [0.4, 0.2]);
+    const rowOf = (x, y) => { const v = y + wan(x, y); return ((v % 8) + 8) % 8; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, Math.sqrt(Math.max(0, 1 - Math.pow((rowOf(x, y) - 4) / 4, 2))) * 3);
+    return bake(H, (x, y) => mix([150, 78, 40], [214, 128, 72], smooth(-0.4, 0.5, tone(x, y))), 1.0, { gloss: 0.4, cavity: 0.35 });
+  };
+  // Laminations: steel sheets stacked and varnished, seen edge-on: a sheet every 4 px, bright rolled steel with a
+  // rounded edge, a dark varnish film between, each sheet a slightly different grey.
+  T.lams = () => {
+    const W = 64, H = field(W, W), sheet = [], r = rng(5191), grn = fbm(5192, W, W, [16, 4], [0.5, 0.6]);
+    for (let i = 0; i < 16; i++) sheet.push(r() - 0.5);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const t = (y % 4) + 0.5; H.set(x, y, Math.sin(t / 4 * Math.PI) * 1.5 + grn(x, y) * 0.3); }
+    return bake(H, (x, y) => {
+      const s = sheet[(y >> 2) % 16], t = y % 4;
+      return t === 3 ? [38, 36, 46] : mix([110, 114, 128], [150, 154, 168], 0.5 + s * 0.9 + grn(x, y) * 0.4);
+    }, 0.8, { gloss: 0.15, cavity: 0.2 });
+  };
 
   const MAT = {
     cu: { tex: 'smithy/copper', P: 16 }, lams: { tex: 'smithy/lams', P: 16 },

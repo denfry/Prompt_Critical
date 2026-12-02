@@ -20,31 +20,83 @@
   const T = {};
   const AY = 8, AZ = 8;
 
-  // Pump casing, cast iron painted blue-grey, mine-dirty toward the bottom.
-  T.casing = () => {
-    const im = img(32, 32), r = grain(im, [70, 86, 102], 1001, 4, 6, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const i = (y * 32 + x) * 4, c = [im.d[i], im.d[i + 1], im.d[i + 2]];
-      put(im, x, y, mix(c, [74, 62, 48], Math.max(0, (y - 20) / 12) * 0.45 + (r() < 0.03 ? 0.4 : 0)));
+  const { wrap, smooth, fbm, field, bake, shade } = PCART.relief;
+  const dialPng = (opt) => {
+    // Round gauge on a 64 px UV square: pressed-steel bezel, matt white dial, black ticks, red zone, tapered needle.
+    const W = 64, C = 32, im = img(W, W), r = rng(opt.seed), pitting = PCART.vnoise(r, W, W, 5);
+    const vig = (x, y) => Math.max(0, Math.hypot(x + 0.5 - C, y + 0.5 - C) / 27);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dx = x + 0.5 - C, dy = y + 0.5 - C, d = Math.hypot(dx, dy);
+      let c;
+      if (d > 29.2) c = [58, 61, 63];
+      else if (d > 27.2) { const k = 0.8 + 0.4 * Math.max(-1, Math.min(1, (-dx - dy) / 40)); c = shade([74, 76, 78], k); if (d > 28.4) c = shade(c, 0.6); }
+      else if (d > 26.2) c = [24, 24, 24];
+      else {
+        // paper dial, slightly yellowed toward the rim, a little stain under the hub from the bearing oil
+        c = mix([232, 227, 210], [208, 198, 172], Math.pow(vig(x, y), 3) * 0.7);
+        c = add(c, (pitting(x, y) - 0.5) * 7);
+      }
+      put(im, x, y, c);
+    }
+    const ray = (f, r0, r1, col, wide) => {
+      const a = (225 - f * 270) * Math.PI / 180;
+      for (let s = r0; s <= r1; s += 0.2) {
+        const px = C - 0.5 + s * Math.cos(a), py = C - 0.5 - s * Math.sin(a);
+        for (let j = 0; j < wide; j++) put(im, px + (j - (wide - 1) / 2) * -Math.sin(a), py + (j - (wide - 1) / 2) * -Math.cos(a), col);
+      }
+    };
+    // red zone as a printed arc band
+    for (let f = opt.red; f <= 1.0001; f += 0.004) for (let rr = 21.6; rr <= 24; rr += 0.3) ray(f, rr, rr + 0.3, [182, 40, 34], 1);
+    for (let k = 0; k <= opt.n; k++) ray(k / opt.n, k % 2 ? 20.5 : 18.5, 24.2, [34, 32, 30], k % 2 ? 1 : 2);
+    for (let k = 0; k < opt.n * 4; k++) if (k % 4) ray(k / (opt.n * 4), 22.6, 24.2, [58, 54, 50], 1);
+    // needle: shadow first (offset down-right), then the tapered blade with its counterweight tail
+    const needle = (col, ox, oy) => {
+      const a = (225 - opt.at * 270) * Math.PI / 180;
+      for (let s = -6; s <= 21; s += 0.2) {
+        const wd = s < 0 ? 1.8 : 1.6 * (1 - s / 24);
+        for (let j = -wd; j <= wd; j += 0.4) put(im, C - 0.5 + ox + s * Math.cos(a) - j * Math.sin(a), C - 0.5 + oy - s * Math.sin(a) - j * Math.cos(a), col);
+      }
+    };
+    needle([150, 142, 126], 1.2, 1.4); needle([28, 26, 24], 0, 0);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x + 0.5 - C, y + 0.5 - C);
+      if (d < 3.4) put(im, x, y, d > 2.6 ? [30, 30, 30] : shade([150, 148, 142], 1.1 - d * 0.1));
+    }
+    // glass: soft white reflection in the upper left, a faint scratch
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dx = x + 0.5 - C, dy = y + 0.5 - C, d = Math.hypot(dx, dy);
+      if (d >= 26.2) continue;
+      const g = smooth(0.15, 0.55, (-dx - dy) / 36 - d / 90) * 0.1;
+      if (g > 0) { const i = (y * W + x) * 4; put(im, x, y, mix([im.d[i], im.d[i + 1], im.d[i + 2]], [255, 255, 255], g)); }
     }
     return im;
+  };
+
+  // Pump casing: sand-cast iron under blue-grey enamel. The coat follows the sand grain of the mould, pits where gas
+  // was trapped, chips at the knocks with rust under them, and mine mud splashed up from the floor.
+  T.casing = () => {
+    const W = 64, r = rng(1001), H = field(W, W), M = new Float32Array(W * W), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const sand = fbm(1002, W, W, [32, 8, 3, 2], [0.5, 0.25, 0.3, 0.3]), mud = PCART.vnoise(r, W, W, 12), mud2 = PCART.vnoise(r, W, 1, 8), tone = PCART.vnoise(r, W, W, 24);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, sand(x, y));
+    for (let i = 0; i < 10; i++) {
+      const cx = r() * W, cy = r() * W, pr = 0.8 + r() * 1.8;
+      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) { const d = Math.hypot(x, y); if (d < pr) { H.add(cx + x, cy + y, -0.8 * (1 - d / (pr + 0.5))); } }
+    }
+    for (let i = 0; i < 9; i++) {
+      const cx = r() * W, cy = r() * W, pr = 1 + r() * 2, rust = 3 + Math.floor(r() * 7);
+      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) if (Math.hypot(x + (r() - 0.5) * 0.5, y) < pr) { M[I(cx + x, cy + y)] = 1; H.add(cx + x, cy + y, -0.9); }
+      for (let t = 1; t <= rust; t++) if (M[I(cx, cy + pr + t)] === 0) M[I(cx, cy + pr + t)] = 2 - t / (rust + 2) * 0.6;
+    }
+    return bake(H, (x, y) => {
+      let c = mix([74, 90, 106], [66, 80, 94], tone(x, y));
+      const m = M[I(x, y)];
+      if (m === 1) c = [84, 62, 46]; else if (m > 1) c = mix(c, [112, 66, 38], 0.7 * (m - 1));
+      const dd = smooth(28, 62, y) * (0.5 + 0.7 * mud(x, y)) * (0.55 + 0.6 * mud2(x, 0));
+      return mix(c, [82, 68, 50], Math.min(0.6, dd * 0.55));
+    }, 0.5);
   };
   // Discharge pressure gauge, 0..2.5 MPa, needle at rest under the static head of a typical rising main.
-  T.gauge = () => {
-    const im = img(32, 32), r = rng(1011), C = 16;
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.hypot(x + 0.5 - C, y + 0.5 - C);
-      put(im, x, y, d > 14.6 ? [60, 62, 64] : d > 13.6 ? [30, 30, 30] : add([228, 222, 204], (r() - 0.5) * 5));
-    }
-    const ray = (f, r0, r1, col) => {
-      const a = (225 - f * 270) * Math.PI / 180;
-      for (let s = r0; s <= r1; s += 0.35) put(im, C - 0.5 + s * Math.cos(a), C - 0.5 - s * Math.sin(a), col);
-    };
-    for (let k = 0; k <= 10; k++) ray(k / 10, k % 2 ? 12 : 10.8, 12.9, [40, 38, 36]);
-    for (let f = 0.8; f <= 1; f += 0.02) ray(f, 11.6, 12.9, [196, 34, 28]);
-    ray(0.6, 0, 10, [30, 28, 26]);
-    return im;
-  };
+  T.gauge = () => dialPng({ seed: 1011, n: 10, red: 0.8, at: 0.6 });
 
   const MAT = { pc: { tex: 'mine_drainage_pump/casing', P: 16 } };
   const mk = (particle) => Object.assign(new PCART.Model(MAT, {}), { particle: particle || 'mine_drainage_pump/casing' });
@@ -145,7 +197,13 @@
   window.MDP = {
     paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
-    exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
+    ids: Object.keys(BUILDS),
+    // synchronous so the headless runner (which swaps PCART.realize/save) can drive it
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'mining', id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) {
       return PCART.realize(root, pump().merge(shaft(), 0, 0, 0, 'sh_'), 'mine_drainage_pump_preview');
     },

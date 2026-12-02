@@ -16,24 +16,165 @@
 (function () {
   const path = require('path');
   const { rng, img, put, get, add, mix, rect, vnoise, grain, writePng } = PCART;
+  const { wrap, ramp, smooth, cells, LIGHT, fbm, field, blurred, bake, shade, lumps } = PCART.relief;
   const TEX = 'decor_hand/';
   const T = {};
+  // Relief textures at 4 px per model unit (64 px a block), height field plus albedo lit from the top left
+  // (PCART.relief, see the bloomery in smithy/smithy.author.js). Tiled ones wrap; the clock face keeps its layout.
+  const near = (d, n) => { d = ((d % n) + n) % n; return d > n / 2 ? d - n : d; };
+  // Distance from (px, py) to the segment a-b, and how far along it (0..1).
+  function seg(px, py, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay, t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)));
+    return { d: Math.hypot(px - ax - vx * t, py - ay - vy * t), t };
+  }
 
-  // Cable sheaths in a tray: black, grey and orange runs.
-  T.cables = () => { const im = img(16, 16), r = rng(15101), c = [[30, 30, 32], [96, 98, 100], [30, 30, 32], [200, 110, 40], [30, 30, 32]]; for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(c[Math.floor(x / 3.2)], (x % 3 === 0 ? -14 : 6) + (r() - 0.5) * 6)); return im; };
-  // Perforated tray steel.
-  T.tray = () => { const im = img(16, 16), r = grain(im, [170, 174, 172], 15111, 3, 3, 4); for (let y = 2; y < 16; y += 4) for (let x = 1; x < 16; x += 3) { put(im, x, y, [90, 92, 92]); put(im, x + 1, y, [90, 92, 92]); } return im; };
-  // Oil seep: black oil with a rainbow sheen on wet sand.
-  T.oil = () => { const im = img(32, 32), r = rng(15121), n = vnoise(r, 32, 32, 8); for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) { const t = n(x, y); put(im, x, y, t < 0.55 ? add([20, 18, 16], (r() - 0.5) * 6 + (t > 0.5 ? 30 : 0)) : add([150, 132, 96], (r() - 0.5) * 16)); } for (let k = 0; k < 8; k++) put(im, r() * 32, r() * 32, [80, 60, 120]); return im; };
-  // Clock face: white dial, hour marks, hands at ten past ten.
+  // PVC-sheathed power cables lying side by side in the tray, 64 px a metre and running along the tile: nine sheaths
+  // 5 to 9 px across (3 to 6 cm), each a round profile with a groove of shadow between it and the next, wandering a
+  // pixel as laid cable does; black VVG sheaths with a grey and a faded orange run, the maker's white print along
+  // three of them, a sheen on the crowns and grey dust settled on top.
+  T.cables = () => {
+    const W = 64, H = field(W, W), r = rng(15101), dust = fbm(15102, W, W, [32, 12], [1, 0.5]);
+    const dia = [7, 5, 9, 6, 8, 5, 7, 9, 8], B = [0];
+    const col = [[34, 34, 36], [38, 37, 36], [104, 106, 108], [31, 31, 33], [158, 92, 46], [36, 36, 38], [30, 30, 32], [92, 94, 96], [37, 36, 38]];
+    for (const d of dia) B.push(B[B.length - 1] + d);
+    const wob = dia.map(() => ({ a: 0.35 + r() * 0.55, m: 1 + Math.floor(r() * 2), p: r() * 6.28 }));
+    const bnd = (i, y) => B[i] + wob[i % 9].a * Math.sin(2 * Math.PI * wob[i % 9].m * y / W + wob[i % 9].p);
+    const at = (x, y) => {
+      for (let i = 0; i < 9; i++) {
+        const lo = bnd(i, y), hi = bnd(i + 1, y);
+        for (const xx of [x + 0.5, x + 0.5 + W, x + 0.5 - W]) if (xx >= lo && xx < hi) return { i, t: (xx - lo) / (hi - lo) };
+      }
+      return { i: 0, t: 0 };
+    };
+    const P = new Set();
+    for (const [i, y0] of [[0, 9], [6, 40], [2, 22]]) {
+      let y = y0;
+      while (y < y0 + 15) { const n = 1 + Math.floor(r() * 3); for (let k = 0; k < n; k++) P.add(i + ',' + wrap(y + k, W)); y += n + 1; }
+    }
+    const crown = (t) => Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 2));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const p = at(x, y); H.set(x, y, crown(p.t) * dia[p.i] * 0.42); }
+    return bake(H, (x, y) => {
+      const p = at(x, y);
+      let c = col[p.i];
+      if (P.has(p.i + ',' + y) && Math.abs(p.t - 0.4) < 0.07) c = mix(c, [176, 174, 166], 0.6);
+      const d = 0.16 + dust(x, y) * 0.5 + 0.06 * crown(p.t);
+      return mix(c, [118, 114, 106], Math.max(0, Math.min(0.32, d)));
+    }, 0.6, { gloss: 0.28, cavity: 0.2 });
+  };
+  // Perforated cable tray of hot-dip galvanised sheet, 64 px a metre: rows of punched slots 7 x 2 px (11 x 3 cm)
+  // with a pressed rim, staggered row to row as the die steps along; faint zinc spangle, white rust blooming round
+  // the slot edges and along the bottom where water stands, dull patina in patches, a few bright scratches along the
+  // run where cables were pulled in.
+  T.tray = () => {
+    const W = 64, H = field(W, W), sp = cells(W, W, 150, 15111), pat = fbm(15112, W, W, [32, 12], [1, 0.5]);
+    const wr = fbm(15113, W, W, [8, 3], [1, 0.6]), r = rng(15114), sc = [];
+    for (let i = 0; i < 4; i++) sc.push([Math.floor(r() * W), Math.floor(r() * W), 10 + Math.floor(r() * 26)]);
+    const slot = (x, y) => {
+      const row = Math.floor(wrap(y, W) / 16), off = (row % 2) * 8, cy = row * 16 + 8;
+      const dx = near(x + 0.5 - off - 8, 16), dy = wrap(y, W) + 0.5 - cy;
+      return Math.hypot(Math.max(0, Math.abs(dx) - 2.6), dy) - 1.15;
+    };
+    const scratch = (x, y) => sc.some(([y0, x0, len]) => y === y0 && wrap(x - x0, W) < len);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const s = slot(x, y);
+      H.set(x, y, (s < 0 ? -2.6 : s < 1.6 ? 0.55 * (1 - s / 1.6) : 0) - (scratch(x, y) ? 0.2 : 0));
+    }
+    return bake(H, (x, y) => {
+      const s = slot(x, y);
+      if (s < -0.3) return [40, 40, 38];
+      const q = sp(x, y);
+      let c = shade([164, 168, 166], 0.97 + q.site.v * 0.06 - (q.gap < 0.6 ? 0.025 : 0));
+      c = shade(c, 1 - smooth(-0.1, 0.6, pat(x, y)) * 0.1);
+      const w = wr(x, y) + (s < 2.5 ? 0.25 : 0) + smooth(48, 63, y) * 0.35;
+      if (w > 0.55) c = mix(c, [212, 212, 204], Math.min(0.6, (w - 0.55) * 2));
+      if (scratch(x, y)) c = [204, 208, 206];
+      return c;
+    }, 0.7, { cavity: 0.15 });
+  };
+  // Oil seep, 64 px a metre: sand of the mound (quartz grains with darker lithics, a few pebbles), crude soaked into
+  // it in a pool that runs off the tile edges: black-brown, flat and wet with a grey sky sheen, a thin rainbow film
+  // where it spreads thin at the margin, a halo of stained sand wicked round it, and an older weathered crust gone
+  // dull and crazed into polygons.
+  T.oil = () => {
+    const W = 64, H = field(W, W), blob = fbm(15122, W, W, [32, 16, 8], [1.5, 0.7, 0.3]);
+    const grit = fbm(15123, W, W, [3, 1.5], [1, 0.7]), peb = lumps(W, 12, 15124, 1.5, 3.2), cr = cells(W, W, 26, 15125);
+    const age = fbm(15126, W, W, [24, 10], [1, 0.5]), sky = fbm(15127, W, W, [32, 12], [1, 0.4]);
+    const kind = (x, y) => { const o = blob(x, y) + 0.26; return o > 0.13 ? (age(x, y) > 0.22 ? 'crust' : 'pool') : o > 0 ? 'soak' : o > -0.08 ? 'halo' : 'sand'; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = kind(x, y), p = peb(x, y);
+      let h = k === 'pool' ? 0.35 : grit(x, y) * 0.4 + (p.h > 0 && k !== 'soak' ? p.h * 0.7 : 0);
+      if (k === 'crust') h = 0.4 + grit(x, y) * 0.15 - (cr(x, y).gap < 0.9 ? 1.1 : 0);
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const k = kind(x, y), o = blob(x, y) + 0.26, g = grit(x, y), p = peb(x, y);
+      if (k === 'pool') {
+        let c = mix([18, 15, 13], [64, 68, 74], Math.max(0, Math.min(1, sky(x, y) * 1.6 + 0.25)));
+        if (o < 0.21) { const ph = (o - 0.13) / 0.08 * 2 * Math.PI; c = mix(c, [110 + 60 * Math.cos(ph), 100 + 60 * Math.cos(ph - 2.1), 110 + 60 * Math.cos(ph + 2.1)], 0.28); }
+        return c;
+      }
+      if (k === 'crust') return cr(x, y).gap < 0.9 ? [20, 17, 15] : shade([56, 50, 44], 1 + g * 0.3);
+      let c = p.h > 0 ? mix([118, 108, 96], [156, 140, 112], p.site.v) : shade(g > 0.3 ? [104, 92, 76] : [158, 140, 104], 1 + g * 0.12);
+      if (k === 'soak') c = mix(c, [36, 28, 22], 0.78);
+      else if (k === 'halo') c = mix(c, [76, 60, 44], 0.45);
+      return c;
+    }, 0.7, { cavity: 0.2 });
+  };
+  // Wall clock face (the whole texture on the dial plate, the 32 px layout at twice the size): a cream-painted dial
+  // behind domed glass, the black case beyond its rim throwing a shadow onto the upper left of the dial, a printed
+  // minute track, applied hour batons (double at twelve, broader at the quarters), the maker's mark, tapered black
+  // hands at ten past ten and the red seconds hand down at six, each hand throwing a small shadow to the lower right,
+  // the centre boss, and the window reflected in the glass at the upper left.
   T.clock = () => {
-    const im = img(32, 32);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, Math.hypot(x - 15.5, y - 15.5) < 15.6 ? [240, 238, 230] : [30, 30, 30]);
-    for (let k = 0; k < 12; k++) { const a = k * 30 * Math.PI / 180; for (let s = 0; s < (k % 3 ? 2 : 4); s++) put(im, 15.5 + Math.cos(a) * (13 - s), 15.5 - Math.sin(a) * (13 - s), [20, 20, 20]); }
-    for (let s = 0; s < 8; s++) put(im, 15.5 + Math.cos(Math.PI * 5 / 6) * s, 15.5 - Math.sin(Math.PI * 5 / 6) * s, [20, 20, 20]);
-    for (let s = 0; s < 11; s++) put(im, 15.5 + Math.cos(Math.PI / 6) * s, 15.5 - Math.sin(Math.PI / 6) * s, [20, 20, 20]);
-    for (let s = 0; s < 12; s++) put(im, 15.5, 15.5 + s, [200, 30, 24]);
-    return im;
+    const W = 64, H = field(W, W), c0 = 31.5, R = 31.2, Rd = 29;
+    const hands = [
+      { a: Math.PI * 5 / 6, len: 16, w0: 1.7, w1: 0.6, c: [22, 22, 22], z: 1.2 },
+      { a: Math.PI / 6, len: 23, w0: 1.3, w1: 0.45, c: [22, 22, 22], z: 1.6 },
+      { a: -Math.PI / 2, len: 25, w0: 0.55, w1: 0.45, c: [196, 34, 26], z: 2, tail: 6 },
+    ];
+    const hand = (x, y, dx, dy) => {
+      for (let i = hands.length - 1; i >= 0; i--) {
+        const h = hands[i], ex = c0 + Math.cos(h.a) * h.len, ey = c0 - Math.sin(h.a) * h.len, tl = h.tail || 3;
+        const s = seg(x + 0.5 - dx, y + 0.5 - dy, c0 - Math.cos(h.a) * tl, c0 + Math.sin(h.a) * tl, ex, ey);
+        if (s.d < h.w0 + (h.w1 - h.w0) * s.t) return h;
+      }
+      return null;
+    };
+    const mark = (x, y) => {
+      const dx = x + 0.5 - c0, dy = y + 0.5 - c0, rr = Math.hypot(dx, dy), ang = Math.atan2(-dy, dx);
+      const m = ((90 - ang * 180 / Math.PI) % 360 + 360) % 360, k = Math.round(m / 30), off = Math.abs(m - k * 30) * Math.PI / 180 * rr;
+      if (rr > 21.5 && rr < 27.6) { const wd = k % 12 === 0 ? 0 : k % 3 === 0 ? 1.4 : 0.9; if (k % 12 === 0 ? (off > 0.6 && off < 2.0) : off < wd) return 'baton'; }
+      const mm = Math.round(m / 6), moff = Math.abs(m - mm * 6) * Math.PI / 180 * rr;
+      if (rr > 26.4 && rr < 28.2 && moff < 0.45) return 'tick';
+      return null;
+    };
+    const logo = (x, y) => (y === 18 || y === 19) && x >= 26 && x <= 37 && (x * 7 + y * 3) % 5 !== 0;
+    const ussr = (x, y) => y === 45 && x >= 25 && x <= 38 && (x * 5) % 7 !== 1;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const rr = Math.hypot(x + 0.5 - c0, y + 0.5 - c0);
+      let h = rr > Rd ? 1.6 + smooth(Rd, Rd + 1.4, rr) * 0.6 : 0;
+      if (rr > R) h = 1.4;
+      if (rr <= Rd && mark(x, y) === 'baton') h += 0.5;
+      const hd = rr <= Rd && hand(x, y, 0, 0);
+      if (hd) h += hd.z;
+      if (rr < 2.2) h += 2.4;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const dx = x + 0.5 - c0, dy = y + 0.5 - c0, rr = Math.hypot(dx, dy);
+      if (rr > R) return [30, 30, 30];
+      if (rr > Rd) return [178, 180, 184];
+      if (rr < 1.1) return [190, 36, 28];
+      if (rr < 2.2) return [26, 26, 26];
+      const hd = hand(x, y, 0, 0);
+      let c = hd ? hd.c : mark(x, y) ? [26, 26, 28] : logo(x, y) || ussr(x, y) ? [70, 70, 72] : mix([246, 243, 234], [234, 228, 212], smooth(16, 28, rr) * 0.5);
+      if (!hd) {
+        if (Math.hypot(dx + 1.8, dy + 2.1) > Rd) c = shade(c, 0.84);
+        else if (hand(x, y, 1.4, 1.8)) c = shade(c, 0.86);
+      }
+      const ga = Math.atan2(dy, dx), gl = smooth(17, 22, rr) * (1 - smooth(25.5, 27.5, rr)) * Math.max(0, Math.cos(ga + Math.PI * 0.75)) ** 3;
+      return gl > 0 ? mix(c, [250, 252, 255], gl * 0.4) : c;
+    }, 0.55, { cavity: 0.1, gloss: 0.2 });
   };
 
   const MAT = Object.assign({}, PLANT.MAT, {

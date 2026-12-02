@@ -12,140 +12,375 @@
 // pressure gauge centre (8, 21.5, -15.55); safety valve escape (12, 30.5, 6); fire doors y 3.5, z -15.6.
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, rect, vnoise, grain, rivet, writePng } = PCART;
+  const { rng, img, put, mix, writePng } = PCART;
+  const { wrap, smooth, fbm, field, bake, shade } = PCART.relief;
   const TEX_REL = PCART.ASSETS + '/textures/block/fire_tube_boiler';
-
-  const PLATE = [60, 63, 66];
   const T = {};
 
-  // Boiler plate in black boiler paint, worn: mottling, pits, a little rust bloom, the odd scuff.
+  // ------------------------------------------------------------------ textures, 4 px per model unit
+  // Relief painting (PCART.relief): a height field lit from the top left and an albedo per material. The boiler is a
+  // riveted Lancashire shell in black boiler paint over wrought plate, set in brick, with cast-iron firing fronts.
+  const PAINT = [60, 62, 64];          // black boiler paint, gone dull grey
+  const HEATED = [76, 70, 63];         // the same paint baked brown over the flues
+  const RUST = [116, 70, 42], SCALE = [70, 72, 78], DUST = [120, 114, 104], SALT = [158, 150, 132];
+  const CI = [56, 56, 58];             // cast iron, as cast, blackened
+  const lift = (c, k) => [c[0] + k, c[1] + k, c[2] + k];
+
+  // Rounded bump (rivet snap head, paint blister) of radius r and height h; wraps with the field.
+  function dome(H, cx, cy, r, h) {
+    for (let y = Math.floor(cy - r) - 1; y <= cy + r + 1; y++) for (let x = Math.floor(cx - r) - 1; x <= cx + r + 1; x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d < r) H.add(x, y, h * Math.sqrt(1 - (d / r) ** 2));
+    }
+  }
+
+  // Shell plate, 128 px for the 2 m tile: the plate is hammer-dressed, not flat, under a brushed skin of black boiler
+  // paint baked dull brown over the flues. Where the paint let go the iron rusted (old flakes pitted, a fresh one still
+  // blue-grey mill scale), rust creeps under the film round each flake and runs a little way down; a few heat
+  // blisters, some burst; boot-polished scuffs on the crown; grey ash dust from the firing floor in patches.
   T.plate = () => {
-    const im = img(64, 64), r = grain(im, PLATE, 11, 3, 6, 16);
-    for (let k = 0; k < 70; k++) put(im, r() * 64, r() * 64, add(get(im, 0, 0), -14));
-    for (let k = 0; k < 40; k++) put(im, r() * 64, r() * 64, [94, 70, 52]);
-    for (let k = 0; k < 6; k++) { const x = r() * 60, y = r() * 64; for (let i = 0; i < 4; i++) put(im, x + i, y, add(PLATE, 12)); }
-    return im;
+    const W = 128, H = field(W, W), r = rng(11), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const wave = fbm(12, W, W, [64, 32, 16], [1.1, 0.55, 0.25]), skin = fbm(13, W, W, [5, 2.5], [0.1, 0.06]);
+    const tone = fbm(14, W, W, [64, 24], [1, 0.5]), dust = fbm(15, W, W, [32, 12, 4], [1, 0.5, 0.3]), ragged = fbm(16, W, W, [12, 6, 3], [1, 0.6, 0.35]);
+    const K = new Uint8Array(W * W), R = new Float32Array(W * W), D = new Float32Array(W * W), P = new Uint8Array(W * W), SC = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) + skin(x, y));
+    for (let i = 0; i < 10; i++) {
+      const cx = r() * W, cy = r() * W, e = 2 + r() * r() * 9, fresh = i === 3, run = 5 + r() * 9;
+      let low = cy;
+      for (let y = Math.floor(cy - e * 1.6); y <= cy + e * 1.6; y++) for (let x = Math.floor(cx - e * 1.6); x <= cx + e * 1.6; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy), m = 1 - d / e + ragged(x, y) * 1.1, j = I(x, y);
+        if (m > 0.35) {
+          H.add(x, y, -0.5); K[j] = fresh ? 2 : 1; D[j] = Math.min(1, (m - 0.35) * 2.5); low = Math.max(low, y);
+          if (!fresh && D[j] > 0.5 && r() < 0.05) { H.add(x, y, -0.8); P[j] = 1; }
+        } else if (m > 0.05) R[j] = Math.max(R[j], 0.42 * (m - 0.05) / 0.3);
+      }
+      if (!fresh) {
+        const rx = cx + (r() - 0.5) * e;
+        for (let t = 0; t < run; t++) {
+          const j = I(rx + Math.sin(t * 0.35) * 0.7, low + 1 + t);
+          R[j] = Math.max(R[j], 0.4 * (1 - t / run));
+        }
+      }
+    }
+    for (let i = 0; i < 7; i++) {
+      const cx = r() * W, cy = r() * W, br = 1.1 + r() * 1.2, burst = r() < 0.35;
+      dome(H, cx, cy, br, 0.7);
+      if (burst) { H.add(cx, cy, -0.9); K[I(cx, cy)] = 3; R[I(cx, cy + 1)] = Math.max(R[I(cx, cy + 1)], 0.3); }
+    }
+    for (let i = 0; i < 4; i++) {
+      const cx = r() * W, cy = r() * W, a = r() * Math.PI, len = 8 + r() * 10;
+      for (let t = -len / 2; t < len / 2; t++) for (let o = -2; o <= 2; o++) {
+        const j = I(cx + Math.cos(a) * t - Math.sin(a) * o, cy + Math.sin(a) * t + Math.cos(a) * o);
+        SC[j] = Math.max(SC[j], (1 - Math.abs(o) / 2.5) * (1 - Math.abs(t) / (len / 2)));
+      }
+    }
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = mix(PAINT, HEATED, smooth(-0.3, 0.9, tone(x, y)));
+      if (SC[i] > 0) c = mix(c, [86, 86, 86], SC[i] * 0.3);
+      if (K[i] === 1) c = P[i] ? [48, 32, 24] : mix([94, 58, 38], [70, 46, 32], smooth(0.1, 0.9, D[i]) * 0.8);
+      else if (K[i] === 2) c = mix(SCALE, [104, 66, 42], smooth(0.5, 0, D[i]) * 0.7);
+      else if (K[i] === 3) c = [98, 60, 38];
+      else if (R[i] > 0) c = mix(c, [96, 62, 42], Math.min(0.6, R[i]));
+      const ds = smooth(0.15, 0.85, dust(x, y));
+      return ds > 0 ? mix(c, DUST, ds * 0.3) : c;
+    }, 0.6, { cavity: 0.15, gloss: 0.15 });
   };
-  // Lap seam: heads on a 4 px pitch both ways, so the band reads the same on every cylinder face.
+  // Lap seams of the shell rings: every seam of the model lies on z = 0 (mod 16), so on this 1 m tile the seam band is
+  // the strip within 3.2 px of the tile edge, across x on the side facets and across y on the crown. One row of snap
+  // heads 1.33 units apart on that line, the caulked edge of the outer plate beside it; a few rivets weep boiler
+  // salts and rust (down the band on the sides, a crust round the head on the crown). The rest of the tile is plate.
   T.rivets = () => {
-    const im = img(32, 32), base = add(PLATE, -6);
-    grain(im, base, 12, 3, 3);
-    for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) rivet(im, i * 4 + 1, j * 4 + 1, base);
-    return im;
-  };
-  // Front end plate, radial so every box of the 16-gon shows the same pattern: flanged edge, one rivet circle.
-  T.end_plate = () => {
-    const im = img(64, 64), r = rng(101), base = add(PLATE, 3);
-    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-      const d = Math.hypot(x + 0.5 - 32, y + 0.5 - 32) / 32;
-      let c = add(base, (r() - 0.5) * 6);
-      if (d > 0.935 && d <= 0.965) c = add(c, 16);
-      else if (d > 0.965) c = add(c, -18 - (d - 0.965) * 200);
-      else if (Math.abs(d - 0.875) < 0.03) c = add(c, -5);
-      put(im, x, y, c);
+    const W = 64, N = 12, H = field(W, W), r = rng(12), I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const wave = fbm(16, W, W, [32, 16], [0.7, 0.3]), skin = fbm(17, W, W, [5, 2.5], [0.1, 0.06]), tone = fbm(18, W, W, [32, 12], [1, 0.5]);
+    const HEAD = new Float32Array(W * W), WEEP = new Float32Array(W * W), RING = new Uint8Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) + skin(x, y));
+    for (const alongX of [false, true]) {
+      const at = (s, a) => (alongX ? [s, a] : [a, s]);
+      for (let s = 0; s < W; s++) for (let o = -5; o < 5; o++) {
+        const a = o + 0.5, [x, y] = at(s, o);
+        if (a > 2 && a < 2.8) H.add(x, y, -0.6);       // caulking groove
+        else if (a >= 2.8) H.add(x, y, -0.25);         // the inner plate, one plate thickness lower
+      }
+      for (let k = 0; k < N; k++) {
+        const s0 = (k + 0.5) * W / N + (r() - 0.5) * 0.5, a0 = (r() - 0.5) * 0.4, rad = 1.7 + r() * 0.3, weep = r() < 0.15, len = 3 + r() * 5;
+        for (let s = Math.floor(s0) - 4; s <= s0 + 4; s++) for (let o = -4; o <= 3; o++) {
+          const d = Math.hypot(s + 0.5 - s0, o + 0.5 - a0), [x, y] = at(s, o), i = I(x, y);
+          if (d < rad) { H.add(x, y, 1.3 * Math.sqrt(1 - (d / rad) ** 2)); HEAD[i] = Math.max(HEAD[i], 1 - d / rad); } else if (d < rad + 0.9) RING[i] = 1;
+          if (weep && d < rad + 1.2 && d > rad * 0.6) WEEP[i] = Math.max(WEEP[i], alongX ? 0.45 : 0.3);
+        }
+        if (weep && !alongX) for (let t = 0; t < len; t++) for (let o = -1; o <= 0; o++) {
+          const [x, y] = at(s0 + rad + t, o + Math.round(Math.sin(t * 0.5) * 0.4)), i = I(x, y);
+          WEEP[i] = Math.max(WEEP[i], 0.6 * (1 - t / len)); H.add(x, y, 0.1);
+        }
+      }
     }
-    for (let k = 0; k < 44; k++) {
-      const a = k / 44 * Math.PI * 2;
-      rivet(im, Math.floor(31.5 + 28 * Math.cos(a)), Math.floor(31.5 + 28 * Math.sin(a)), base);
-    }
-    return im;
-  };
-  // Furnace mouth: flanged ring riveted to the end plate around the cast-iron firing front.
-  T.flue_mouth = () => {
-    const im = img(32, 32), r = rng(111);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.hypot(x + 0.5 - 16, y + 0.5 - 16) / 16;
-      let c = d < 0.74 ? [42, 43, 44] : [70, 72, 74];
-      if (d >= 0.74 && d < 0.79) c = [92, 94, 96];
-      if (d > 0.95) c = [46, 48, 50];
-      put(im, x, y, add(c, (r() - 0.5) * 8));
-    }
-    for (let k = 0; k < 14; k++) {
-      const a = k / 14 * Math.PI * 2;
-      rivet(im, Math.floor(15.5 + 13.6 * Math.cos(a)), Math.floor(15.5 + 13.6 * Math.sin(a)), [70, 72, 74]);
-    }
-    return im;
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = mix(lift(PAINT, -4), HEATED, smooth(-0.3, 0.9, tone(x, y)));
+      if (HEAD[i] > 0) c = mix(c, [80, 80, 82], HEAD[i] * 0.6);
+      if (RING[i]) c = shade(c, 0.82);
+      if (WEEP[i] > 0) c = mix(c, WEEP[i] > 0.35 ? SALT : RUST, Math.min(0.6, WEEP[i]));
+      return c;
+    }, 0.6, { cavity: 0.15, gloss: 0.3 });
   };
 
-  // Atlas of one-off parts (64 px, 4 px per uv unit). Rectangles in px, used by the model below.
+  // The front end plate and the furnace mouth rings are discs of eight boxes turned in 22.5 degree steps, so their
+  // textures must look the same turned by 22.5 degrees: the large forms are radial and shaded by hand (a baked light
+  // would turn with the boxes), only small marks go through the light, and rivet counts are multiples of 16.
+  function radial(W, profile, rivets, seed, albedo) {
+    const H = field(W, W), r = rng(seed), C = W / 2, skin = fbm(seed + 1, W, W, [5, 2.5], [0.1, 0.06]);
+    const HEAD = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, skin(x, y));
+    for (const [n, rr, rad] of rivets) for (let k = 0; k < n; k++) {
+      const a = (k + 0.5) / n * Math.PI * 2, cx = C + rr * Math.cos(a), cy = C + rr * Math.sin(a);
+      for (let y = Math.floor(cy) - 4; y <= cy + 4; y++) for (let x = Math.floor(cx) - 4; x <= cx + 4; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        if (d < rad) { H.add(x, y, 1.3 * Math.sqrt(1 - (d / rad) ** 2)); HEAD[wrap(y, W) * W + wrap(x, W)] = Math.max(HEAD[wrap(y, W) * W + wrap(x, W)], 1 - d / rad); }
+      }
+    }
+    for (let i = 0; i < W / 5; i++) {
+      const cx = r() * W, cy = r() * W, pr = 0.6 + r() * 0.8;
+      for (let y = Math.floor(cy) - 2; y <= cy + 2; y++) for (let x = Math.floor(cx) - 2; x <= cx + 2; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        if (d < pr) H.add(x, y, -1 * (1 - d / pr));
+      }
+    }
+    return bake(H, (x, y) => {
+      const d = Math.hypot(x + 0.5 - C, y + 0.5 - C) / C, [c, k] = albedo(d, HEAD[wrap(y, W) * W + wrap(x, W)], x, y);
+      return shade(c, k * profile(d));
+    }, 0.55, { cavity: 0.12, gloss: 0.3 });
+  }
+  // Front end plate: flat plate, the rivet circle of the angle ring, the caulked edge of the ring outside it, the
+  // knuckle of the flanged edge catching the light and the flange falling away into shadow.
+  T.end_plate = () => radial(128, (d) => {
+    if (d < 0.895) return 1;
+    if (d < 0.918) return 0.72 + 0.28 * Math.abs(d - 0.906) / 0.012;
+    if (d < 0.932) return 1;
+    if (d < 0.968) return 1 + 0.32 * Math.sin(Math.PI * (d - 0.932) / 0.036);
+    return Math.max(0.32, 1 - (d - 0.968) * 14);
+  }, [[48, 56, 1.8]], 101, (d, head) => [mix(PAINT, [78, 76, 72], smooth(0.75, 0.97, d) * 0.5 + head * 0.6), 1]);
+  // Furnace mouth: the furnace tube flanged out and riveted to the end plate. The rounded lip is burnt brown and
+  // sooted by the fire door, the flat ring keeps its paint, a shadow line where it meets the end plate.
+  T.flue_mouth = () => radial(64, (d) => {
+    if (d < 0.7) return 0.85;
+    if (d < 0.8) return Math.min(1.08, 0.8 + 0.4 * Math.sin(Math.PI * (d - 0.7) / 0.1) - (d > 0.765 ? 0.25 * (d - 0.765) / 0.035 : 0));
+    if (d < 0.93) return 1;
+    if (d < 0.955) return 1.18;
+    return Math.max(0.5, 0.85 - (d - 0.955) * 6);
+  }, [[16, 27.6, 2.1]], 111, (d, head, x, y) => {
+    if (d < 0.7) return [[54, 50, 46], 1];
+    const burnt = smooth(0.92, 0.74, d);
+    let c = mix(PAINT, [84, 70, 58], burnt);
+    c = mix(c, [30, 28, 26], smooth(0.78, 0.71, d) * 0.3);
+    const lip = d > 0.72 && d < 0.93;
+    if (lip && d < 0.85) c = mix(c, [30, 28, 26], 0.4 * smooth(0.85, 0.72, d));        // soot over the inner half of the lip
+    for (const [fx, fy, fr] of FLAKES) if (Math.hypot(x + 0.5 - fx, y + 0.5 - fy) < fr) c = mix(c, [96, 62, 44], 0.65);   // burnt paint flaked to rust
+    if (head > 0) c = mix(c, [92, 92, 90], 0.7);                                  // rivet heads stay neutral grey
+    return [c, 1 + head * 0.35];
+  });
+  const FLAKES = (() => { const r = rng(112), f = []; for (let i = 0; i < 7; i++) { const a = r() * Math.PI * 2, d = (0.76 + r() * 0.14) * 32; f.push([32 + d * Math.cos(a), 32 + d * Math.sin(a), 0.8 + r() * 0.9]); } return f; })();
+
+  // ------------------------------------------------------------------ fittings atlas
+  // Atlas of one-off parts. The rectangles are in the 64 px layout the model maps by (A, size 64); the PNG is painted
+  // at 128 px, every part at twice its rectangle, so the UVs keep pointing at the same parts.
   const A = {
     door: [0, 0, 12, 9], door_wrecked: [12, 0, 12, 9], nameplate: [24, 0, 14, 7], dial: [40, 0, 10, 10],
     glass: [52, 0, 2, 14], glass_soot: [54, 0, 2, 14], mudhole: [0, 10, 12, 5], soot_door: [12, 10, 8, 6],
     back_door: [20, 10, 10, 8], slot_glow: [30, 10, 1, 5], pit: [32, 24, 12, 12], pit_glow: [44, 24, 12, 12],
   };
-  function fireDoor(im, ox, oy, wrecked) {
-    const r = rng(wrecked ? 131 : 121), ci = [50, 52, 54];
-    for (let y = 0; y < 9; y++) for (let x = 0; x < 12; x++) {
-      let c = add(ci, (r() - 0.5) * 8);
-      if (x === 0 || y === 0) c = add(c, 14);
-      if (x === 11 || y === 8) c = add(c, -16);
-      if (x >= 2 && x <= 9 && y >= 1 && y <= 7) c = add(c, 6);          // sliding air register plate
-      if (wrecked) c = mix(c, r() < 0.5 ? [28, 26, 24] : [112, 70, 44], 0.45);
-      put(im, ox + x, oy + y, c);
+  const S = 2;
+  // One part baked on its own: hf/af/ef in part pixels (height, albedo, optional self-lit colour), clamped at the part
+  // edge so the light does not wrap round from the far side, then copied into the atlas at the part's place.
+  function part(atlas, key, hf, af, ef, k = 0.6, o = {}) {
+    const [ax, ay, aw, ah] = A[key].map((v) => v * S), M = 3, H = field(aw + 2 * M, ah + 2 * M);
+    const cl = (v, n) => Math.max(0, Math.min(n - 1, v - M));
+    for (let y = 0; y < ah + 2 * M; y++) for (let x = 0; x < aw + 2 * M; x++) H.set(x, y, hf(cl(x, aw), cl(y, ah)));
+    const im = bake(H, (x, y) => af(cl(x, aw), cl(y, ah)), k, Object.assign({}, o, ef ? { emit: (x, y) => ef(cl(x, aw), cl(y, ah)) } : {}));
+    for (let y = 0; y < ah; y++) for (let x = 0; x < aw; x++) {
+      const i = ((y + M) * im.w + x + M) * 4;
+      put(atlas, ax + x, ay + y, [im.d[i], im.d[i + 1], im.d[i + 2]]);
     }
-    for (const x of [3, 5, 7, 9]) for (let y = 2; y <= 6; y++) put(im, ox + x, oy + y, wrecked && r() < 0.4 ? [70, 50, 40] : [18, 16, 15]);
-    for (const y of [1, 2, 6, 7]) put(im, ox, oy + y, [88, 90, 92]);  // hinge straps
-    put(im, ox + 10, oy + 4, [150, 152, 156]); put(im, ox + 11, oy + 4, [120, 122, 126]); // latch keeper
   }
+  const sand = (seed, w, h) => fbm(seed, w, h, [3, 1.5], [0.4, 0.3]);   // the sand skin of a casting
+
+  // Fire door, 24x18: cast-iron door with a raised border, the sliding air register (slots in the columns the glow
+  // decals use), two forged hinge straps from the left edge, the latch keeper on the right worn bright by the hand,
+  // soot breathing out over the top, the bottom bead scraped by the shovel. Wrecked: cracked across, scorched, rusted.
+  function fireDoor(atlas, key, wrecked) {
+    const w = 24, h = 18, r = rng(wrecked ? 131 : 121), sk = sand(wrecked ? 132 : 122, 24, 24), heat = fbm(wrecked ? 133 : 123, 24, 24, [8, 4], [1, 0.5]);
+    const slot = (x, y) => y >= 4 && y <= 13 && [6, 10, 14, 18].some((c) => x === c || x === c + 1);
+    const strap = (x, y) => x <= 6 - (y === 2 || y === 5 || y === 12 || y === 15 ? 1 : 0) && ((y >= 2 && y <= 5) || (y >= 12 && y <= 15));
+    const crack = (x, y) => wrecked && Math.abs(x - (6 + y * 0.55 + Math.sin(y * 1.3) * 1.2)) < 0.7;
+    const scrape = new Set();
+    for (let i = 0; i < 5; i++) scrape.add(Math.floor(3 + r() * 18));
+    const hf = (x, y) => {
+      const e = Math.min(x, y, w - 1 - x, h - 1 - y);
+      let v = sk(x, y);
+      if (e === 0) v += 0.8; else if (e === 1) v += 1.3; else if (x >= 4 && x <= 20 && y >= 3 && y <= 14) v += 0.8;
+      if (slot(x, y)) v = -2.5;
+      if (strap(x, y)) v = 1.9 + sk(x, y) * 0.3;
+      if (Math.hypot(x - 3.5, y - 3.5) < 1.2 || Math.hypot(x - 3.5, y - 13.5) < 1.2) v += 0.7;
+      if (x >= 20 && x <= 22 && y >= 7 && y <= 10) v += 1.6;
+      if (crack(x, y)) v -= 2.4;
+      return v;
+    };
+    const af = (x, y) => {
+      if (slot(x, y)) return [16, 14, 13];
+      let c = mix(CI, [84, 62, 50], smooth(0.1, 0.8, heat(x, y)) * 0.5);
+      if (strap(x, y)) c = [66, 66, 68];
+      if (x >= 20 && x <= 22 && y >= 7 && y <= 10) c = y === 7 ? [168, 166, 162] : [128, 126, 124];
+      if (y === h - 1 && scrape.has(x)) c = [112, 110, 106];
+      c = mix(c, [26, 24, 23], smooth(5, 0, y) * 0.6);
+      if (wrecked) {
+        c = mix(c, [26, 24, 22], 0.35 + smooth(0.3, -0.3, heat(x, y)) * 0.3);
+        if (heat(x, y) > 0.25) c = mix(c, RUST, 0.55);
+        if (crack(x, y)) c = [12, 11, 10];
+      }
+      return c;
+    };
+    part(atlas, key, hf, af);
+  }
+
+  // Maker's plate, 28x14: oval cast brass on the black end plate, a raised bead round the rim and three lines of raised
+  // letters, the high spots rubbed bright, grime and green in the hollows.
+  const GLYPHS = ['111101101', '110101110', '111100111', '101111101', '111001111', '100100111', '111101111', '011101110', '111010010', '101101111'];
+  function nameplate(atlas) {
+    const w = 28, h = 14, r = rng(141), sk = sand(142, 32, 16), L = new Uint8Array(w * h);
+    for (const [y0, x0, n] of [[3, 7, 4], [7, 4, 6], [11, 9, 3]]) for (let i = 0; i < n; i++) {
+      const g = GLYPHS[Math.floor(r() * GLYPHS.length)];
+      for (let j = 0; j < 9; j++) { const y = y0 + Math.floor(j / 3) - 1; if (g[j] === '1' && y < h) L[y * w + x0 + i * 4 + (j % 3)] = 1; }
+    }
+    const e = (x, y) => ((x + 0.5 - 14) / 14) ** 2 + ((y + 0.5 - 7) / 7) ** 2;
+    const hf = (x, y) => {
+      const v = e(x, y);
+      if (v > 1) return 0;
+      let z = 0.8 + sk(x, y) * 0.08;
+      if (v > 0.62) z += 0.9 * Math.sin(Math.PI * (v - 0.62) / 0.38);
+      if (L[y * w + x]) z += 0.9;
+      return z;
+    };
+    const af = (x, y) => {
+      const v = e(x, y);
+      if (v > 1) return PAINT;
+      if (L[y * w + x]) return [212, 178, 108];
+      if (v > 0.62) return mix([200, 166, 96], [150, 116, 60], v > 0.85 ? 0.5 : 0);
+      return mix([128, 96, 50], [88, 94, 64], smooth(0.1, 0.7, sk(x, y)) * 0.35);
+    };
+    part(atlas, 'nameplate', hf, af, null, 0.55, { gloss: 0.25 });
+  }
+
+  // Bourdon gauge dial, 20x20 (spare in the atlas): white enamel, 0..1.6 MPa over 270 degrees, red line at 1.2 MPa,
+  // black needle, brass bezel.
+  function dial(atlas) {
+    const C = 10, ticks = [];
+    for (let k = 0; k <= 16; k++) ticks.push((225 - k * 270 / 16) * Math.PI / 180);
+    const hf = (x, y) => { const d = Math.hypot(x + 0.5 - C, y + 0.5 - C); return d > 9 ? 1.2 * Math.sin(Math.PI * Math.min(1, (d - 9) / 1.4)) + 0.4 : 0; };
+    const af = (x, y) => {
+      const dx = x + 0.5 - C, dy = y + 0.5 - C, d = Math.hypot(dx, dy), a = Math.atan2(-dy, dx);
+      if (d > 9) return [176, 140, 76];
+      let c = [228, 222, 204];
+      ticks.forEach((t, k) => {
+        const da = Math.abs(Math.atan2(Math.sin(a - t), Math.cos(a - t))) * d;
+        if (da < 0.5 && d > (k % 2 ? 7 : 5.8) && d < 8.2) c = k === 12 ? [190, 30, 26] : [36, 34, 32];
+      });
+      const na = (225 - 7.4 * 270 / 16) * Math.PI / 180, along = dx * Math.cos(na) - dy * Math.sin(na), off = Math.abs(dx * Math.sin(na) + dy * Math.cos(na));
+      if (along > -1.5 && along < 7 && off < 0.6) c = [30, 30, 32];
+      if (d < 1.2) c = [40, 40, 40];
+      return c;
+    };
+    part(atlas, 'dial', hf, af, null, 0.5, { gloss: 0.3 });
+  }
+
+  // Gauge glass, 4x28: a round glass tube, the window's highlight down one side; the water column is drawn over it by
+  // the renderer. Sooted: the tube blackened by the explosion, a crack catching the light.
+  function glasses(atlas) {
+    const r = rng(151), cols = [[118, 134, 140], [214, 228, 232], [166, 184, 190], [100, 114, 120]];
+    const [gx, gy] = [A.glass[0] * S, A.glass[1] * S], [sx, sy] = [A.glass_soot[0] * S, A.glass_soot[1] * S];
+    for (let y = 0; y < 28; y++) for (let x = 0; x < 4; x++) {
+      put(atlas, gx + x, gy + y, mix(cols[x], [236, 244, 246], y > 2 && y < 7 && x === 1 ? 0.5 : 0));
+      let s = mix([46, 42, 38], [28, 26, 24], (x + (y % 5 === 0 ? 1 : 0)) / 4);
+      if (Math.abs(x - 1.5 - Math.sin(y * 0.7) * 1.4) < 0.5 && y > 8 && y < 22) s = [96, 94, 90];
+      put(atlas, sx + x, sy + y, shade(s, 1 + (r() - 0.5) * 0.1));
+    }
+  }
+
+  // Mud-hole door, 24x10: oval cast cover with a rim, the boss under the dog, white and rust weeping from the joint at
+  // the bottom.
+  function mudhole(atlas) {
+    const sk = sand(161, 24, 24), wp = fbm(162, 24, 24, [6, 3], [1, 0.5]), e = (x, y) => ((x + 0.5 - 12) / 12) ** 2 + ((y + 0.5 - 5) / 5) ** 2;
+    const hf = (x, y) => {
+      const v = e(x, y);
+      if (v > 1) return 0;
+      let z = 1 + sk(x, y) * 0.3;
+      if (v > 0.6) z += 0.6 * Math.sin(Math.PI * (v - 0.6) / 0.4);
+      if (Math.hypot((x + 0.5 - 12) / 2, y + 0.5 - 5) < 2.4) z += 0.8;
+      return z;
+    };
+    const af = (x, y) => {
+      const v = e(x, y);
+      const leak = smooth(6, 9, y) * smooth(0.45, 0.9, v + 0.3) * smooth(-0.2, 0.3, wp(x, y));
+      const c = v > 1 ? PAINT : v > 0.6 ? [70, 72, 74] : CI;
+      return leak > 0 ? mix(c, wp(x * 2, y * 2) > 0 ? SALT : RUST, leak * 0.6) : c;
+    };
+    part(atlas, 'mudhole', hf, af);
+  }
+
+  // Flue cleaning doors in the brickwork: a cast frame, the door recessed in it, the handle knob on the right, soot
+  // leaking out at the top joint.
+  function smallDoor(atlas, key, seed) {
+    const w = A[key][2] * S, h = A[key][3] * S, sk = sand(seed, 32, 32);
+    const knob = (x, y) => Math.hypot(x + 0.5 - (w - 4), y + 0.5 - h / 2) < 1.4;
+    const hf = (x, y) => {
+      const e = Math.min(x, y, w - 1 - x, h - 1 - y);
+      let v = sk(x, y) + (e < 2 ? 1.2 : e === 2 ? -0.6 : 0.4);
+      if (knob(x, y)) v += 1.5;
+      return v;
+    };
+    const af = (x, y) => {
+      const e = Math.min(x, y, w - 1 - x, h - 1 - y), c = knob(x, y) ? [140, 140, 142] : e === 2 ? [22, 20, 19] : CI;
+      return mix(c, [24, 22, 21], smooth(h * 0.45, 0, y) * (e < 2 ? 0.7 : 0.45));
+    };
+    part(atlas, key, hf, af);
+  }
+
+  // Ash pit seen through the front, 24x24: the underside of the fire bars across the top, darkness, the ash heap.
+  // Lit: the fire shows between the bars, the pit is lit red from above and embers lie in the ash.
+  function pit(atlas, key, lit) {
+    const w = 24, r = rng(lit ? 171 : 172), ash = fbm(173, 24, 24, [4, 2], [1, 0.6]), ember = new Set();
+    for (let i = 0; i < 14; i++) ember.add(Math.floor(r() * 24) + 24 * Math.floor(17 + r() * 7));
+    const heap = (x) => 22 - 5.2 * Math.cos((x + 0.5 - 12) / 12);
+    const bar = (x, y) => y < 6 && (x >> 1) % 2 === 0;
+    const hf = (x, y) => (bar(x, y) ? 1.5 - Math.abs(y - 2.5) * 0.2 : y < 6 ? -3 : y > heap(x) - 1 ? 1 + ash(x, y) * 1.4 - (y - heap(x)) * 0.1 : -3);
+    const af = (x, y) => {
+      if (bar(x, y)) return lit ? [70, 40, 30] : [40, 38, 36];
+      if (y < 6) return [12, 10, 10];
+      if (y > heap(x) - 1) return mix([98, 94, 88], [70, 66, 62], smooth(-0.3, 0.4, ash(x, y)));
+      return lit ? mix([62, 26, 10], [20, 12, 10], (y - 6) / 12) : [14, 12, 12];
+    };
+    const ef = lit ? (x, y) => {
+      if (bar(x, y)) return null;
+      if (y < 6) return mix([255, 196, 90], [255, 120, 30], Math.abs(y - 2.5) / 3);
+      if (y > heap(x) - 1) return ember.has(y * w + x) ? [255, 150, 50] : null;
+      return mix([150, 52, 16], [44, 16, 8], (y - 6) / 12);
+    } : null;
+    part(atlas, key, hf, af, ef, 0.6);
+  }
+
   T.fittings = () => {
-    const im = img(64, 64), r = rng(141);
-    fireDoor(im, 0, 0, false);
-    fireDoor(im, 12, 0, true);
-    // maker's plate: oval cast brass, raised rim, three lines of lettering
-    for (let y = 0; y < 7; y++) for (let x = 0; x < 14; x++) {
-      const e = ((x + 0.5 - 7) / 7) ** 2 + ((y + 0.5 - 3.5) / 3.5) ** 2;
-      let c = add(PLATE, (r() - 0.5) * 6);
-      if (e <= 1) c = e > 0.62 ? (y < 3 ? [208, 172, 100] : [132, 100, 52]) : add([176, 140, 74], (r() - 0.5) * 10);
-      put(im, 24 + x, y, c);
-    }
-    for (const [y, a, b] of [[2, 4, 9], [4, 3, 10]]) for (let x = a; x <= b; x++) if (r() < 0.5) put(im, 24 + x, y, [134, 102, 54]);
-    // Bourdon gauge dial, 0..1.6 MPa over 270 degrees, red mark at the 1.2 MPa working pressure
-    for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
-      const d = Math.hypot(x + 0.5 - 5, y + 0.5 - 5);
-      put(im, 40 + x, y, d > 4.6 ? [168, 132, 70] : add([228, 222, 204], (r() - 0.5) * 6));
-    }
-    for (let k = 0; k <= 8; k++) {
-      const a = (225 - k * 270 / 8) * Math.PI / 180;
-      put(im, 40 + 4.5 + 3.6 * Math.cos(a), 4.5 - 3.6 * Math.sin(a), k === 6 ? [190, 30, 26] : [36, 34, 32]);
-    }
-    put(im, 44, 4, [40, 40, 40]); put(im, 45, 4, [40, 40, 40]); put(im, 44, 5, [40, 40, 40]); put(im, 45, 5, [40, 40, 40]);
-    put(im, 44, 7, [150, 146, 136]); put(im, 45, 7, [150, 146, 136]);
-    // gauge glass tube (the water column is drawn by the renderer over it)
-    for (let y = 0; y < 14; y++) { put(im, 52, y, [206, 222, 226]); put(im, 53, y, [150, 168, 174]); }
-    for (let y = 0; y < 14; y++) { put(im, 54, y, [44, 40, 36]); put(im, 55, y, [30, 28, 26]); }
-    // mud-hole door: oval cast cover
-    for (let y = 0; y < 5; y++) for (let x = 0; x < 12; x++) {
-      const e = ((x + 0.5 - 6) / 6) ** 2 + ((y + 0.5 - 2.5) / 2.5) ** 2;
-      put(im, x, 10 + y, e <= 1 ? add(e > 0.6 ? [70, 72, 74] : [52, 54, 56], (r() - 0.5) * 8) : add(PLATE, (r() - 0.5) * 6));
-    }
-    // flue cleaning doors in the brickwork
-    const smallDoor = (ox, oy, w, h) => {
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        let c = add([50, 52, 54], (r() - 0.5) * 8);
-        if (x === 0 || y === 0) c = add(c, 14);
-        if (x === w - 1 || y === h - 1) c = add(c, -16);
-        put(im, ox + x, oy + y, c);
-      }
-      put(im, ox + w - 2, oy + (h >> 1), [148, 150, 154]);
-    };
-    smallDoor(12, 10, 8, 6);
-    smallDoor(20, 10, 10, 8);
-    for (let y = 0; y < 5; y++) put(im, 30, 10 + y, mix([255, 236, 170], [255, 140, 40], Math.abs(y - 2) / 2));
-    // ash pit seen through the front: underside of the fire bars, darkness, an ash heap
-    const pit = (ox, oy, lit) => {
-      for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) {
-        let c;
-        if (y < 3) c = x % 2 === 0 ? [40, 38, 36] : (lit ? mix([255, 120, 30], [255, 196, 90], r()) : [12, 10, 10]);
-        else {
-          const heap = 11 - 2.6 * Math.cos((x - 5.5) / 6);
-          c = y > heap - 1 ? add([92, 88, 84], (r() - 0.5) * 18) : (lit ? mix([62, 26, 10], [20, 12, 10], (y - 3) / 6) : [14, 12, 12]);
-          if (lit && y > heap - 1 && r() < 0.18) c = [255, 150, 50];
-        }
-        put(im, ox + x, oy + y, add(c, (r() - 0.5) * 4));
-      }
-    };
-    pit(32, 24, false);
-    pit(44, 24, true);
+    const im = img(64 * S, 64 * S);
+    fireDoor(im, 'door', false);
+    fireDoor(im, 'door_wrecked', true);
+    nameplate(im);
+    dial(im);
+    glasses(im);
+    mudhole(im);
+    smallDoor(im, 'soot_door', 181);
+    smallDoor(im, 'back_door', 182);
+    const gx = A.slot_glow[0] * S, gy = A.slot_glow[1] * S;
+    for (let y = 0; y < 10; y++) for (let x = 0; x < 2; x++) put(im, gx + x, gy + y, shade(mix([255, 238, 176], [255, 136, 36], Math.abs(y - 4.5) / 4.5), x ? 0.9 : 1));
+    pit(im, 'pit', false);
+    pit(im, 'pit_glow', true);
     return im;
   };
 
@@ -340,8 +575,17 @@
   window.FTB = {
     paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
-    async exportAll(root) {
-      const out = await PCART.exportAll(root, 'boilers', BUILDS);
+    ids: Object.keys(BUILDS),
+    // PCART.exportAll's loop, but through PCART.realize/save looked up at call time, so the headless runner
+    // (art/tools/pcart_headless.js) can put its own in their place.
+    async exportAll(root, ids) {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) {
+        ModelProject.all.slice().forEach((p) => p.close(true));
+        PCART.realize(root, BUILDS[id].model(), id);
+        await new Promise((r) => setTimeout(r, 1200));
+        out[id] = PCART.save(root, 'boilers', id, BUILDS[id].java);
+      }
       // low water changes only the glass, which the renderer draws, so these reuse the normal models
       PCART.writeAlias(root, 'fire_tube_boiler_low_water', 'fire_tube_boiler');
       PCART.writeAlias(root, 'fire_tube_boiler_lit_low_water', 'fire_tube_boiler_lit');

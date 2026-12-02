@@ -11,22 +11,304 @@
 // z 15); CNC spindle about y through (13, 18); tidal runner about z through (8, 8) at the north nose; heliostat
 // mirror about x and y through (8, 26, 8).
 (function () {
-  const { rng, img, put, get, add, mix, rect, grain } = PCART;
+  const { rng, img, put, mix } = PCART;
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
   const { P, lamp, cabinet, vessel, drum, flange, motor, gauge, ladder } = FUTK;
   const D = 'm15late/', T = {};
 
-  T.membrane = () => { const im = img(16, 16), r = rng(43101); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([30, 30, 32], (x % 8 === 0 ? 14 : 0) + (r() - 0.5) * 6)); return im; };
-  T.soil = () => { const im = img(16, 16), r = grain(im, [122, 104, 80], 43102, 8, 8, 4); for (let y = 3; y < 16; y += 4) for (let x = 0; x < 16; x++) if (r() < 0.5) put(im, x, y, [100, 86, 66]); return im; };
-  T.tailings_water = () => { const im = img(16, 16), r = rng(43103); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([150, 140, 110], Math.sin(x * 0.7) * 6 + (r() - 0.5) * 10)); return im; };
-  T.bitsand = () => { const im = img(16, 16), r = grain(im, [52, 42, 32], 43104, 8, 8, 4); for (let k = 0; k < 14; k++) put(im, r() * 16, r() * 16, [96, 84, 66]); for (let k = 0; k < 6; k++) put(im, r() * 16, r() * 16, [12, 10, 8]); return im; };
-  T.oilshale = () => { const im = img(16, 16), r = rng(43105); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(Math.floor(y / 2) % 2 ? [110, 98, 84] : [86, 78, 70], (r() - 0.5) * 14)); return im; };
-  T.ilmenite = () => { const im = img(16, 16), r = grain(im, [36, 36, 38], 43106, 8, 6, 4); for (let k = 0; k < 16; k++) put(im, r() * 16, r() * 16, [110, 110, 116]); return im; };
-  T.beige = FUTK.enamel([214, 206, 182], 43107, 0);
-  T.frac_red = FUTK.enamel([176, 40, 34], 43108, 2);
-  T.mirror = () => { const im = img(16, 16), r = rng(43109); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(mix([150, 190, 220], [230, 240, 250], (x + y) / 30), (x % 8 === 0 || y % 8 === 0 ? -50 : 0) + (r() - 0.5) * 6)); return im; };
-  T.receiver = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, x % 2 ? [30, 30, 32] : [56, 56, 60]); return im; };
-  T.receiver_hot = () => { const im = img(16, 16), r = rng(43110); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(x % 2 ? [240, 140, 50] : [255, 200, 90], (r() - 0.5) * 20)); return im; };
-  T.container = () => { const im = img(16, 16), r = rng(43111); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(x % 2 ? [214, 216, 214] : [190, 192, 190], (r() - 0.5) * 6)); return im; };
+  // ---------------------------------------------------------------- relief helpers (64 px a block, P = 16)
+  const idx = (W) => (x, y) => wrap(y, W) * W + wrap(x, W);
+  // Value noise with its own cell size along x and y (streaks, wrinkles, laminae), tileable on a W x W tile.
+  function vn2(seed, W, gx, gy) {
+    const r = rng(seed), nx = Math.max(1, Math.round(W / gx)), ny = Math.max(1, Math.round(W / gy)), v = [];
+    for (let i = 0; i < nx * ny; i++) v.push(r());
+    const at = (i, j) => v[wrap(j, ny) * nx + wrap(i, nx)];
+    return (x, y) => {
+      const fx = x / W * nx, fy = y / W * ny, i = Math.floor(fx), j = Math.floor(fy), tx = fx - i, ty = fy - j;
+      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+      const a = at(i, j) + (at(i + 1, j) - at(i, j)) * sx, b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * sx;
+      return a + (b - a) * sy - 0.5;
+    };
+  }
+  // Ragged blob (a stone, a stain, a chip): fn(x, y, t) for every pixel inside, t = 1 at the centre, 0 at the rim.
+  function blob(W, cx, cy, rad, r, fn, sx = 1) {
+    const hs = [[2, 0.5], [3, 0.34], [4, 0.24], [5, 0.18], [7, 0.12]].map(([k, a]) => [k, (r() - 0.5) * a, r() * 6.28]);
+    const t = r() * Math.PI, ct = Math.cos(t), st = Math.sin(t), R = Math.ceil(rad * 1.7 * Math.max(sx, 1)) + 1;
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+      const u = i * ct + j * st, v = -i * st + j * ct, a = Math.atan2(v, u), d = Math.hypot(u / sx, v);
+      let rr = rad; for (const [k, am, ph] of hs) rr += rad * am * Math.sin(k * a + ph);
+      if (d < rr) fn(wrap(cx + i, W), wrap(cy + j, W), 1 - d / rr);
+    }
+  }
+  // A run (rust, oil, rain grime) from (x, y) down the face, meandering, thinning and fading over len px.
+  function run(W, x, y, len, wid, r, fn) {
+    for (let t = 0; t < len; t++) {
+      if (r() < 0.22) x += r() < 0.5 ? -0.5 : 0.5;
+      const f = 1 - t / len, w = wid * (0.45 + 0.55 * f), n = Math.ceil(w);
+      for (let i = -n; i <= n; i++) { const e = 1 - Math.abs(i) / (w + 0.5); if (e > 0) fn(wrap(x + i, W), wrap(y + t, W), e * f); }
+    }
+  }
+  const W = 64, I = idx(W);
+
+  // HDPE geomembrane of the pond liner: black, semi-gloss, lying flat with one or two broad slack wrinkles from the day's
+  // heat, a sheen of sky on the flat sheet, silt dried in the hollows beside the wrinkles.
+  T.membrane = () => {
+    const H = field(W, W), wr = vn2(43101, W, 30, 26), wr2 = vn2(43102, W, 24, 40), low = fbm(43103, W, W, [32, 16], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const ridge = 1 - Math.abs(wr(x + wr2(x, y) * 4, y) * 2);
+      H.set(x, y, Math.pow(Math.max(0, ridge), 2) * 1.0 + low(x, y) * 0.8);
+    }
+    const silt = fbm(43104, W, W, [16, 6], [1, 0.5]);
+    return bake(H, (x, y) => {
+      let c = [31, 31, 33];
+      const s = smooth(0.2, 0.55, silt(x, y)) * smooth(0.3, -0.4, H.at(x, y) - low(x, y) * 0.8);
+      if (s > 0) c = mix(c, [86, 80, 68], s * 0.45);
+      return c;
+    }, 0.6, { cavity: 0.1, gloss: 0.2 });
+  };
+  // Compacted fill of the tailings dam: sandy clay laid in lifts about 30 cm thick (each lift its own moisture and tone,
+  // blended over a few pixels), gravel and cobbles pressed into it (each stone its own rock), two soft rain rills.
+  T.soil = () => {
+    const H = field(W, W), r = rng(43111), S = new Int16Array(W * W).fill(-1), crumb = fbm(43112, W, W, [6, 3, 1.5], [0.5, 0.3, 0.18]);
+    const lift = vn2(43113, W, 16, 64), tone = fbm(43114, W, W, [24, 10], [0.07, 0.04]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, crumb(x, y));
+    const stones = [];
+    for (let k = 0; k < 46; k++) {
+      const rad = 0.7 + Math.pow(r(), 2) * 2.4, kind = r(), sh = 0.9 + r() * 0.25;
+      stones.push({ c: kind < 0.45 ? [128, 124, 116] : kind < 0.7 ? [150, 118, 92] : kind < 0.88 ? [96, 92, 88] : [168, 162, 148], sh });
+      blob(W, r() * W, r() * W, rad, r, (x, y, t) => { H.add(x, y, Math.sqrt(t) * rad * 0.7); S[I(x, y)] = k; }, 0.8 + r() * 0.5);
+    }
+    const R = new Float32Array(W * W);
+    for (const x0 of [14, 45]) {
+      const y0 = r() * W, len = 20 + r() * 12;
+      run(W, x0, y0, len, 1.0, r, (x, y, e) => { const rel = wrap(y - y0, W) / len; const i = I(x, y); R[i] = Math.max(R[i], e * Math.min(1, rel * 4)); });
+    }
+    for (let i = 0; i < W * W; i++) H.a[i] -= R[i] * 0.6;
+    const bands = [[124, 106, 82], [116, 98, 76], [130, 112, 88]];
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      if (S[i] >= 0) { const s = stones[S[i]]; return shade(s.c, s.sh + tone(x, y)); }
+      const q = (y + lift(x, y) * 6) / 21.34, b = Math.floor(q), f = q - b;
+      let c = bands[wrap(b, 3)];
+      if (f < 0.07) c = mix(c, bands[wrap(b - 1, 3)], 0.5 - f / 0.14);
+      else if (f > 0.93) c = mix(c, bands[wrap(b + 1, 3)], (f - 0.93) / 0.14);
+      c = shade(c, 1 + tone(x, y));
+      if (R[i] > 0.3) c = mix(c, [104, 88, 68], 0.35);
+      return c;
+    }, 0.55, { cavity: 0.2 });
+  };
+  // Tailings slurry running out through the breach: grey-beige mud water flowing down the face, low near-straight ripples
+  // across the flow, thin streaks of froth drawn out along it, a wet sheen on the crests.
+  T.tailings_water = () => {
+    const H = field(W, W), warp = fbm(43121, W, W, [32, 12], [1, 0.5]), env = fbm(43122, W, W, [16, 8], [1, 0.4]);
+    const froth = vn2(43123, W, 3, 24), froth2 = vn2(43124, W, 2, 16), silt = fbm(43125, W, W, [24, 8], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const ph = 2 * Math.PI * 6 * y / W + warp(x, y) * 1.5;
+      H.set(x, y, (Math.sin(ph) + 0.35 * Math.sin(2 * ph)) * smooth(-0.15, 0.35, env(x, y)) * 0.3);
+    }
+    return bake(H, (x, y) => {
+      let c = shade([146, 136, 108], 1 + silt(x, y) * 0.12);
+      const mx = x + warp(x, y) * 2, f = smooth(0.2, 0.36, froth(mx, y) + froth2(mx, y) * 0.5);
+      if (f > 0) c = mix(c, [190, 184, 164], f * 0.25);
+      return c;
+    }, 0.6, { cavity: 0.08, gloss: 0.3 });
+  };
+  // Athabasca-type oil sand: quartz sand bound in bitumen, a crumbly bank of clods with two or three short open cracks,
+  // the bitumen shining on the lit faces of the lumps, flat lenses of grey clay lying along the bedding.
+  T.bitsand = () => {
+    const H = field(W, W), clod = fbm(43132, W, W, [16, 8, 4, 2], [1.4, 0.8, 0.4, 0.2]), r = rng(43133), tone = fbm(43136, W, W, [24, 8], [0.12, 0.06]);
+    const C = new Uint8Array(W * W), K = new Uint8Array(W * W);
+    for (let k = 0; k < 3; k++) {
+      const cx = r() * W, cy = r() * W, rx = 3 + r() * 1.2, ry = 1 + r() * 0.8;
+      for (let j = -3; j <= 3; j++) for (let i = -6; i <= 6; i++) if ((i / rx) ** 2 + (j / ry) ** 2 < 1) C[I(cx + i, cy + j)] = 1;
+    }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, clod(x, y) * 2);
+    for (let k = 0; k < 3; k++) {
+      let x = r() * W, y = r() * W; const a = r() * Math.PI, len = 6 + r() * 6;
+      for (let t = 0; t < len; t++) { x += Math.cos(a) + (r() - 0.5) * 0.8; y += Math.sin(a) + (r() - 0.5) * 0.8; H.add(x, y, -0.7); K[I(x, y)] = 1; }
+    }
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      if (K[i]) return [42, 35, 27];
+      let col = shade([58, 49, 38], 1 + tone(x, y));
+      if (C[i]) col = mix(col, [108, 102, 92], 0.7);
+      return col;
+    }, 0.55, { cavity: 0.2, gloss: 0.3 });
+  };
+  // Oil shale: a laminated marlstone, pale grey-brown laminae and dark kerogen-rich ones of every thickness, each bed with
+  // its own waviness and pinching and swelling, the soft dark laminae weathered back a little so a few hard pale ones stand
+  // out as ledges, two joints across the bedding with a rust-brown iron stain along one.
+  T.oilshale = () => {
+    const r = rng(43141), lam = [];
+    let y0 = 0;
+    while (y0 < W) { const t = Math.min(W - y0, 1 + Math.floor(Math.pow(r(), 1.6) * 6)); lam.push({ y0, t, dark: r() < 0.42, v: r(), amp: 0.5 + r() * 1.3, ph: r() * 6.28, f: r() < 0.5 ? 1 : 2, ledge: false }); y0 += t; }
+    const hard = lam.filter((l) => !l.dark && l.t >= 2); for (let k = 0; k < Math.min(4, hard.length); k++) hard[Math.floor(r() * hard.length)].ledge = true;
+    const pinch = vn2(43144, W, 16, 8);
+    const bnd = (L, x) => L.y0 + Math.sin(2 * Math.PI * L.f * x / W + L.ph) * L.amp + pinch(x, L.y0 * 2) * 2;
+    const at = (x, y) => { let k = lam.length - 1; for (let i = lam.length - 1; i >= 0; i--) if (y >= bnd(lam[i], x)) { k = i; break; } return lam[k]; };
+    const fine = fbm(43142, W, W, [4, 2], [0.3, 0.2]), tone = fbm(43143, W, W, [32, 12], [0.06, 0.03]);
+    const joints = [[19, 0.4], [47, 2.6]];
+    const jd = (x, y) => Math.min(...joints.map(([jx, p]) => Math.abs(wrap(x - jx - Math.sin(2 * Math.PI * y / W + p) * 2 + 32, W) - 32)));
+    const H = field(W, W), SUB = [-1 / 3, 0, 1 / 3];
+    const samp = (x, y) => SUB.map((d) => at(x, wrap(y + d, W)));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = 0; for (const L of samp(x, y)) h += ((L.dark ? -0.25 : 0.2) + (L.ledge ? 0.35 : 0) + L.v * 0.15) / 3;
+      h += fine(x, y) * 0.8;
+      if (jd(x, y) < 0.8) h -= 1.2;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      let c = [0, 0, 0];
+      for (const L of samp(x, y)) {
+        let q = L.dark ? mix([70, 62, 54], [84, 74, 62], L.v) : mix([112, 102, 88], [130, 118, 100], L.v);
+        if (!L.dark && L.t >= 4 && Math.abs(y - (L.y0 + L.t / 2)) < 0.8) q = shade(q, 0.93);
+        c = [c[0] + q[0] / 3, c[1] + q[1] / 3, c[2] + q[2] / 3];
+      }
+      c = shade(c, 1 + tone(x, y));
+      const j = jd(x, y);
+      if (j < 0.8) c = [46, 42, 38];
+      else if (j < 4 && wrap(Math.floor(x / 32), 2) === 0) c = mix(c, [146, 96, 52], (1 - j / 4) * 0.45);
+      return c;
+    }, 0.5, { cavity: 0.2 });
+  };
+  // Ilmenite beach sand: current ripples with a gentle stoss side and a steep lee, the black heavy grains sorted into the
+  // troughs, pale quartz grains on the crests, single red garnet and white zircon grains.
+  T.ilmenite = () => {
+    const H = field(W, W), warp = fbm(43151, W, W, [32, 16], [1, 0.5]), sort = fbm(43152, W, W, [16, 6], [1, 0.5]), gr = vn2(43153, W, 1, 1);
+    const ph = (x, y) => 2 * Math.PI * 7 * y / W + warp(x, y) * 3;
+    const saw = (x, y) => { const f = ((ph(x, y) / (2 * Math.PI)) % 1 + 1) % 1; return f < 0.85 ? f / 0.85 : (1 - f) / 0.15; };
+    const r = rng(43154), Q = new Float32Array(W * W); for (let i = 0; i < W * W; i++) Q[i] = r();
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (saw(x, y) - 0.5) * 0.7 * (0.6 + sort(x, y)));
+    return bake(H, (x, y) => {
+      const s = saw(x, y), i = I(x, y), crest = smooth(0.45, 0.95, s);
+      let c = mix([34, 34, 36], [92, 88, 80], crest * (0.4 + sort(x, y) * 0.9));
+      c = shade(c, 1 + gr(x, y) * 0.06);
+      if (s > 0.8 && Q[i] < 0.05) c = [150, 146, 132];
+      else if (s < 0.4 && Q[i] > 0.995) c = [226, 224, 214];
+      else if (s < 0.4 && Q[i] > 0.99) c = [140, 52, 44];
+      return c;
+    }, 0.5, { cavity: 0.12 });
+  };
+  // Machine-tool enclosure, fine-texture beige powder coat: the faint orange peel of the coat, dried rings of coolant
+  // splashed out of the work area, grey smudges of hands, a scratch through to the zinc-plated sheet.
+  T.beige = () => {
+    const H = field(W, W), peel = fbm(43161, W, W, [3, 1.5], [0.02, 0.01]), tone = fbm(43162, W, W, [32, 12], [0.025, 0.015]), r = rng(43163);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y));
+    const C = new Float32Array(W * W), M = new Float32Array(W * W), S = new Uint8Array(W * W);
+    for (let k = 0; k < 6; k++) blob(W, r() * W, r() * W, 1.5 + r() * 3.5, r, (x, y, t) => { const i = I(x, y); C[i] = Math.max(C[i], t < 0.2 ? 0.7 : 0.25); });
+    for (let k = 0; k < 3; k++) blob(W, r() * W, r() * W, 3 + r() * 3, r, (x, y, t) => { const i = I(x, y); M[i] = Math.max(M[i], t); }, 0.6);
+    for (let k = 0; k < 2; k++) { const x0 = r() * W, y0 = r() * W, a = (r() - 0.5) * 0.8, len = 8 + r() * 10; for (let t = 0; t < len; t++) { S[I(x0 + t * Math.cos(a), y0 + t * Math.sin(a))] = 1; H.add(x0 + t * Math.cos(a), y0 + t * Math.sin(a), -0.5); } }
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = shade([216, 208, 184], 1 + tone(x, y));
+      if (C[i] > 0) c = mix(c, [176, 160, 124], C[i] * 0.35);
+      if (M[i] > 0) c = mix(c, [150, 146, 136], M[i] * 0.25);
+      if (S[i]) c = [168, 170, 172];
+      return c;
+    }, 0.5, { cavity: 0.1 });
+  };
+  // Frac pump trailer, red enamel after seasons on the well pads: sun-chalked paler on the high spots of the plate, mud
+  // flung up in splashes and drops thrown upwards, black oil streaks run down from above, chips rusting through.
+  T.frac_red = () => {
+    const H = field(W, W), r = rng(43171), wave = fbm(43172, W, W, [32, 16], [0.8, 0.4]);
+    const zone = fbm(43174, W, W, [32, 16], [1, 0.5]), K = new Uint8Array(W * W), Mud = new Float32Array(W * W), Oil = new Float32Array(W * W), Rust = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y));
+    for (let k = 0; k < 25; k++) {
+      let x = r() * W, y = r() * W; for (let t = 0; t < 30 && zone(x, y) <= 0.25; t++) { x = r() * W; y = r() * W; }
+      const rad = 0.5 + Math.pow(r(), 3) * 1.6, ry = rad * (1.5 + r() * 0.5);
+      for (let j = -4; j <= 4; j++) for (let i = -3; i <= 3; i++) {
+        const d = Math.hypot(i / rad, j / ry); if (d >= 1) continue;
+        const ii = I(x + i, y + j); Mud[ii] = Math.max(Mud[ii], 0.5 + (1 - d) * 0.5); H.add(x + i, y + j, 0.4 * (1 - d));
+      }
+    }
+    for (let k = 0; k < 4; k++) run(W, r() * W, r() * W, 10 + r() * 24, 0.6 + r() * 0.8, r, (x, y, e) => { const i = I(x, y); Oil[i] = Math.max(Oil[i], e); });
+    for (let k = 0; k < 7; k++) {
+      const cx = r() * W, cy = r() * W, rad = 1 + r() * 1.8;
+      blob(W, cx, cy, rad, r, (x, y) => { K[I(x, y)] = 1; H.add(x, y, -0.12); });
+      run(W, cx, cy + rad, 4 + r() * 12, 0.6, r, (x, y, e) => { const i = I(x, y); Rust[i] = Math.max(Rust[i], e); });
+    }
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = mix([170, 38, 32], [186, 92, 84], smooth(0.3, 0.8, wave(x, y)) * 0.45);
+      if (K[i]) c = mix([90, 78, 70], [126, 70, 40], 0.6);
+      if (Rust[i] > 0) c = mix(c, [120, 60, 34], Rust[i] * 0.5);
+      if (Oil[i] > 0) c = mix(c, [40, 26, 22], Oil[i] * 0.6);
+      if (Mud[i] > 0) c = mix(c, [112, 92, 70], Mud[i] * 0.8);
+      return c;
+    }, 0.45, { cavity: 0.14 });
+  };
+  // Heliostat mirror facet, a metre of silvered glass: the sky reflected from deep blue at the top to the pale horizon at
+  // the bottom with a bank of cloud, a haze of desert dust thickening toward the lower edge, a few soft spots; the dark
+  // gap to the next facet.
+  T.mirror = () => {
+    const cloud = fbm(43181, W, W, [32, 16, 8], [1, 0.5, 0.25]), dust = fbm(43182, W, W, [16, 6], [1, 0.5]), r = rng(43183), spots = [];
+    for (let k = 0; k < 4; k++) spots.push([Math.floor(r() * W), Math.floor(r() * W)]);
+    const im = img(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const t = y / (W - 1);
+      let c = mix([168, 200, 226], [232, 238, 242], t);
+      const cl = smooth(0.12, 0.4, cloud(x, y));
+      if (cl > 0) c = mix(c, [246, 246, 244], cl * 0.7);
+      c = mix(c, [206, 196, 176], Math.min(0.5, 0.08 + t * 0.3 + smooth(0, 0.5, dust(x, y)) * 0.12));
+      for (const [sx, sy] of spots) if (x === sx && y === sy) c = mix(c, [186, 180, 166], 0.3);
+      if (x === 0 || y === 0) c = [70, 74, 78];
+      else if (x === 1 || y === 1) c = mix(c, [255, 255, 255], 0.35);
+      else if (x === W - 1 || y === W - 1) c = shade(c, 0.82);
+      put(im, x, y, c);
+    }
+    return im;
+  };
+  // Solar receiver panel, cold: sixteen boiler tubes a block side by side, painted in high-absorptance black that has
+  // gone dull and brownish where the flux was highest, a stainless clip band holding them across.
+  T.receiver = () => {
+    const H = field(W, W), r = rng(43191), tubeV = Array.from({ length: 16 }, () => r()), cook = fbm(43192, W, W, [32, 12], [1, 0.5]);
+    const prof = [0.2, 1.1, 1.4, 0.9];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = prof[x % 4] * 1.4;
+      if (y >= 40 && y < 44) h = y === 40 || y === 43 ? 2.4 : 2.8;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      if (y >= 40 && y < 44) return [118, 118, 114];
+      const v = tubeV[x >> 2];
+      let c = shade([42, 41, 42], 0.92 + v * 0.16);
+      c = mix(c, [78, 66, 56], smooth(0.05, 0.5, cook(x, y)) * 0.6);
+      return c;
+    }, 0.5, { cavity: 0.2 });
+  };
+  // The same panel on sun: every tube glowing, hottest along its crest that faces the field, the joints between tubes
+  // and the clip band (in the shade of the flux) a deeper red, the hot spots of the flux map brighter.
+  T.receiver_hot = () => {
+    const im = img(W, W), flux = fbm(43201, W, W, [32, 16], [1, 0.5]), r = rng(43202), tubeV = Array.from({ length: 16 }, () => r());
+    const prof = [0.35, 0.85, 1, 0.7];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let t = prof[x % 4] * (0.82 + tubeV[x >> 2] * 0.18) * (0.85 + flux(x, y) * 0.6);
+      if (y >= 40 && y < 44) t = 0.45;
+      t = Math.max(0, Math.min(1, t));
+      const c = t < 0.5 ? mix([212, 86, 30], [244, 136, 46], t * 2) : mix([244, 136, 46], [255, 226, 150], (t - 0.5) * 2);
+      put(im, x, y, c);
+    }
+    return im;
+  };
+  // Battery container: corrugated steel side in light grey paint, trapezoid ribs every 25 cm (crest, slope, valley, slope
+  // 4 px each); a few faint rain streaks run from the top rail down the valleys, small rust spots where the paint was
+  // knocked, one shallow dent.
+  T.container = () => {
+    const H = field(W, W), r = rng(43211), prof = (x) => { const u = wrap(x, 16); return u < 4 ? 1.6 : u < 8 ? 1.6 - (u - 4 + 0.5) * 0.4 : u < 12 ? 0 : (u - 12 + 0.5) * 0.4; };
+    const G = new Float32Array(W * W), Rr = new Float32Array(W * W), tone = fbm(43212, W, W, [32, 12], [0.03, 0.015]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, prof(x));
+    for (let k = 0; k < 4; k++) { const vx = 16 * k + 8 + Math.floor(r() * 4); run(W, vx, r() * 4, 18 + r() * 30, 0.9 + r() * 0.6, r, (x, y, e) => { const i = I(x, y); G[i] = Math.max(G[i], e); }); }
+    for (let k = 0; k < 4; k++) { const cx = r() * W, cy = r() * W; blob(W, cx, cy, 0.8 + r() * 0.5, r, (x, y) => { Rr[I(x, y)] = 1; }) }
+    const dx = 37, dy = 22;
+    for (let j = -6; j <= 6; j++) for (let i = -6; i <= 6; i++) { const d = Math.hypot(i, j * 1.3); if (d < 6) H.add(dx + i, dy + j, -(1 + Math.cos(Math.PI * d / 6)) * 0.125); }
+    return bake(H, (x, y) => {
+      const i = I(x, y);
+      let c = shade([214, 216, 212], 1 + tone(x, y));
+      if (G[i] > 0) c = mix(c, [150, 148, 140], G[i] * 0.25);
+      if (Rr[i] > 0) c = mix(c, [140, 84, 50], Rr[i] * 0.7);
+      return c;
+    }, 0.5, { cavity: 0.12 });
+  };
 
   const MATX = {
     memb: { tex: D + 'membrane', P: 16 }, soil: { tex: D + 'soil', P: 16 }, twat: { tex: D + 'tailings_water', P: 16 }, bsand: { tex: D + 'bitsand', P: 16 },

@@ -10,49 +10,391 @@
 // (12, 6) on the CPU front; cooler fan about z at (8, 7) z 8.8..10.4; assembler head moves in x/z; ESD stem turns
 // about y through (8, 8); yagi turns about the mast axis (8, 8).
 (function () {
-  const { rng, img, put, get, add, mix, rect, grain } = PCART;
+  const { rng, put, get, mix } = PCART;
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
   const { P, lamp, cabinet, flange, motor, gauge } = FUTK;
   const D = 'm6auto/', T = {};
 
-  T.plastic = () => { const im = img(16, 16); grain(im, [150, 162, 172], 33101, 2, 3, 8); return im; };
-  T.dark = () => { const im = img(16, 16); grain(im, [46, 50, 54], 33102, 2, 3, 8); return im; };
-  T.white = () => { const im = img(16, 16); grain(im, [226, 228, 224], 33103, 2, 3, 8); return im; };
-  T.black = () => { const im = img(16, 16); grain(im, [28, 30, 32], 33104, 2, 2, 8); return im; };
-  T.violet = () => { const im = img(16, 16), r = rng(33105); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([118, 66, 150], ((x + y) % 6 < 1 ? -24 : 0) + (r() - 0.5) * 8)); return im; };
-  // Sixteen channel LEDs in two columns with their numbers (BER lights the channels).
-  T.leds = () => {
-    const im = img(16, 16); rect(im, 0, 0, 16, 16, [40, 44, 48]);
-    for (let i = 0; i < 8; i++) for (const x of [2, 9]) { rect(im, x, 1 + i * 2, 2, 1, [30, 70, 40]); rect(im, x + 3, 1 + i * 2, 2, 1, [150, 156, 160]); }
-    return im;
-  };
-  T.eth = () => { const im = img(8, 8); rect(im, 0, 0, 8, 8, [30, 30, 32]); rect(im, 1, 2, 6, 5, [12, 12, 14]); for (let x = 1; x < 7; x++) put(im, x, 2, [200, 170, 60]); put(im, 0, 0, [60, 200, 80]); put(im, 7, 0, [230, 170, 40]); return im; };
-  for (const [n, c] of [['s_blue', [40, 80, 190]], ['s_cyan', [70, 170, 220]], ['s_orange', [230, 120, 30]], ['s_white', [220, 222, 220]], ['s_red', [200, 40, 34]], ['s_green', [40, 150, 70]]]) {
-    T[n] = () => { const im = img(8, 8); grain(im, c, 33110 + n.length, 2, 3, 4); return im; };
+  // ---------------------------------------------------------------- textures (4 px per model unit)
+  // Relief painting (PCART.relief): each texture is a height field and an albedo lit from the top left and baked in.
+  // Tiled materials are 4 * P px and wrap; the UV-mapped faces (LED field, RJ45, disk caddies, legends, keyboard,
+  // displays) keep the layout of the old art scaled up, so every part a model points at stays where it was.
+  function seg(x0, y0, x1, y1, f) {
+    const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+    for (let i = 0; i <= n; i++) f(Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), i / n);
   }
-  // Server front: eight disk caddies a row, a handle and an activity LED each.
-  T.disks = () => {
-    const im = img(32, 32), r = rng(33121); rect(im, 0, 0, 32, 32, [24, 26, 28]);
-    for (let row = 0; row < 4; row++) for (let k = 0; k < 4; k++) {
-      const x = 1 + k * 8, y = 1 + row * 8;
-      rect(im, x, y, 7, 6, [70, 74, 78]); rect(im, x + 1, y + 1, 5, 1, [110, 114, 118]);
-      for (let i = 0; i < 5; i++) put(im, x + 1 + i, y + 3, [40, 42, 44]);
-      put(im, x + 5, y + 5, [60, 200, 90]);
+  // Hairline scratches from handling: short, nearly straight, about one direction; cut into H, marked in M.
+  function scratches(H, M, r, n, len, ang, depth) {
+    for (let i = 0; i < n; i++) {
+      const x0 = r() * H.w, y0 = r() * H.h, a = ang + (r() - 0.5) * 0.7, L = len * (0.4 + r() * 0.8);
+      seg(x0, y0, x0 + Math.cos(a) * L, y0 + Math.sin(a) * L, (x, y) => { H.add(x, y, -depth); M[wrap(y, H.h) * H.w + wrap(x, H.w)] = 1; });
     }
-    return im;
+  }
+  function dimple(H, cx, cy, pr, d) {
+    const k = Math.ceil(pr);
+    for (let y = -k; y <= k; y++) for (let x = -k; x <= k; x++) { const q = Math.hypot(x, y) / pr; if (q < 1) H.add(cx + x, cy + y, d * (1 - q * q)); }
+  }
+  // 3x5 letters for printed legends and displays; f(x, y) for each lit pixel, letters `pitch` columns apart.
+  const FONT = {
+    '0': ['111', '101', '101', '101', '111'], '1': ['010', '110', '010', '010', '111'], '2': ['110', '001', '010', '100', '111'],
+    '3': ['110', '001', '010', '001', '110'], '4': ['101', '101', '111', '001', '001'], '5': ['111', '100', '110', '001', '110'],
+    '6': ['011', '100', '110', '101', '010'], '7': ['111', '001', '010', '010', '010'], '8': ['010', '101', '010', '101', '010'],
+    '9': ['010', '101', '011', '001', '110'], '.': ['000', '000', '000', '000', '010'], '%': ['101', '001', '010', '100', '101'],
+    'А': ['010', '101', '111', '101', '101'], 'В': ['110', '101', '110', '101', '110'], 'Г': ['111', '100', '100', '100', '100'],
+    'Е': ['111', '100', '110', '100', '111'], 'Ж': ['10101', '10101', '01110', '10101', '10101'], 'К': ['101', '101', '110', '101', '101'],
+    'М': ['101', '111', '111', '101', '101'], 'Н': ['101', '101', '111', '101', '101'], 'О': ['010', '101', '101', '101', '010'],
+    'Р': ['110', '101', '110', '100', '100'], 'Т': ['111', '010', '010', '010', '010'], 'Х': ['101', '101', '010', '101', '101'],
+    'U': ['101', '101', '101', '101', '111'], 'R': ['110', '101', '110', '101', '101'], 'C': ['011', '100', '100', '100', '011'],
   };
-  T.perf = () => { const im = img(16, 16); rect(im, 0, 0, 16, 16, [128, 132, 128]); for (let y = 1; y < 16; y += 2) for (let x = (y >> 1) % 2; x < 16; x += 2) put(im, x, y, [40, 42, 44]); return im; };
-  T.cglass = () => { const im = img(16, 16), r = rng(33131); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([38, 44, 48], (x + y === 6 || x + y === 7 ? 18 : 0) + (r() - 0.5) * 4)); return im; };
-  T.legend = () => { const im = img(16, 4), r = rng(33132); rect(im, 0, 0, 16, 4, [230, 228, 210]); for (let x = 1; x < 15; x++) if (r() < 0.6) put(im, x, 1 + (x % 2), [30, 30, 30]); return im; };
-  T.trainer = () => { const im = img(16, 4); rect(im, 0, 0, 16, 4, [228, 186, 30]); for (let x = 2; x < 14; x++) if (x % 3) put(im, x, 1 + (x % 2), [26, 26, 24]); return im; };
-  T.keys = () => { const im = img(16, 8); rect(im, 0, 0, 16, 8, [40, 42, 44]); for (let y = 1; y < 8; y += 2) for (let x = 1; x < 15; x += 2) put(im, x, y, [150, 152, 150]); return im; };
+  function text(s, x, y, sx, sy, pitch, f) {
+    for (const ch of s) {
+      const g = FONT[ch];
+      if (g) g.forEach((row, j) => [...row].forEach((b, i) => {
+        if (b === '1') for (let v = 0; v < sy; v++) for (let u = 0; u < sx; u++) f(x + i * sx + u, y + j * sy + v);
+      }));
+      x += pitch;
+    }
+  }
+  const textW = (s, sx, pitch) => (s.length - 1) * pitch + 3 * sx;
+
+  // Plastic parts: the spark-eroded grain of the mould (cells o.g, heights o.ga) over the soft waviness of the
+  // moulding, or the die lines of an extrusion along v (o.ext), air bubbles under a label film (o.bubbles), scuffs from
+  // handling (stress-whitened on coloured plastic, dirt rubbed into light grey), soft thumb marks, dust in patches.
+  function moulded(base, seed, o) {
+    return () => {
+      const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(seed);
+      const wave = fbm(seed + 1, W, W, [32, 16], [1, 0.5]), grain = o.g ? fbm(seed + 2, W, W, o.g, o.ga.map((a) => Math.min(a, 0.04))) : () => 0, tone = fbm(seed + 3, W, W, [32, 12], [1, 0.4]);
+      const ext = PCART.vnoise(rng(seed + 4), W, 1, 3);
+      for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) * (o.wave || 0.4) + grain(x, y) + (o.ext ? ext(x, 0) * o.ext : 0));
+      for (let i = 0; i < Math.min(o.bubbles || 0, 1); i++) dimple(H, 8 + r() * (W - 16), 8 + r() * (W - 16), 3 + r(), 0.1);
+      scratches(H, M, r, Math.min(o.scuffs || 0, 2), o.len || 18, (o.ang == null ? 0.6 : o.ang) + (r() - 0.5) * 1.6, 0.1);
+      const dm = fbm(seed + 5, W, W, [32], [1]);
+      return bake(H, (x, y) => {
+        let c = shade(base, 1 + tone(x, y) * (o.tone || 0.04));
+        if (M[y * W + x]) c = o.whiten ? mix(c, [236, 236, 232], 0.2) : shade(c, 0.88);
+        // dust settles on the lower part of the part, a gentle gradient modulated by a slow tone
+        const d = smooth(36, 63, y) * (o.dust == null ? 0.1 : o.dust) * 0.8 * (1 + dm(x, y) * 0.3);
+        return d > 0 ? mix(c, [176, 168, 152], d) : c;
+      }, o.k || 0.6, { gloss: o.gloss || 0.1 });
+    };
+  }
+  // Light grey PC/ABS of the PLC module housings: fine mould grain, dirt rubbed into scuffs.
+  T.plastic = moulded([156, 168, 178], 33101, { g: [3, 1.5], ga: [0.22, 0.12], scuffs: 3, dust: 0.12 });
+  // Anthracite module fronts: coarse leather grain of the mould (pebbles a few px across), scratches through the grain
+  // stress-whitened, greasy thumb marks smoothing the grain, dust caught between the pebbles.
+  T.dark = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(33102), wv = fbm(33103, W, W, [32, 16], [0.12, 0.06]), tone = fbm(33104, W, W, [32, 12], [1, 0.4]);
+    const tooth = cells(W, W, 1000, 33113), wear = fbm(33114, W, W, [32], [1]), dm = fbm(33115, W, W, [32], [1]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wv(x, y) * 6 + (tooth(x, y).gap < 0.8 ? 0.05 : 0));
+    scratches(H, M, r, 2, 16, 0.4, 0.15);
+    return bake(H, (x, y) => {
+      let c = shade([46, 50, 54], 1 + tone(x, y) * 0.04 + smooth(-0.3, 0.6, wear(x, y)) * 0.03);
+      if (M[y * W + x]) c = mix(c, [118, 122, 126], 0.25);
+      const d = smooth(36, 63, y) * 0.08 * (1 + dm(x, y) * 0.3);
+      return d > 0 ? mix(c, [120, 114, 104], d) : c;
+    }, 0.5, { gloss: 0.12, cavity: 0.1 });
+  };
+  // White powder-coated sheet steel (cooler, assembler table): orange peel of the powder flow-out, a few specks of dust
+  // baked into the coat, two dings, grey scuff marks and grime in patches.
+  T.white = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(33105), wv = fbm(33106, W, W, [32, 16], [0.15, 0.06]), tone = fbm(33107, W, W, [32], [1]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wv(x, y) * 6);
+    const dx = 10 + r() * 44, dy = 8 + r() * 30;
+    dimple(H, dx, dy, 1.5, -0.3);
+    const sp = []; for (let i = 0; i < 3; i++) sp.push([Math.floor(r() * W), Math.floor(r() * W)]);
+    scratches(H, M, r, 2, 18, 0.3, 0.1);
+    const dm = fbm(33116, W, W, [32], [1]);
+    return bake(H, (x, y) => {
+      let c = shade([232, 234, 230], 1 + tone(x, y) * 0.02);
+      if (sp.some((q) => q[0] === x && q[1] === y)) c = shade(c, 0.9);
+      if (M[y * W + x]) c = mix(c, [160, 160, 158], 0.2);
+      const g = smooth(34, 63, y) * 0.1 * (1 + dm(x, y) * 0.3);
+      return g > 0 ? mix(c, [168, 160, 146], g) : c;
+    }, 0.5, { gloss: 0.15 });
+  };
+  // Black fine-texture powder coat of the racks: a sand finish of tiny grains each catching the light, rubbed smooth
+  // and shinier where hands and cables wear it, grey dust in patches, a few scratches.
+  T.black = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(33108), wv = fbm(33109, W, W, [32, 16], [0.12, 0.06]), wear = fbm(33117, W, W, [32, 16], [1, 0.5]), dm = fbm(33118, W, W, [32], [1]);
+    const tooth = cells(W, W, 1200, 33119);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wv(x, y) * 6 + (tooth(x, y).gap < 0.8 ? 0.05 : 0));
+    scratches(H, M, r, 2, 12, 2.1 + (r() - 0.5) * 1.6, 0.15);
+    return bake(H, (x, y) => {
+      let c = shade([28, 30, 32], 1 + smooth(0, 0.9, wear(x, y)) * 0.1);
+      if (M[y * W + x]) c = mix(c, [92, 94, 96], 0.25);
+      const d = smooth(36, 63, y) * 0.08 * (1 + dm(x, y) * 0.3);
+      return d > 0 ? mix(c, [96, 92, 86], d) : c;
+    }, 0.5, { gloss: 0.1, cavity: 0.1 });
+  };
+  // Violet PVC sheath of the PROFIBUS cable and its connectors: smooth extruded PVC with faint die lines along the
+  // run, a satin sheen, scuffs whitened where it was pulled through trays, dust specks.
+  T.violet = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(33110), ext = PCART.vnoise(rng(33111), W, 1, 3), wave = fbm(33112, W, W, [32, 16], [1, 0.4]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, wave(x, y) * 0.4 + ext(x, 0) * 0.06);
+    scratches(H, M, r, 2, 14, Math.PI / 2, 0.1);
+    const dust = PCART.vnoise(r, W, W, 6);
+    return bake(H, (x, y) => {
+      let c = shade([112, 63, 142], 1 + wave(x, y) * 0.05 + (ext(x, 0) - 0.5) * 0.03);
+      if (M[y * W + x]) c = mix(c, [176, 150, 192], 0.3);
+      const d = smooth(40, 63, y) * 0.05;
+      return d > 0 ? mix(c, [168, 160, 150], d) : c;
+    }, 0.6, { gloss: 0.3 });
+  };
+  // Channel LED field (the old layout times 4): sixteen LED lenses in two columns behind the front, unlit dark green
+  // with a glint (the block entity lights them), each with a white printed channel label carrying its number.
+  T.leds = () => {
+    const W = 64, H = field(W, W), A = new Array(W * W), tone = fbm(33160, W, W, [32, 8], [1, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { H.set(x, y, 0); A[y * W + x] = shade([42, 46, 50], 1 + tone(x, y) * 0.05); }
+    for (let i = 0; i < 8; i++) for (const c of [2, 9]) {
+      const lx = c * 4, ly = 4 + i * 8;
+      for (let y = ly; y < ly + 4; y++) for (let x = lx; x < lx + 8; x++) {
+        const u = (x + 0.5 - lx - 4) / 4, v = (y + 0.5 - ly - 2) / 2;
+        H.set(x, y, 0.6 + Math.sqrt(Math.max(0, 1 - u * u * 0.6 - v * v * 0.6)) * 0.6);
+        A[y * W + x] = x === lx + 1 && y === ly ? [96, 140, 104] : [30, 70, 42];
+      }
+      for (let y = ly; y < ly + 5; y++) for (let x = lx + 12; x < lx + 20; x++) { H.set(x, y, 0.25); A[y * W + x] = [176, 182, 186]; }
+      text(String(i), lx + 15, ly, 1, 1, 4, (x, y) => { A[y * W + x] = [36, 38, 40]; });
+    }
+    return bake(H, (x, y) => A[y * W + x], 0.8, { gloss: 0.3 });
+  };
+  // RJ45 socket (the old layout times 8): black moulded housing, the deep opening with the latch notch at the bottom,
+  // eight gold-plated contact springs along its roof, the inner walls lit on the lower right; link LED (green) top left
+  // and activity LED (amber) top right as round lenses.
+  T.eth = () => {
+    const W = 64, H = field(W, W), A = new Array(W * W), grain = fbm(33170, W, W, [3, 1.5], [0.15, 0.08]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { H.set(x, y, grain(x, y)); A[y * W + x] = [42, 42, 44]; }
+    for (let y = 16; y < 56; y++) for (let x = 8; x < 56; x++) {
+      const i = y * W + x, notch = y >= 48 && x >= 24 && x < 40;
+      if (y >= 48 && !notch && (x < 12 || x >= 52)) continue;
+      H.set(x, y, notch ? -3 : -2.5);
+      let c = notch ? [20, 20, 22] : [30, 30, 32];
+      if (x >= 53 || y >= 53 || (notch && y >= 53)) c = [42, 42, 44];
+      else if (x < 11 || y < 19) c = [24, 24, 26];
+      A[i] = c;
+    }
+    for (let k = 0; k < 8; k++) {
+      const x0 = 11 + k * 5.5;
+      for (let y = 18; y < 31; y++) {
+        const x = Math.round(x0 + (y > 28 ? 1 : 0));
+        for (const dx of [0, 1]) { H.set(x + dx, y, -1.8); A[y * W + x + dx] = dx ? [168, 132, 58] : [222, 184, 92]; }
+      }
+    }
+    for (const [cx, col] of [[4, [70, 210, 96]], [59, [236, 176, 52]]]) {
+      for (let y = 0; y < 8; y++) for (let x = cx - 4; x < cx + 4; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - 4);
+        if (d > 3.6) continue;
+        H.set(x, y, 0.5);
+        A[y * W + x] = x === cx - 2 && y === 2 ? mix(col, [255, 255, 255], 0.4) : shade(col, 0.96);
+      }
+    }
+    return bake(H, (x, y) => A[y * W + x], 0.6, { gloss: 0.25 });
+  };
+  // Small colour-coded parts, each its own plastic: glossy PVC wire insulation (blue, red), printed colour-code film of
+  // the module stripes (cyan, orange), white label stock, green polyamide terminal blocks.
+  T.s_blue = moulded([44, 84, 176], 33111, { ext: 0.12, wave: 0.3, gloss: 0.35, scuffs: 2, ang: Math.PI / 2, whiten: true, dust: 0.06, k: 0.5 });
+  T.s_cyan = moulded([74, 166, 206], 33112, { wave: 0.15, bubbles: 2, gloss: 0.2, dust: 0.05, k: 0.7 });
+  T.s_orange = moulded([222, 120, 38], 33113, { wave: 0.15, bubbles: 1, gloss: 0.2, scuffs: 1, whiten: true, dust: 0.05, k: 0.7 });
+  T.s_white = moulded([224, 226, 222], 33114, { wave: 0.05, scuffs: 1, dust: 0.14, tone: 0.02 });
+  T.s_red = moulded([190, 46, 38], 33115, { ext: 0.12, wave: 0.3, gloss: 0.35, scuffs: 2, ang: Math.PI / 2, whiten: true, dust: 0.06, k: 0.5 });
+  T.s_green = moulded([46, 142, 76], 33116, { g: [3, 1.5], ga: [0.25, 0.12], scuffs: 2, whiten: true, dust: 0.1, wave: 0.3 });
+  // Server front (the old layout doubled): sixteen hot-swap caddies in four rows, each a steel face with a pull lever
+  // (lit top edge, shadow under it), a row of vent holes, a paper label slot, the green activity LED and a dark fault
+  // LED; the dark bezel between them.
+  T.disks = () => {
+    const W = 64, H = field(W, W), A = new Array(W * W), E = new Array(W * W), r = rng(33121), tone = fbm(33122, W, W, [16, 8], [1, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { H.set(x, y, -0.8); A[y * W + x] = [38, 40, 44]; }
+    for (let row = 0; row < 4; row++) for (let k = 0; k < 4; k++) {
+      const x0 = 2 + k * 16, y0 = 2 + row * 16;
+      for (let y = y0; y < y0 + 12; y++) for (let x = x0; x < x0 + 14; x++) { H.set(x, y, 0.5); A[y * W + x] = shade([72, 76, 80], 1 + tone(x, y) * 0.06); }
+      for (let x = x0 + 2; x < x0 + 12; x++) { H.set(x, y0 + 2, 1.6); H.set(x, y0 + 3, 1.4); A[(y0 + 2) * W + x] = [118, 122, 126]; A[(y0 + 3) * W + x] = [96, 100, 104]; A[(y0 + 4) * W + x] = [40, 42, 44]; }
+      for (let i = 0; i < 5; i++) for (const dy of [6, 7]) { H.set(x0 + 2 + i * 2, y0 + dy, -0.6); A[(y0 + dy) * W + x0 + 2 + i * 2] = [44, 46, 48]; }
+      for (let x = x0 + 2; x < x0 + 7; x++) for (const dy of [10, 11]) A[(y0 + dy) * W + x] = dy === 10 ? [196, 194, 184] : [170, 168, 160];
+      A[(y0 + 10) * W + x0 + 8] = [70, 44, 20]; A[(y0 + 11) * W + x0 + 8] = [60, 38, 18];
+      const on = r() < 0.7;
+      for (const [dx, dy] of [[10, 10], [11, 10], [10, 11], [11, 11]]) {
+        if (on) E[(y0 + dy) * W + x0 + dx] = dx === 10 && dy === 10 ? [170, 255, 186] : [64, 210, 96];
+        else A[(y0 + dy) * W + x0 + dx] = [24, 70, 36];
+      }
+    }
+    return bake(H, (x, y) => A[y * W + x], 0.8, { gloss: 0.2, emit: (x, y) => E[y * W + x] });
+  };
+  // Perforated steel of the vents (P 8, 32 px): round holes on a staggered 4 px pitch punched through grey powder-coated
+  // sheet, the punch rounding the edges in, the dark of the cabinet through the holes.
+  T.perf = () => {
+    const W = 32, H = field(W, W), D = new Float32Array(W * W), tone = fbm(33131, W, W, [16, 8], [1, 0.4]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let b = 99;
+      for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) {
+        let dx = Math.abs(x + 0.5 - (2 + 4 * i + (j % 2) * 2)), dy = Math.abs(y + 0.5 - (2 + 4 * j));
+        if (dx > 16) dx = 32 - dx; if (dy > 16) dy = 32 - dy;
+        b = Math.min(b, Math.hypot(dx, dy));
+      }
+      D[y * W + x] = b;
+      H.set(x, y, b < 1.3 ? -1.8 : -Math.max(0, 2 - b) * 0.6 + tone(x, y) * 0.1);
+    }
+    return bake(H, (x, y) => D[y * W + x] < 1.3 ? [40, 42, 44] : shade([140, 144, 140], 1 + tone(x, y) * 0.04), 0.7, { gloss: 0.1 });
+  };
+  // Smoked glass of the core cartogram: dark blue-grey glass with the unlit lamp cells of the cartogram faintly behind
+  // it, the window reflected as a broad soft diagonal band and a thin streak, oily finger haze, a few specks of dust.
+  T.cglass = () => {
+    const W = 64, H = field(W, W), M = new Uint8Array(W * W), r = rng(33131), haze = PCART.vnoise(r, W, W, 12);
+    scratches(H, M, r, 2, 30, 0.9, 0);
+    const dust = []; for (let i = 0; i < 3; i++) dust.push([4 + r() * 56, 4 + r() * 56]);
+    return bake(H, (x, y) => {
+      const i = y * W + x, cx = wrap(x, 8) + 0.5 - 4, cy = wrap(y, 8) + 0.5 - 4, d = Math.hypot(cx, cy);
+      let c = [36, 42, 46];
+      if (d < 2.6) c = [33, 38, 42]; else if (d < 3.4) c = [39, 45, 49];
+      const s = wrap(x + y, W);
+      c = mix(c, [96, 104, 110], Math.exp(-(((s - 32) / 16) ** 2)) * 0.05 + smooth(40, 63, y) * 0.04);
+      if (haze(x, y) > 0.72) c = mix(c, [70, 76, 80], (haze(x, y) - 0.72) * 1.2);
+      if (M[i]) c = mix(c, [110, 116, 120], 0.25);
+      for (const q of dust) { const dd = Math.hypot(x + 0.5 - q[0], y + 0.5 - q[1]); if (dd < 1.6) c = mix(c, [150, 150, 146], 0.2 * (1 - dd / 1.6)); }
+      return c;
+    }, 0.5, { gloss: 0.3 });
+  };
+  // Backlit legend strip of the cartogram (16 x 4 uv, old layout times 4): translucent cream acrylic printed in black,
+  // a darker edge where the frame holds it.
+  T.legend = () => {
+    const H = field(64, 16), A = new Array(64 * 16), tone = fbm(33132, 64, 16, [16, 8], [1, 0.3]);
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 64; x++) A[y * 64 + x] = shade([232, 228, 206], (x === 0 || y === 0 || x === 63 || y === 15 ? 0.86 : 1) + tone(x, y) * 0.03);
+    const s = 'КАРТОГРАММА';
+    text(s, Math.floor((64 - textW(s, 1, 5)) / 2), 3, 1, 2, 5, (x, y) => { A[y * 64 + x] = [32, 30, 28]; });
+    return bake(H, (x, y) => A[y * 64 + x], 0.5);
+  };
+  // Training simulator stripe (16 x 4 uv): yellow vinyl lettered in black, worn pale at the edges and scuffed by shoes.
+  T.trainer = () => {
+    const H = field(64, 16), A = new Array(64 * 16), M = new Uint8Array(64 * 16), r = rng(33133), tone = fbm(33134, 64, 16, [16, 8], [1, 0.4]);
+    scratches(H, M, r, 5, 10, 0.2, 0.15);
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 64; x++) {
+      let c = shade([226, 184, 42], 1 + tone(x, y) * 0.05);
+      if (y === 15 || y === 0) c = mix(c, [236, 222, 170], 0.4);
+      if (M[y * 64 + x]) c = mix(c, [190, 170, 120], 0.5);
+      A[y * 64 + x] = c;
+    }
+    const s = 'ТРЕНАЖЕР';
+    text(s, Math.floor((64 - textW(s, 1, 6)) / 2), 3, 1, 2, 6, (x, y) => { A[y * 64 + x] = [30, 28, 24]; });
+    return bake(H, (x, y) => A[y * 64 + x], 0.5, { gloss: 0.1 });
+  };
+  // Keyboard (16 x 8 uv): four rows of dark grey keycaps (dished tops, lit upper edges) staggered like a real board,
+  // the space bar in the bottom row, light legends in the top left corner of each key, the most used keys worn shiny.
+  T.keys = () => {
+    const W = 64, Hh = 32, H = field(W, Hh), A = new Array(W * Hh), r = rng(33135);
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) { H.set(x, y, 1.2); A[y * W + x] = [40, 40, 44]; }
+    const key = (x0, y0, w, worn) => {
+      for (let y = y0; y < y0 + 6; y++) for (let x = x0; x < x0 + w; x++) {
+        if (x >= W) continue;
+        const u = (x + 0.5 - x0 - w / 2) / (w / 2), v = (y + 0.5 - y0 - 3) / 3;
+        H.set(x, y, 2 - (1 - Math.min(1, Math.max(u * u, v * v))) * 0.35);
+        A[y * W + x] = shade([96, 98, 100], worn ? 1.12 : 1);
+      }
+      if (w <= 7) A[(y0 + 1) * W + x0 + 1] = [160, 162, 160];
+    };
+    const rows = [[1, 1, 6], [3, 9, 6], [4, 17, 6]];
+    rows.forEach(([off, y0, pitch]) => { for (let x = off; x + 5 <= W; x += pitch) key(x, y0, 5, r() < 0.12); });
+    key(1, 25, 7, false); key(9, 25, 5, false); key(16, 25, 30, true); key(48, 25, 5, false); key(55, 25, 8, false);
+    return bake(H, (x, y) => A[y * W + x], 0.5, { gloss: 0.2 });
+  };
+  // Board on the assembler table: green solder mask over copper (traces raised and a shade lighter, buses running
+  // across with 45-degree jogs), tinned pads waiting for parts, black SOIC and QFP packages with tinned leads, chip
+  // resistors and capacitors, vias, white silkscreen outlines and designators, a bare fiducial for the placement camera.
   T.pcb = () => {
-    const im = img(16, 16), r = rng(33141); grain(im, [36, 110, 60], 33142, 3, 4, 4);
-    for (let k = 0; k < 7; k++) { const x = Math.floor(r() * 12), y = Math.floor(r() * 12); rect(im, x, y, 3, 2, [30, 30, 32]); }
-    for (let y = 2; y < 16; y += 5) for (let x = 0; x < 16; x++) if (r() < 0.7) put(im, x, y, [190, 170, 90]);
+    const W = 64, H = field(W, W), A = new Array(W * W), Tr = new Uint8Array(W * W), tone = fbm(33141, W, W, [32, 16], [1, 0.4]);
+    const I = (x, y) => wrap(y, W) * W + wrap(x, W);
+    const trace = (pts) => { for (let k = 1; k < pts.length; k++) seg(pts[k - 1][0], pts[k - 1][1], pts[k][0], pts[k][1], (x, y) => { Tr[I(x, y)] = 1; }); };
+    for (const y of [22, 24]) trace([[0, y], [20, y], [24, y + 4], [38, y + 4], [42, y], [64, y]]);
+    for (const x of [27, 29]) trace([[x, 0], [x, 18], [x + 2, 20], [x + 2, 34], [x, 36], [x, 64]]);
+    for (const x of [9, 11, 13, 15]) trace([[x, 13], [x, 22 + (x === 9 || x === 11 ? 0 : 2)]]);
+    for (const y of [7, 9, 11, 13]) trace([[32, y], [30 - (y > 9 ? 0 : 2), y]]);
+    for (const x of [35, 37, 39, 41]) trace([[x, 17], [x, 26]]);
+    for (const y of [37, 39, 41, 43]) trace([[17, y], [20, y], [23, y - 3], [23, 30]]);
+    for (const x of [41, 43, 45, 47]) trace([[x, 42], [x, 34], [x + 2, 32], [52, 32], [56, 28], [56, 24]]);
+    for (const x of [9, 11, 13, 15]) trace([[x, 4], [x, 0], [x, -6]]);
+    for (const x of [35, 37, 39, 41]) trace([[x, 4], [x, -2], [x + 6, -8], [x + 6, -12]]);
+    for (const y of [7, 9, 11, 13]) trace([[45, y], [52, y], [56, y - 4], [64, y - 4]]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      H.set(x, y, Tr[i] ? 0.35 : 0);
+      A[i] = shade(Tr[i] ? [46, 122, 66] : [32, 100, 54], 1 + tone(x, y) * 0.05);
+    }
+    const box = (x0, y0, w, h, z, col) => { for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) { H.set(x, y, z); A[I(x, y)] = col; } };
+    const silk = (x, y) => { A[I(x, y)] = [214, 220, 210]; };
+    const outline = (x0, y0, w, h) => { for (let x = x0; x < x0 + w; x++) { silk(x, y0); silk(x, y0 + h - 1); } for (let y = y0; y < y0 + h; y++) { silk(x0, y); silk(x0 + w - 1, y); } };
+    const TIN = [188, 188, 180];
+    const ic = (x0, y0, w, h, pinsH, pinsV, name, lx, ly) => {
+      outline(x0 - 3, y0 - 3, w + 6, h + 6);
+      text(name, lx, ly, 1, 1, 4, silk);
+      for (const px of pinsH) { box(px, y0 - 2, 1, 2, 0.8, TIN); box(px, y0 + h, 1, 2, 0.8, TIN); }
+      for (const py of pinsV) { box(x0 - 2, py, 2, 1, 0.8, TIN); box(x0 + w, py, 2, 1, 0.8, TIN); }
+      box(x0, y0, w, h, 2, [30, 30, 32]);
+      A[I(x0 + 1, y0 + 1)] = [70, 70, 72];
+    };
+    ic(8, 6, 10, 6, [9, 11, 13, 15], [], 'U1', 2, 15);
+    ic(34, 6, 10, 10, [35, 37, 39, 41], [7, 9, 11, 13], 'U2', 47, 16);
+    ic(10, 36, 6, 10, [], [37, 39, 41, 43], 'U3', 4, 48);
+    ic(40, 44, 10, 6, [41, 43, 45, 47], [], 'U4', 52, 54);
+    const chip = (x, y, vert, body) => {
+      const [w, h] = vert ? [2, 4] : [4, 2];
+      box(x, y, w, h, 0.9, TIN);
+      if (vert) box(x, y + 1, 2, 2, 1.1, body); else box(x + 1, y, 2, 2, 1.1, body);
+    };
+    const RES = [34, 32, 30], CAP = [170, 140, 96];
+    chip(22, 9, false, RES); chip(22, 13, false, RES); chip(4, 28, false, RES); chip(50, 26, false, RES);
+    chip(46, 36, true, RES); chip(54, 52, true, CAP); chip(16, 28, false, CAP); chip(32, 50, false, CAP); chip(56, 8, false, CAP);
+    for (const [x, y, vert] of [[20, 58, false], [58, 16, true], [4, 54, false]]) {
+      if (vert) { box(x, y, 2, 1, 0.5, TIN); box(x, y + 3, 2, 1, 0.5, TIN); outline(x - 1, y - 1, 4, 6); }
+      else { box(x, y, 1, 2, 0.5, TIN); box(x + 3, y, 1, 2, 0.5, TIN); outline(x - 1, y - 1, 6, 4); }
+    }
+    for (const [x, y] of [[20, 18], [31, 40], [6, 32], [50, 20], [24, 46], [56, 24], [36, 58], [60, 36], [14, 54], [42, 54]]) {
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const c = dx === 0 && dy === 0; H.set(x + dx, y + dy, c ? -0.6 : 0.5); A[I(x + dx, y + dy)] = c ? [18, 30, 20] : [176, 176, 166]; }
+    }
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const d = Math.hypot(dx, dy);
+      if (d < 1.6) { H.set(58 + dx, 59 + dy, 0.6); A[I(58 + dx, 59 + dy)] = [206, 186, 128]; }
+      else if (d < 3) A[I(58 + dx, 59 + dy)] = [22, 62, 34];
+    }
+    return bake(H, (x, y) => A[y * W + x], 0.7, { gloss: 0.35 });
+  };
+  // UPS display (16 x 8 uv, old layout times 4): a green vacuum-fluorescent readout behind smoked glass, input volts
+  // on the first line and battery charge on the second, each lit dot haloed, the bezel round it, a glass reflection.
+  T.ups_disp = () => {
+    const W = 64, Hh = 32, H = field(W, Hh), A = new Array(W * Hh), E = new Array(W * Hh);
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+      const e = Math.min(x, y, W - 1 - x, Hh - 1 - y);
+      H.set(x, y, e < 2 ? 1.2 : 0);
+      A[y * W + x] = e < 2 ? [46, 48, 50] : [26, 44, 36];
+    }
+    const lit = (x, y) => { E[y * W + x] = [134, 238, 174]; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const j = (y + dy) * W + x + dx; if (!E[j]) A[j] = mix(A[j], [60, 130, 90], 0.45); } };
+    text('ВХ 220В', 6, 5, 2, 2, 8, lit);
+    text('100%', 6, 18, 2, 2, 8, lit);
+    const im = bake(H, (x, y) => A[y * W + x], 0.7, { gloss: 0.2, emit: (x, y) => E[y * W + x] });
+    for (let y = 2; y < Hh - 2; y++) for (let x = 2; x < W - 2; x++) put(im, x, y, mix(get(im, x, y), [180, 200, 196], Math.exp(-(((x + y * 1.5 - 40) / 5) ** 2)) * 0.1));
     return im;
   };
-  T.ups_disp = () => { const im = img(16, 8); rect(im, 0, 0, 16, 8, [20, 34, 30]); for (let x = 2; x < 12; x++) put(im, x, 3, [120, 230, 160]); for (let x = 2; x < 8; x++) put(im, x, 5, [120, 230, 160]); return im; };
-  T.radio = () => { const im = img(16, 8), r = rng(33151); rect(im, 0, 0, 16, 8, [52, 56, 60]); rect(im, 1, 1, 6, 3, [24, 40, 30]); for (let x = 2; x < 6; x++) put(im, x, 2, [120, 230, 120]); for (let x = 9; x < 15; x += 2) put(im, x, 2, [140, 140, 140]); return im; };
+  // Telemetry radio front (16 x 8 uv, old layout times 4): grey stoved front panel, the channel display (green LCD
+  // reading the frequency in MHz), three rubber keys, a speaker grille of drilled holes, four panel screws.
+  T.radio = () => {
+    const W = 64, Hh = 32, H = field(W, Hh), A = new Array(W * Hh), tone = fbm(33151, W, Hh, [16, 8], [1, 0.3]);
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) { H.set(x, y, 0); A[y * W + x] = shade([54, 58, 62], 1 + tone(x, y) * 0.06); }
+    for (let y = 4; y < 16; y++) for (let x = 4; x < 28; x++) {
+      const e = Math.min(x - 4, y - 4, 27 - x, 15 - y);
+      H.set(x, y, e < 1 ? -0.4 : -0.8);
+      A[y * W + x] = e < 1 ? [30, 32, 34] : [28, 46, 34];
+    }
+    text('146.5', 7, 5, 1, 2, 4, (x, y) => { A[y * W + x] = [128, 226, 128]; });
+    for (const x0 of [36, 44, 52]) for (let y = 7; y < 13; y++) for (let x = x0; x < x0 + 4; x++) {
+      const u = (x + 0.5 - x0 - 2) / 2, v = (y + 0.5 - 10) / 3;
+      H.set(x, y, 1.6 * Math.sqrt(Math.max(0, 1 - Math.max(u * u, v * v) * 0.7)));
+      A[y * W + x] = [138, 140, 140];
+    }
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 6; i++) for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      const x = 36 + i * 4 + dx, y = 18 + j * 4 + dy;
+      H.set(x, y, -1.2); A[y * W + x] = [18, 18, 20];
+    }
+    for (const [sx, sy] of [[2, 2], [61, 2], [2, 27], [61, 27]]) for (let y = sy; y < sy + 3; y++) for (let x = sx; x < sx + 2; x++) {
+      H.set(x, y, 0.8); A[y * W + x] = y === sy + 1 ? [70, 72, 74] : [150, 152, 150];
+    }
+    return bake(H, (x, y) => A[y * W + x], 0.7, { gloss: 0.15 });
+  };
 
   const MATX = {
     pl: { tex: D + 'plastic', P: 16 }, dk: { tex: D + 'dark', P: 16 }, wh: { tex: D + 'white', P: 16 }, bk: { tex: D + 'black', P: 16 },

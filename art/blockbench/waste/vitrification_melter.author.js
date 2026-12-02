@@ -21,44 +21,168 @@
 // the top and the barren solution leaves at the bottom. The eluent line has its valve.
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, grain, writePng } = PCART;
+  const { rng, img, put, mix, vnoise, writePng } = PCART;
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
   const T = {};
   const C = [8, 8];
+  const W = 64;                       // 4 px per model unit: every texture here is 64 x 64
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const wd = (d, n) => d - n * Math.round(d / n);
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  }
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  function chips(list, seed) {
+    const jag = fbm(seed, W, W, [8, 4, 2], [1, 0.6, 0.3]);
+    return (x, y) => {
+      let k = 0;
+      for (const [cx, cy, s] of list) {
+        const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W) * 1.3) / s + jag(x, y) * 0.6;
+        if (d < 1) return 2;
+        if (d < 1.45) k = 1;
+      }
+      return k;
+    };
+  }
+  const streakX = (r, g, sx) => { const n = vnoise(r, W / sx, W, g); return (x, y) => n(x / sx, y); };
 
-  // Melter casing: blue-grey enamel over welded steel, cooling jacket panels outlined.
+  // Melter casing: the water jacket of the EP-500 kind, blue-grey enamel over welded steel plate with the orange peel of
+  // sprayed paint. Two jacket panels a side (8 units, 32 px) joined by a welded seam, the bead rippled and ground to a
+  // flat on one side, the enamel burnt a straw-brown just beside it; flange bolts at the panel corners with a rust run
+  // under each; chipped edges, a film of dust and condensate staining low down.
   T['vitrification_melter/casing'] = () => {
-    const im = img(32, 32), r = grain(im, [96, 108, 118], 4001, 3, 5, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      if (x % 16 === 1 || y % 16 === 1) put(im, x, y, add(get(im, x, y), 14));
-      if (x % 16 === 14 || y % 16 === 14) put(im, x, y, add(get(im, x, y), -16));
+    const r = rng(4001), H = field(W, W), R = field(W, W), Hs = field(W, W);
+    const peel = fbm(4002, W, W, [2, 1], [1, 0.6]), tone = fbm(4003, W, W, [32, 16, 8], [1, 0.6, 0.3]), brush = streakX(r, 2, 8);
+    const seamD = (x, y) => Math.min(Math.abs(wd(x - 0.5, 32)), Math.abs(wd(y - 0.5, 32)));
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = seamD(x, y), ripple = Math.sin((x + y) * 1.9 + tone(x, y) * 3) * 0.12;
+      let h = peel(x, y) * 0.18 + (brush(x, y) - 0.5) * 0.08;
+      if (d < 2.2) h += (1 - d / 2.2) * (0.9 + ripple);
+      H.set(x, y, h);
     }
-    return im;
+    for (const bx of [4, 28, 36, 60]) for (const by of [4, 28, 36, 60]) {
+      dab(H, bx, by, 2.2, 0.9); dab(Hs, bx, by, 2.2, 1);
+      smear(R, bx, by + 1.8, 4 + ((bx * 7 + by * 3) % 5), 0.9, 0.5, r);
+    }
+    for (let i = 0; i < 24; i++) { const x = r() * W, y = r() * W; dab(H, x, y, 0.8, -0.4); }
+    const chip = chips([[2, 20, 1.8], [44, 3, 1.4], [20, 52, 1.1], [58, 44, 1.6]], 4004);
+    return bake(H, (x, y) => {
+      const d = seamD(x, y);
+      let c = shade([96, 108, 118], 1 + tone(x, y) * 0.09 + (peel(x, y)) * 0.025);
+      if (d < 4.5) c = mix(c, [128, 108, 80], (1 - d / 4.5) * 0.4 * smooth(-0.2, 0.3, tone(x, y) + 0.1));
+      if (d < 1.4) c = mix(c, [92, 94, 96], 0.7);           // bare weld metal under the seam's thin paint
+      if (Hs.at(x, y) > 0.3) c = mix(c, [78, 82, 86], 0.6);
+      const k = chip(x, y);
+      if (k === 2) c = [132, 134, 136]; else if (k === 1) c = mix(c, [170, 174, 176], 0.5);
+      const rust = R.at(x, y);
+      if (rust > 0.04) c = mix(c, [128, 82, 54], Math.min(0.6, rust));
+      c = mix(c, [86, 94, 100], clamp01((y - 48) / 16) * 0.3 * clamp01(0.6 + tone(x, y)));
+      return c;
+    }, 0.8, { cavity: 0.15, gloss: 0.06 });
   };
-  // Molten borosilicate glass through the port: orange-white, a dark crust drifting on it.
+
+  // Molten borosilicate glass through the port, self-lit: convection cells with a hotter yellow-white core, orange-red
+  // where each cell sinks along its edge, and dark red-brown crust rafts drifting on the surface, cracked open along
+  // the cell seams so the bright glass shows through. Wraps; the lighting is its own, so no baked shading.
   T['vitrification_melter/melt'] = () => {
-    const im = img(16, 16), r = rng(4011);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const t = Math.sin(x * 0.8 + y * 0.3) * 0.5 + 0.5;
-      put(im, x, y, add(mix([255, 214, 120], [236, 120, 40], t * 0.7 + y / 30), (r() - 0.5) * 16));
+    const cl = cells(W, W, 16, 4011, 1, 1), warp = fbm(4012, W, W, [16, 8], [1, 0.5]), crust = fbm(4013, W, W, [32, 16, 8], [1, 0.8, 0.4]), fine = fbm(4014, W, W, [4, 2], [1, 0.6]);
+    const im = img(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const c = cl(x + warp(x, y) * 3, y + warp(y, x) * 3);
+      const core = 1 - smooth(0, 16, c.d), seam = 1 - smooth(0, 2.2, c.gap);
+      let col = mix([236, 118, 40], [255, 226, 140], clamp01(core * 0.9 + fine(x, y) * 0.3 + 0.1));
+      col = mix(col, [255, 160, 60], seam * 0.5);
+      const raft = smooth(0.1, 0.5, crust(x, y) + c.site.v * 0.3 - 0.12);
+      if (raft > 0) col = mix(col, [118, 46, 24], raft * (1 - seam * 0.85) * 0.85);
+      put(im, x, y, col);
     }
     return im;
   };
-  // Rubber-lined steel of the ion exchange column: near-black green enamel.
+
+  // Rubber-lined steel of the ion exchange column: near-black green enamel on a rolled shell. A weld seam round the
+  // shell courses on the tile edge (1 m), dull brush marks along x, the enamel chipped to primer and steel, and the
+  // yellow-brown stain of acid liquor weeping from the seam and running down.
   T['uranium_ion_exchange/shell'] = () => {
-    const im = img(32, 32), r = grain(im, [52, 66, 58], 4021, 3, 4, 8);
-    for (let k = 0; k < 6; k++) put(im, r() * 32, r() * 32, [80, 92, 84]);
-    return im;
-  };
-  // Resin bed in the sight glass: amber beads, the yellow uranium-loaded band and the barren resin below.
-  T['uranium_ion_exchange/resin'] = () => {
-    const im = img(16, 16), r = rng(4031);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const base = y < 3 ? [150, 186, 200] : y < 8 ? [214, 186, 40] : [150, 92, 40];
-      put(im, x, y, add(base, (x + y) % 2 ? 14 : -10 + (r() - 0.5) * 10));
+    const r = rng(4021), H = field(W, W), R = field(W, W), A = field(W, W);
+    const peel = fbm(4022, W, W, [2, 1], [1, 0.6]), tone = fbm(4023, W, W, [32, 16, 8], [1, 0.6, 0.3]), brush = streakX(r, 2, 8);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.abs(wd(y + 0.5, 64)), ripple = Math.sin(x * 1.7 + tone(x, y) * 3) * 0.15;
+      H.set(x, y, peel(x, y) * 0.15 + (brush(x, y) - 0.5) * 0.12 + (d < 2.4 ? (1 - d / 2.4) * (0.9 + ripple) : 0));
     }
-    return im;
+    for (const x of [8, 21, 37, 52]) smear(A, x + r() * 4, 3, 16 + r() * 12, 1.4, 0.55, r);
+    for (let i = 0; i < 4; i++) { const x = r() * W, y = 10 + r() * 50; dab(H, x, y, 0.8, -0.8); dab(R, x, y, 1.4, 0.7); smear(R, x, y, 3 + r() * 5, 0.9, 0.5, r); }
+    const chip = chips([[14, 30, 1.8], [50, 18, 1.3], [33, 48, 1.1]], 4024);
+    return bake(H, (x, y) => {
+      let c = shade([52, 66, 58], 1 + tone(x, y) * 0.1 + peel(x, y) * 0.03);
+      const k = chip(x, y);
+      if (k === 2) c = [96, 98, 96]; else if (k === 1) c = mix(c, [110, 90, 80], 0.5);
+      if (R.at(x, y) > 0.05) c = mix(c, [124, 80, 50], Math.min(0.6, R.at(x, y)));
+      if (A.at(x, y) > 0.04) c = mix(c, [122, 104, 50], Math.min(0.55, A.at(x, y) * 1.1));
+      return c;
+    }, 0.8, { cavity: 0.15, gloss: 0.1 });
   };
-  T['uranium_ion_exchange/acid'] = () => { const im = img(16, 16); grain(im, [196, 112, 40], 4041, 3, 5, 4); return im; };
+
+  // Resin bed seen through the sight glass (the face is stretched, so the beads are drawn large): packed amber spheres in
+  // a staggered pack with a little jitter, each a lit ball with a glint; the liquor above, a clear pale blue, then the
+  // yellow band of uranium-loaded beads and the barren brown resin below, the band edges wavering rather than ruled.
+  // Light glints on the glass down the left.
+  T['uranium_ion_exchange/resin'] = () => {
+    const r = rng(4031), H = field(W, W), wob = fbm(4032, W, W, [32, 16, 8], [1, 0.6, 0.3]), fine = fbm(4033, W, W, [8, 4], [1, 0.6]);
+    const B = new Float32Array(W * W), PR = 5;      // PR px pitch
+    const owner = (x, y) => B[wrap(y, W) * W + wrap(x, W)];
+    for (let row = 0, y = 0; y < W + PR; row++, y += PR * 0.88) {
+      for (let x = (row % 2) * PR / 2; x < W + PR; x += PR) {
+        const cx = x + (r() - 0.5) * 1.2, cy = y + (r() - 0.5) * 1.2, rad = PR * 0.55;
+        for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) {
+          const px = Math.floor(cx) + i, py = Math.floor(cy) + j, d = Math.hypot(px + 0.5 - cx, py + 0.5 - cy) / rad;
+          if (d < 1) { const h = Math.sqrt(1 - d * d) * 1.8 + r() * 0.0; if (py >= 0 && py < W && px >= 0 && px < W && h > B[py * W + px]) B[py * W + px] = h; }
+        }
+      }
+    }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, B[y * W + x]);
+    const edge = (y, x) => y + wob(x, y) * 7;
+    return bake(H, (x, y) => {
+      const e = edge(y, x), liquid = e < 10;
+      let base = liquid ? [150, 186, 200] : e < 32 ? [214, 186, 40] : [150, 92, 40];
+      if (!liquid && e > 28 && e < 36) base = mix([214, 186, 40], [150, 92, 40], smooth(28, 36, e));
+      if (!liquid && e < 14) base = mix([150, 186, 200], base, smooth(10, 14, e));
+      let c = shade(base, 1 + fine(x, y) * 0.1);
+      if (!liquid && B[y * W + x] === 0) c = shade(c, 0.5);      // gap between beads
+      if (x > 3 && x < 7) c = mix(c, [236, 240, 238], 0.14);        // reflection on the glass
+      return c;
+    }, 0.9, { cavity: 0.25, gloss: 0.5 });
+  };
+
+  // Acid liquor line: the pipework is GOST 14202 orange (acids) enamel brushed on steel, brush furrows along x, a sag where
+  // the coat ran, chips to the grey primer with rust and a stain run below them, a dusty film settled in the furrows.
+  T['uranium_ion_exchange/acid'] = () => {
+    const r = rng(4041), H = field(W, W), R = field(W, W);
+    const brush = streakX(r, 2, 8), fine = streakX(r, 1, 4), wave = fbm(4042, W, W, [32, 16], [1, 0.5]), tone = fbm(4043, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (brush(x, y) - 0.5) * 0.45 + (fine(x, y) - 0.5) * 0.2 + wave(x, y) * 0.3);
+    const sag = [[20, 18, 1.5, 9], [49, 40, 1.1, 7]];
+    for (const [sx, sy, hw, len] of sag) for (let t = 0; t < len; t++) { const w = hw * (0.75 + 0.25 * t / len); for (let j = -3; j <= 3; j++) { const q = Math.abs(j + 0.5) / w; if (q < 1) H.add(sx + j, sy + t, (1 - q * q) * (0.4 + 0.5 * t / len)); } dab(H, sx, sy + len, hw * 1.1, 0.7); }
+    const fl = [[44, 10, 2.2], [9, 44, 1.5], [30, 56, 1]];
+    for (const [cx, cy, s] of fl) { dab(R, cx, cy, s * 2.2, 0.5); smear(R, cx, cy + s, 5 + r() * 8, 0.6 + s * 0.4, 0.8, r); }
+    const chip = chips(fl, 4044);
+    return bake(H, (x, y) => {
+      let c = shade([196, 112, 40], 1 + tone(x, y) * 0.1 + (brush(x, y) - 0.5) * 0.06);
+      const k = chip(x, y);
+      if (k === 2) c = mix([128, 130, 132], [138, 140, 140], tone(x, y) + 0.5); else if (k === 1) c = mix(c, [120, 90, 70], 0.55);
+      const rust = R.at(x, y);
+      if (rust > 0.05 && k !== 2) c = mix(c, [128, 70, 36], Math.min(0.6, rust));
+      return c;
+    }, 0.8, { cavity: 0.15, gloss: 0.12 });
+  };
 
   const MAT = {
     vc: { tex: 'vitrification_melter/casing', P: 16 }, melt: { tex: 'vitrification_melter/melt', P: 16 },
@@ -134,6 +258,11 @@
     paint, ids: Object.keys(BUILDS),
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, BUILDS[id].cat, id, BUILDS[id].java),
+    exportAll(root, ids) {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, BUILDS[id].cat, id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) { return PCART.realize(root, melter().merge(ionExchange(), 20, 0, 0, 'i_'), 'vit_preview'); },
   };
 })();

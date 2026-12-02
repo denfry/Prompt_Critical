@@ -22,13 +22,162 @@
   const TEX = 'utilities/';
   const T = {};
 
-  T.cryo_white = () => { const im = img(32, 32), r = grain(im, [226, 228, 226], 12101, 2, 3, 8); for (let x = 0; x < 32; x += 16) for (let y = 0; y < 32; y++) put(im, x, y, [200, 202, 200]); return im; };
-  T.fill = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, (x + (y >> 1)) % 4 === 0 ? [210, 214, 210] : [70, 84, 80]); return im; };
-  T.water = () => { const im = img(32, 32), r = rng(12111); for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add(mix([60, 104, 120], [110, 150, 160], (Math.sin(x * 0.6 + y * 0.2) + 1) / 2), (r() - 0.5) * 6)); return im; };
-  T.gypsum = () => { const im = img(32, 32), r = grain(im, [196, 192, 180], 12121, 4, 5, 8); for (let k = 0; k < 6; k++) { const x = Math.floor(r() * 32); for (let y = 0; y < 32; y++) if (r() < 0.6) put(im, x, y, add(get(im, x, y), -12)); } return im; };
-  T.red_white = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, Math.floor(y / 8) ? [230, 230, 226] : [196, 40, 32]); return im; };
-  T.display = () => { const im = img(16, 16), r = rng(12131); rect(im, 0, 0, 16, 16, [14, 22, 30]); for (let y = 3; y < 14; y += 3) for (let x = 2; x < 4 + Math.floor(r() * 10); x++) put(im, x, y, [120, 200, 255]); return im; };
-  T.hv_sign = () => { const im = img(16, 16); rect(im, 0, 0, 16, 16, [236, 236, 230]); for (let y = 2; y < 14; y++) for (let x = 8 - (y - 2) * 0.5; x <= 8 + (y - 2) * 0.5; x++) put(im, x, y, [240, 200, 30]); for (const [x, y] of [[8, 5], [7, 6], [7, 7], [8, 8], [9, 8], [8, 9], [8, 10], [7, 11]]) put(im, x, y, [20, 20, 20]); return im; };
+  const { wrap, smooth, fbm, field, bake } = PCART.relief;
+  const TAU = Math.PI * 2;
+  // Coverage of a shape by 3x3 supersampling, for the printed marks of the signs and the screen.
+  const cover = (inside, x, y) => { let n = 0; for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) n += inside(x + (i + 0.5) / 3, y + (j + 0.5) / 3) ? 1 : 0; return n / 9; };
+  // Rain and process-water runs: starting points on a line, a streak of given length falling down (+y) and fading.
+  function runs(W, seed, starts, len, wid, out) {
+    const r = rng(seed);
+    for (const [sx, sy] of starts) {
+      const l = len[0] + r() * (len[1] - len[0]), w = wid[0] + r() * (wid[1] - wid[0]), ph = r() * TAU;
+      for (let t = 0; t < l; t++) for (let j = -Math.ceil(w); j <= Math.ceil(w); j++) {
+        const f = (1 - t / l) * Math.max(0, 1 - Math.abs(j) / (w + 0.5)), i = wrap(sy + t, W) * W + wrap(sx + j + Math.round(Math.sin(t * 0.3 + ph) * 0.6), W);
+        out[i] = Math.max(out[i], f);
+      }
+    }
+  }
+
+  // White painted shell of the cryogenic tank: orange-peel gloss paint over rolled plate, courses of plate with
+  // staggered butt welds (raised bead with ripples, dust in the toe), rust weeping from the beads.
+  T.cryo_white = () => {
+    const W = 64, H = field(W, W), r = rng(12101), peel = fbm(12102, W, W, [16, 8, 4, 2], [0.5, 0.35, 0.25, 0.18]), mott = fbm(12103, W, W, [32, 16, 8], [1, 0.6, 0.3]);
+    const row = []; for (let y = 0; y < W; y++) row.push(r() - 0.5);
+    const bead = new Float32Array(W * W), rust = new Float32Array(W * W), starts = [];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const seg = 0, dv = Math.min(Math.abs(x - seg), W - Math.abs(x - seg)), dh = Math.min(Math.min(y, W - y), Math.abs(y - 32));
+      const d = Math.min(dv, dh), rip = 1 + 0.2 * mott(x, y) + 0.12 * Math.sin((dv < dh ? y : x) * 0.8 + mott(x, y) * 5);
+      const b = Math.exp(-(d * d) / (2 * 1.2 * 1.2)) * rip;
+      bead[y * W + x] = b;
+      H.set(x, y, peel(x, y) + (row[(y + 1) % W] + row[y] + row[(y + W - 1) % W]) / 3 * 0.3 + b * 1.5);
+    }
+    for (let i = 0; i < 9; i++) starts.push([Math.floor(r() * W), r() < 0.5 ? 33 : 1]);
+    runs(W, 12104, starts, [8, 20], [0.4, 0.9], rust);
+    return bake(H, (x, y) => {
+      const b = bead[y * W + x], m = mott(x, y);
+      let c = [226 + m * 5, 228 + m * 4, 226 + m * 6];
+      c = mix(c, [186, 188, 184], Math.min(1, b * 0.7));
+      return mix(c, [188, 140, 106], Math.min(0.65, rust[y * W + x] * 0.7));
+    }, 0.9, { gloss: 0.2, cavity: 0.08 });
+  };
+
+  // Corrugated PVC film fill of a cooling tower cell: the sheets seen edge on, the flutes zigzagging in chevrons,
+  // dark voids between sheets, a thin film of algae in the flutes and lime scale on the sheet edges.
+  T.fill = () => {
+    const W = 32, H = field(W, W), alg = fbm(12112, W, W, [16, 8, 4], [1, 0.7, 0.4]), tri = (x) => Math.abs(((x % 16) + 16) % 16 - 8) / 8;
+    const edge = new Float32Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const yy = y - Math.round(tri(x) * 2 - 1 + alg(x, y) * 1.6), l = ((yy % 4) + 4) % 4;
+      const h = l === 0 ? 1.6 : l === 1 ? 0.5 : l === 2 ? -0.8 : -1.4;
+      edge[y * W + x] = l === 0 ? 1 : l === 1 ? 0.4 : 0;
+      H.set(x, y, h + alg(x, y) * 0.25);
+    }
+    return bake(H, (x, y) => {
+      const e = edge[y * W + x], g = Math.max(0, alg(x, y) + 0.1);
+      const sh = 0.8 + 0.2 * Math.sin(Math.floor((y + 2) / 4) * 2.7 + alg(x, y) * 3), c = mix([84, 104, 96], [236 * sh, 232 * sh, 222 * sh], e);
+      return mix(c, [60, 84, 56], Math.min(0.5, g * 0.8) * (1 - e));
+    }, 0.9, { cavity: 0.2 });
+  };
+
+  // Water in the clarifier and sump: dull blue-green with a sky-grey sheen, low wind ripples running across and the
+  // longer swell; the sun catches the slopes facing the light.
+  T.water = () => {
+    const W = 64, H = field(W, W), swell = fbm(12112, W, W, [32, 16, 8], [1, 0.7, 0.35]), rip = fbm(12113, W, W, [8, 4], [0.6, 0.45]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, swell(x, y) * 0.9 + Math.sin((x * 3 + y + rip(x, y) * 14) * TAU / 32) * 0.28 + rip(x, y) * 0.5);
+    return bake(H, (x, y) => mix([72, 124, 140], [122, 170, 182], Math.max(0, Math.min(1, 0.5 + swell(x, y) * 0.55))), 0.9, { gloss: 0.55, cavity: 0.05 });
+  };
+
+  // Fibreglass (FRP) tank wall of the FGD absorber: grey-beige gelcoat, mat texture showing through as a faint
+  // weave, a lap joint across the middle, white gypsum scale running down from the joints.
+  T.gypsum = () => {
+    const W = 64, H = field(W, W), r = rng(12121), gel = fbm(12122, W, W, [16, 8, 4, 2], [0.6, 0.45, 0.3, 0.2]), mott = fbm(12123, W, W, [32, 16], [1, 0.6]);
+    const scale = new Float32Array(W * W), starts = [];
+    for (let i = 0; i < 16; i++) starts.push([Math.floor(r() * W), 33 + Math.floor(r() * 3)]);
+    for (let i = 0; i < 8; i++) starts.push([Math.floor(r() * W), 1 + Math.floor(r() * 3)]);
+    runs(W, 12124, starts, [10, 30], [0.7, 2], scale);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dj = Math.min(Math.abs(y - 32), Math.min(y, W - y)), lap = dj < 3 ? (dj < 1.5 ? 0.6 : 0.3) * (1 - dj / 3) * (0.7 + 0.3 * mott(x, y)) : 0;
+      H.set(x, y, gel(x, y) + Math.sin(x * TAU / 4) * Math.sin(y * TAU / 4) * 0.08 + lap + scale[y * W + x] * 0.35);
+    }
+    return bake(H, (x, y) => {
+      const s = scale[y * W + x], m = mott(x, y);
+      return mix([190 + m * 10, 186 + m * 9, 170 + m * 10], [230, 227, 214], Math.min(1, s * 1.3));
+    }, 0.9, { gloss: 0.15, cavity: 0.1 });
+  };
+
+  // Obstruction marking bands of the flare stack: a red band over a white one, gloss alkyd paint on rolled plate with
+  // a weld bead in the middle of each band, chalking on the red, dirt and rust running down from the beads.
+  T.red_white = () => {
+    const W = 64, H = field(W, W), r = rng(12141), peel = fbm(12142, W, W, [16, 8, 4, 2], [0.4, 0.3, 0.2, 0.15]), mott = fbm(12143, W, W, [32, 16], [1, 0.6]);
+    const bead = new Float32Array(W * W), dirt = new Float32Array(W * W), starts = [];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dd = Math.min(Math.abs(y - 16), Math.abs(y - 48)), b = Math.exp(-(dd * dd) / (2 * 1.2 * 1.2)) * (0.85 + 0.2 * mott(x, y) + 0.1 * Math.sin(x * 0.7 + mott(x, y) * 6));
+      bead[y * W + x] = b; H.set(x, y, peel(x, y) + b * 1.1);
+    }
+    for (let i = 0; i < 12; i++) starts.push([Math.floor(r() * W), 17 + (r() < 0.5 ? 0 : 32)]);
+    for (let i = 0; i < 8; i++) starts.push([Math.floor(r() * W), 33 + Math.floor(r() * 4)]);
+    runs(W, 12144, starts, [8, 22], [0.4, 1.1], dirt);
+    return bake(H, (x, y) => {
+      const red = y < 32, m = mott(x, y), b = bead[y * W + x], d = dirt[y * W + x];
+      if (red) { let c = mix([196, 40, 32], [214, 82, 66], Math.max(0, m) * 0.5); c = mix(c, [150, 28, 24], Math.min(1, b * 0.5)); return mix(c, [120, 52, 36], d * 0.5); }
+      let c = mix([232, 232, 226], [214, 214, 206], Math.max(0, m)); c = mix(c, [190, 188, 180], Math.min(1, b * 0.6));
+      return mix(c, [176, 134, 100], d * 0.55);
+    }, 0.9, { gloss: 0.3, cavity: 0.08 });
+  };
+
+  // 3x5 dot-matrix glyphs of the CEMS analyser readout (S O N X and the digits).
+  const GLYPH = { S: '111100111001111', O: '111101101101111', N: '111101101101101', X: '101101010101101', '.': '000000000000010',
+    0: '111101101101111', 1: '010110010010111', 2: '111001111100111', 3: '111001111001111', 4: '101101111001001', 5: '111100111001111', 6: '111100111101111', 7: '111001001001001', 8: '111101111101111', 9: '111101111001111' };
+  // Gas analyser display behind a glass window: black-blue LCD with a lit cyan readout, cells 2 px wide and 3 high
+  // (the face is 8 x 4 units and the square texture is stretched on it), a thin bezel, a faint reflection.
+  T.display = () => {
+    const W = 64, im = img(W, W), on = new Float32Array(W * W);
+    const rows = [['SO2', '5.4'], ['NOX', '38'], ['O2', '3.1']];
+    rows.forEach(([lab, val], ri) => {
+      const y0 = 4 + ri * 18, put5 = (ch, cx, hi) => { const g = GLYPH[ch]; for (let gy = 0; gy < 5; gy++) for (let gx = 0; gx < 3; gx++) if (g[gy * 3 + gx] === '1') for (let j = 0; j < 3; j++) for (let i = 0; i < 2; i++) on[(y0 + gy * 3 + j) * W + cx + gx * 2 + i] = hi ? 1 : 0.8; };
+      [...lab].forEach((c, i) => put5(c, 4 + i * 8, false));
+      [...val].forEach((c, i) => put5(c, 30 + i * 8, true));
+    });
+    for (let x = 4; x < 60; x++) { const hgt = Math.round(3 + 2 * Math.sin(x * 0.35) + (x > 40 ? 1 : 0)); for (let j = 0; j < hgt; j++) on[(59 - j) * W + x] = 0.55; }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const edge = Math.min(x, y, W - 1 - x, W - 1 - y), refl = Math.max(0, 1 - (x + y) / 70) * 0.06;
+      let c = mix([8, 16, 24], [14, 26, 38], (y / W) * 0.6);
+      if (edge < 1) c = [36, 40, 42]; else if (edge < 2) c = [20, 24, 28];
+      c = add(c, refl * 255 * (edge < 2 ? 0.3 : 1));
+      const g = on[y * W + x];
+      if (g > 0) c = mix(c, [150 + 60 * g, 225, 255], g);
+      else { let nb = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) nb = Math.max(nb, on[wrap(y + j, W) * W + wrap(x + i, W)]); if (nb > 0 && edge >= 2) c = mix(c, [40, 100, 140], 0.35 * nb); }
+      put(im, x, y, c);
+    }
+    return im;
+  };
+
+  // ISO 7010 high voltage warning on an enamelled steel plate: white ground, black-bordered yellow triangle with the
+  // black lightning bolt, a raised printed edge, four screws with rust running from them, chips at the corners.
+  T.hv_sign = () => {
+    const W = 64, H = field(W, W), r = rng(12151), rust = new Float32Array(W * W), tri = (x, y, ins) => y > 8 + ins * 1.7 && y < 58 - ins && Math.abs(x - 32) < (y - 8) * 0.5 - ins * 1.12;
+    const bolt = [[36, 24], [25, 38], [32, 38], [27, 50], [40, 33], [33, 33], [38, 24]];
+    const inPoly = (x, y) => { let c = false; for (let i = 0, j = bolt.length - 1; i < bolt.length; j = i++) { const [xi, yi] = bolt[i], [xj, yj] = bolt[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
+    const screws = [[4, 4], [59, 4], [4, 59], [59, 59]];
+    runs(W, 12152, screws.map(([x, y]) => [x, y + 2]), [6, 12], [0.4, 0.8], rust);
+    const peel = fbm(12153, W, W, [16, 8, 4], [0.3, 0.2, 0.12]);
+    const cov = (fn) => { const a = new Float32Array(W * W); for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) a[y * W + x] = cover(fn, x, y); return a; };
+    const ycov = cov((x, y) => tri(x, y, 0) && !tri(x, y, 3)), inner = cov((x, y) => tri(x, y, 3)), bcov = cov(inPoly);
+    const chip = []; for (const [cx, cy] of [[0, 0], [63, 0], [0, 63], [63, 63]]) chip.push([cx, cy, 2 + r() * 2]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = y * W + x, e = Math.min(x, y, W - 1 - x, W - 1 - y);
+      H.set(x, y, peel(x, y) + (e < 2 ? 0.6 : 0) + (ycov[k] + bcov[k]) * 0.35);
+    }
+    return bake(H, (x, y) => {
+      const k = y * W + x;
+      let c = mix([238, 238, 232], [226, 226, 218], Math.max(0, peel(x, y) + 0.2));
+      c = mix(c, [244, 200, 24], inner[k]);
+      c = mix(c, [18, 18, 18], Math.max(ycov[k], bcov[k]));
+      for (const [sx, sy] of screws) { const d = Math.hypot(x - sx, y - sy); if (d < 2.2) c = mix(c, d < 1 ? [60, 60, 62] : [150, 150, 150], 0.9); }
+      for (const [cx, cy, cr] of chip) if (Math.hypot(x - cx, y - cy) < cr) c = mix(c, [86, 70, 62], 0.8);
+      return mix(c, [160, 112, 82], Math.min(0.6, rust[k] * 0.7));
+    }, 0.9, { gloss: 0.25, cavity: 0.1 });
+  };
 
   const MAT = Object.assign({}, PLANT.MAT, {
     cwhite: { tex: TEX + 'cryo_white', P: 16 }, fill: { tex: TEX + 'fill', P: 8 }, wat: { tex: TEX + 'water', P: 16 },

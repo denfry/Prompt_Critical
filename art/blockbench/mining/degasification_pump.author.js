@@ -20,49 +20,139 @@
   const TEX_REL = PCART.ASSETS + '/textures/block/degasification_pump';
   const T = {};
 
-  // Casing paint: dark green machine enamel, worn at the edges, water stains below the separator.
-  T.casing = () => {
-    const im = img(32, 32), r = grain(im, [58, 84, 64], 1601, 3, 5, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const i = (y * 32 + x) * 4, c = [im.d[i], im.d[i + 1], im.d[i + 2]];
-      put(im, x, y, r() < 0.02 ? [118, 118, 112] : mix(c, [40, 42, 40], Math.max(0, (y - 22) / 10) * 0.3));
-    }
-    return im;
-  };
-  // Gas pipework, yellow as gas lines are marked, dulled by dust.
-  T.gas = () => {
-    const im = img(32, 32), r = grain(im, [196, 164, 44], 1611, 3, 5, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) if (r() < 0.12) put(im, x, y, add([150, 126, 40], (r() - 0.5) * 10));
-    return im;
-  };
-  // Concrete of the borehole collar.
-  T.concrete = () => {
-    const im = img(32, 32), r = grain(im, [140, 138, 132], 1621, 7, 8, 6);
-    for (let k = 0; k < 30; k++) put(im, Math.floor(r() * 32), Math.floor(r() * 32), [96, 94, 90]);
-    return im;
-  };
-  // Separator sight glass: water to two thirds with a meniscus line, gas above.
-  T.sight = () => {
-    const im = img(16, 16);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      put(im, x, y, y < 5 ? [170, 186, 190] : y === 5 ? [230, 240, 240] : mix([70, 110, 130], [40, 70, 90], y / 16));
-    }
-    return im;
-  };
-  // Vacuum gauge, -0.1..0 MPa: black scale on white, red sector below -0.08, needle at a working vacuum.
-  T.vacuum = () => {
-    const im = img(32, 32), r = rng(1631), C = 16;
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const d = Math.hypot(x + 0.5 - C, y + 0.5 - C);
-      put(im, x, y, d > 14.6 ? [60, 62, 64] : d > 13.6 ? [30, 30, 30] : add([228, 222, 204], (r() - 0.5) * 5));
-    }
-    const ray = (f, r0, r1, col) => {
-      const a = (225 - f * 270) * Math.PI / 180;
-      for (let s = r0; s <= r1; s += 0.35) put(im, C - 0.5 + s * Math.cos(a), C - 0.5 - s * Math.sin(a), col);
+  // Relief painters (art restyle): 4 px per model unit, height field + albedo, lit from the top left, baked in.
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
+  const W = 64;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  // Tileable rust or tar runs: a few sources, each a streak that fades downwards.
+  const runs = (seed, n, l0, l1, S) => {
+    const r = rng(seed), s = [];
+    for (let i = 0; i < n; i++) s.push({ x: r() * S, y: r() * S, l: l0 + r() * (l1 - l0), w: 0.7 + r() * 0.9 });
+    return (x, y) => {
+      let m = 0;
+      for (const q of s) {
+        let dx = Math.abs(x - q.x); if (dx > S / 2) dx = S - dx;
+        if (dx > q.w + 1) continue;
+        const dy = wrap(y - q.y, S); if (dy > q.l) continue;
+        m = Math.max(m, (1 - dx / (q.w + 1)) * (1 - dy / q.l));
+      }
+      return m;
     };
-    for (let k = 0; k <= 10; k++) ray(k / 10, k % 2 ? 12 : 10.8, 12.9, [40, 38, 36]);
-    for (let f = 0; f <= 0.2; f += 0.02) ray(f, 11.6, 12.9, [196, 34, 28]);
-    ray(0.45, 0, 10, [30, 28, 26]);
+  };
+  // Tileable 1-D profile along y (rolling marks, board tone).
+  const prof1 = (seed, S, cell) => { const n = PCART.vnoise(rng(seed), 1, S, cell); return (y) => n(0, wrap(y, S)); };
+
+  // Machine enamel on the cast iron casing: dark green with a faint orange peel, a few chips down to red-oxide
+  // primer and iron with rust bleeding below them, oil-dirty water stains running down from the joints.
+  T.casing = () => {
+    const H = field(W, W), peel = fbm(1602, W, W, [3, 6], [0.5, 0.4]), stain = fbm(1603, W, W, [24], [1]), chips = cells(W, W, 7, 1604), r = rng(1601);
+    const bleed = runs(1605, 5, 8, 20, W), cs = [];
+    const cr = rng(1606); for (let i = 0; i < 4; i++) cs.push({ x: cr() * W, y: cr() * W, s: 1.6 + cr() * 1.4 });
+    const chip = (x, y) => { let m = 0; for (const q of cs) { let dx = Math.abs(x - q.x), dy = Math.abs(y - q.y); if (dx > W / 2) dx = W - dx; if (dy > W / 2) dy = W - dy; const d = Math.hypot(dx, dy * 1.3) + (chips(x, y).d - 4) * 0.12; m = Math.max(m, 1 - d / q.s); } return m; };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y) * 0.22 - (chip(x, y) > 0 ? 0.9 : 0));
+    return bake(H, (x, y) => {
+      const ch = chip(x, y);
+      let col = mix([54, 82, 62], [66, 94, 72], stain(x, y));
+      if (ch > 0.45) col = mix([112, 62, 46], [92, 90, 86], smooth(0.45, 0.9, ch));
+      else if (ch > 0) col = shade(col, 0.8);
+      const b = bleed(x, y);
+      if (b > 0.12) col = mix(col, [128, 70, 38], b * 0.6);
+      return shade(col, 1 + (r() - 0.5) * 0.03);
+    }, 1.0, { cavity: 0.15, gloss: 0.12 });
+  };
+
+  // Gas pipework, yellow as gas lines are marked (GOST 14202): enamel dulled by dust, scuffed at the supports down to
+  // primer, a rust bloom where the paint was knocked off.
+  T.gas = () => {
+    const H = field(W, W), peel = fbm(1612, W, W, [3, 6], [0.5, 0.4]), dust = fbm(1613, W, W, [14], [1]), r = rng(1611);
+    const sc = runs(1615, 6, 3, 9, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, peel(x, y) * 0.2 - (sc(x, y) > 0.35 ? 0.7 : 0));
+    return bake(H, (x, y) => {
+      let col = mix([206, 170, 46], [172, 144, 52], clamp(dust(x, y) * 1.2, 0, 1));
+      const s = sc(x, y);
+      if (s > 0.35) col = mix([118, 76, 52], [138, 84, 44], s);
+      return shade(col, 1 + (r() - 0.5) * 0.03);
+    }, 1.0, { cavity: 0.12, gloss: 0.1 });
+  };
+
+  // Concrete of the borehole collar: cast against 25 cm boards (a fin at each joint), a cone tie hole, blowholes
+  // where air was trapped, fine sand and the odd aggregate stone at the surface.
+  T.concrete = () => {
+    const H = field(W, W), tone = fbm(1622, W, W, [16, 5], [1, 0.5]), agg = cells(W, W, 26, 1623), pores = cells(W, W, 38, 1624), r = rng(1621);
+    const grainF = fbm(1625, W, W, [3], [1]);
+    const bt = (y) => ((y % 16) + 16) % 16;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const a = agg(x, y), p = pores(x, y);
+      let h = (bt(y) === 0 ? 0.3 : bt(y) === 15 ? -0.2 : 0) + tone(x, y) * 0.5;
+      if (a.site.v > 0.75 && a.d < 2.2) h += 0.9 * (1 - a.d / 2.2);
+      if (p.site.u > 0.88 && p.d < 1.4) h -= 1.0;
+      if (Math.hypot(x - 16, y - 32) < 3.2) h -= 2.2;
+      H.set(x, y, h);
+    }
+    return bake(H, (x, y) => {
+      const a = agg(x, y), tx = Math.hypot(x - 16, y - 32);
+      let col = mix([148, 146, 140], [128, 126, 120], smooth(-0.3, 0.3, tone(x, y)));
+      col = shade(col, 0.97 + grainF(x, y) * 0.06);
+      if (a.site.v > 0.75 && a.d < 2.2) col = mix(col, [150, 134, 116], 0.5);
+      if (tx < 3.2) col = [50, 49, 47];
+      return shade(col, 1 + (r() - 0.5) * 0.03);
+    }, 0.9, { cavity: 0.35 });
+  };
+
+  // Separator sight glass (32 px, fixed UV): thick glass in a bezel, water to two thirds with a meniscus, gas above,
+  // a vertical reflection, a few bubbles and droplets on the inside of the glass.
+  T.sight = () => {
+    const S = 32, im = img(S, S), wv = fbm(1642, S, S, [6], [1]);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const edge = Math.min(x, y, S - 1 - x, S - 1 - y);
+      let col;
+      if (edge < 2) col = edge === 0 ? [40, 42, 42] : [88, 92, 90];
+      else if (y < 10) col = mix([176, 192, 194], [150, 168, 172], y / 10);
+      else if (y < 12) col = y === 10 ? [236, 244, 244] : [124, 164, 178];
+      else col = mix([76, 118, 138], [38, 66, 86], (y - 12) / 20);
+      if (edge >= 2) col = add(col, (wv(x, y) - 0.5) * 8);
+      if (edge >= 2 && x >= 5 && x <= 7) col = mix(col, [240, 246, 246], 0.22 * (1 - Math.abs(x - 6) / 2.5));
+      put(im, x, y, col);
+    }
+    for (const [bx, by] of [[14, 18], [20, 24], [11, 27], [23, 15]]) { put(im, bx, by, [150, 196, 214]); put(im, bx + 1, by + 1, [30, 56, 72]); }
+    for (const [bx, by] of [[18, 4], [10, 7]]) { put(im, bx, by, [226, 238, 240]); put(im, bx, by + 1, [110, 128, 134]); }
+    return im;
+  };
+
+  // Vacuum gauge, -0.1..0 MPa (64 px, fixed UV): chromed bezel, paper dial with ticks and a red sector below
+  // -0.08, a tapered needle with a counterweight tail and its shadow, a glare on the glass.
+  T.vacuum = () => {
+    const S = 64, im = img(S, S), C = 32, paper = fbm(1632, S, S, [8], [1]);
+    const segD = (px, py, ax, ay, bx, by) => { const dx = bx - ax, dy = by - ay, t = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0, 1); return Math.hypot(px - ax - t * dx, py - ay - t * dy); };
+    const ang = (f) => (225 - f * 270) * Math.PI / 180;
+    const na = ang(0.45), tipX = C + 20 * Math.cos(na), tipY = C - 20 * Math.sin(na), tailX = C - 6 * Math.cos(na), tailY = C + 6 * Math.sin(na);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const px = x + 0.5, py = y + 0.5, d = Math.hypot(px - C, py - C), a = Math.atan2(C - py, px - C);
+      let col;
+      if (d > 30.5) col = [50, 52, 54];
+      else if (d > 27.4) { const t = (d - 27.4) / 3.1, lit = Math.max(0, -Math.cos(a - 2.4)) * 0.5; col = mix(mix([188, 190, 188], [92, 94, 96], t), [236, 238, 236], lit * (1 - t)); }
+      else if (d > 26.6) col = [30, 30, 30];
+      else {
+        col = add([232, 226, 208], (paper(x, y) - 0.5) * 8);
+        const deg = ((a * 180 / Math.PI) + 360) % 360;
+        const f = (((225 - deg) % 360) + 360) % 360 / 270;
+        if (f <= 1.0) {
+          if (f <= 0.2 && d > 21 && d < 24.6) col = [200, 38, 30];
+          if (Math.abs(d - 24.6) < 0.55) col = [34, 32, 30];
+          for (let k = 0; k <= 20; k++) {
+            const major = k % 2 === 0, dd = Math.abs(f - k / 20) * Math.PI * 1.5 * d;
+            if (d > (major ? 19.6 : 21.8) && d < 24.6 && dd < (major ? 0.8 : 0.55)) col = [36, 34, 32];
+          }
+        }
+        if (segD(px - 0.9, py - 1.1, tailX, tailY, tipX, tipY) < 1.0) col = mix(col, [120, 114, 100], 0.55);
+        const tt = clamp(((px - tailX) * (tipX - tailX) + (py - tailY) * (tipY - tailY)) / (Math.pow(tipX - tailX, 2) + Math.pow(tipY - tailY, 2)), 0, 1);
+        if (segD(px, py, tailX, tailY, tipX, tipY) < 1.5 - tt * 1.1) col = [28, 26, 24];
+        if (d < 3) col = d < 1.2 ? [150, 150, 146] : [52, 52, 54];
+        const gl = Math.hypot(px - 18, py - 16);
+        if (gl < 12 && d > 6) col = mix(col, [255, 255, 255], 0.10 * (1 - gl / 12));
+      }
+      put(im, x, y, col);
+    }
     return im;
   };
 
@@ -176,7 +266,13 @@
   window.DGP = {
     paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
-    exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
+    ids: Object.keys(BUILDS),
+    // synchronous through PCART.realize/save at call time: the headless runner swaps in its own
+    exportAll: (root, ids) => {
+      const out = {};
+      for (const id of ids || Object.keys(BUILDS)) { PCART.realize(root, BUILDS[id].model(), id); out[id] = PCART.save(root, 'mining', id, BUILDS[id].java); }
+      return out;
+    },
     preview(root) {
       return PCART.realize(root, pump().merge(rotor(), 0, 0, 0, 'r_').merge(borehole(), 20, 0, 0, 'b_'), 'degasification_preview');
     },

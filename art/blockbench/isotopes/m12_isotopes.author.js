@@ -13,32 +13,191 @@
   const { P, lamp, cabinet, vessel, drum, flange, motor, gauge, ladder } = FUTK;
   const D = 'm12iso/', T = {};
 
-  T.heavy = () => { const im = img(32, 32), r = grain(im, [122, 120, 114], 40101, 5, 6, 8); for (let k = 0; k < 60; k++) put(im, r() * 32, r() * 32, r() < 0.5 ? [86, 84, 80] : [150, 146, 136]); return im; };
-  T.trefoil = () => {
-    const im = img(16, 16);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const dx = x + 0.5 - 8, dy = y + 0.5 - 8, d = Math.hypot(dx, dy), a = (Math.atan2(dy, dx) * 180 / Math.PI + 450) % 120;
-      put(im, x, y, d < 1.4 || (d > 2.2 && d < 6.2 && a > 30 && a < 90) ? [150, 40, 140] : [240, 210, 40]);
+  const { wrap, smooth, cells, fbm, field, bake, shade } = PCART.relief;
+  const { vnoise } = PCART;
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  // A round dent (v < 0) or boss on a height field.
+  const dab = (F, cx, cy, rad, v) => {
+    const R = Math.ceil(rad) + 1;
+    for (let y = Math.floor(cy) - R; y <= Math.floor(cy) + R; y++) for (let x = Math.floor(cx) - R; x <= Math.floor(cx) + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  };
+  // Rust or damp running down from (x, y): a soft mask (0..1) that narrows and fades over len px.
+  const run = (M, x, y, len, wid, v, r) => {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len), a = v * (1 - t / len);
+      for (let j = -Math.ceil(w); j <= Math.ceil(w); j++) { const q = 1 - Math.abs(j) / (w + 0.5); if (q > 0) M.add(x + j, y + t, a * q); }
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  };
+
+  // Heavy (baryte / magnetite) concrete of the cell walls, 64 px a metre: poured against plywood forms, so one form
+  // joint with a grout fin runs across the tile and the board grain is printed on the face, two tie-rod holes with
+  // rust running from them, bug holes, and sparse coarse aggregate showing through the skin (baryte pale, magnetite dark).
+  T.heavy = () => {
+    const W = 64, H = field(W, W), r = rng(40101), R = field(W, W), AG = field(W, W);
+    const skin = fbm(40102, W, W, [32, 16, 8, 4], [1.4, 0.9, 0.5, 0.25]), blot = fbm(40103, W, W, [32, 16], [1, 0.6]);
+    const gr = vnoise(rng(40104), W / 8, W, 4), sand = vnoise(r, W, W, 2);
+    const ag = cells(W, W, 26, 40105);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const c = ag(x, y), rad = 1.6 + c.site.u * 2.4;
+      let h = skin(x, y) * 1.2 + (gr(x / 8, y) - 0.5) * 0.7 + (sand(x, y) - 0.5) * 0.35;
+      if (c.site.v < 0.4 && c.d < rad - 0.4 + skin(x * 2, y * 2) * 0.5) { AG.set(x, y, c.site.u > 0.45 ? 1 : -1); h += 0.5 + c.site.u * 0.4; }
+      const d = Math.min(y, W - 1 - y); if (d < 2) h += (2 - d) * 0.55;
+      if (y === 22) h -= 0.8;
+      H.set(x, y, h);
+    }
+    for (const [cx, cy] of [[15.5, 37.5], [47.5, 37.5]]) { dab(H, cx, cy, 3.4, -2.6); run(R, Math.floor(cx), Math.floor(cy) + 2, 20, 2.6, 0.9, r); }
+    for (let i = 0; i < 12; i++) dab(H, r() * W, r() * W, 0.7 + r() * r() * 1.4, -1.0);
+    return bake(H, (x, y) => {
+      let c = mix([116, 114, 108], [130, 128, 120], clamp01(blot(x, y) * 0.6 + 0.5));
+      const a = AG.at(x, y); if (a > 0) c = mix(c, [152, 148, 138], 0.7); else if (a < 0) c = mix(c, [74, 72, 72], 0.7);
+      return mix(c, [98, 86, 76], clamp01(R.at(x, y)) * 0.7);
+    }, 0.7, { cavity: 0.25 });
+  };
+
+  // The radiation sign: a trefoil in magenta on yellow, 4x4 samples a pixel so the edges are clean.
+  const trefoil = (S) => {
+    const im = img(S, S), k = S / 16;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      let m = 0;
+      for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) {
+        const dx = x + (sx + 0.5) / 4 - S / 2, dy = y + (sy + 0.5) / 4 - S / 2, d = Math.hypot(dx, dy) / k, a = (Math.atan2(dy, dx) * 180 / Math.PI + 450) % 120;
+        if (d < 1.4 || (d > 2.2 && d < 6.2 && a > 30 && a < 90)) m++;
+      }
+      const edge = Math.min(x, y, S - 1 - x, S - 1 - y) < k * 0.5 ? 0.85 : 1;
+      put(im, x, y, shade(mix([240, 210, 40], [150, 40, 140], m / 16), edge));
     }
     return im;
   };
-  T.heavy_sign = () => { const im = T.heavy(), s = T.trefoil(); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const i = (y * 16 + x) * 4; put(im, 8 + x, 8 + y, [s.d[i], s.d[i + 1], s.d[i + 2]]); } return im; };
-  T.liner = () => { const im = img(16, 16), r = rng(40111); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, x % 8 === 0 || y % 8 === 0 ? [120, 124, 126] : add([176, 180, 182], (r() - 0.5) * 8)); return im; };
-  T.cherenkov = () => { const im = img(16, 16), r = rng(40112); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([60, 140, 255], Math.sin(x * 0.6 + y * 0.4) * 20 + (r() - 0.5) * 20)); return im; };
-  T.pool_water = () => { const im = img(16, 16), r = rng(40113); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([40, 90, 130], Math.sin(x * 0.6 + y * 0.4) * 8 + (r() - 0.5) * 8)); return im; };
+  T.trefoil = () => trefoil(64);
+  // Cell wall with the sign screwed on: concrete round a pressed steel plate, a screw in each corner, rust under them.
+  T.heavy_sign = () => {
+    const im = T.heavy(), s = trefoil(32), r = rng(40106);
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) { const i = (y * 32 + x) * 4; put(im, 16 + x, 16 + y, [s.d[i], s.d[i + 1], s.d[i + 2]]); }
+    for (const [x, y] of [[18, 18], [45, 18], [18, 45], [45, 45]]) { put(im, x, y, [96, 92, 84]); put(im, x + 1, y + 1, [70, 66, 60]); for (let t = 2; t < 4 + Math.floor(r() * 3); t++) put(im, x, y + t, [166, 112, 52]); }
+    return im;
+  };
+
+  // Stainless pool liner: 1 m sheets of 2 mm plate, a welded seam (rippled bead, heat-tint haze either side) at the
+  // tile edges, brushed along x from the mill, a few dents from tools and the faint bloom of dried pool water.
+  T.liner = () => {
+    const W = 64, H = field(W, W), r = rng(40111), brush = vnoise(r, W / 16, W, 1), fine = vnoise(r, W / 16, W, 3), bloom = fbm(40112, W, W, [16, 8], [1, 0.7]);
+    const tint = field(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = (brush(x / 16, y) - 0.5) * 0.45 + (fine(x / 16, y) - 0.5) * 0.3;
+      const dx = wrap(x + 2, W) - 2, dy = wrap(y + 2, W) - 2;
+      for (const [d, along] of [[dx, y], [dy, x]]) {
+        const a = Math.abs(d);
+        if (a < 2.2) h += (1 - a / 2.2) * 1.8 * (0.85 + 0.15 * Math.sin(along * 1.9));
+        if (a < 5) tint.add(x, y, (1 - a / 5) * 0.5);
+      }
+      H.set(x, y, h);
+    }
+    for (let i = 0; i < 5; i++) dab(H, r() * W, r() * W, 1.5 + r() * 2, -1.1);
+    return bake(H, (x, y) => {
+      let c = mix([156, 162, 164], [178, 184, 186], clamp01(bloom(x, y) * 0.8 + 0.5));
+      c = mix(c, [150, 148, 158], clamp01(tint.at(x, y)) * 0.5);
+      return mix(c, [190, 192, 188], clamp01(bloom(x * 2, y) - 0.25) * 0.25);
+    }, 0.9, { gloss: 0.25, cavity: 0.1 });
+  };
+
+  // Water lit from inside: caustic-like folds from two warped ridged fields; base is the bright tone.
+  const water = (seed, base, deep, amp, ridge) => () => {
+    const W = 64, a = fbm(seed, W, W, [32, 16, 8], [1.2, 0.7, 0.35]), b = fbm(seed + 1, W, W, [32, 16, 8], [1.2, 0.7, 0.35]), im = img(W, W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const u = Math.abs(Math.sin((a(x, y) * 3 + x / W * Math.PI * 2) * 2)), v = Math.abs(Math.sin((b(x, y) * 3 + y / W * Math.PI * 2) * 2));
+      const t = clamp01(Math.pow(1 - Math.min(u, v), ridge) * amp + (a(x, y) + 0.5) * 0.25);
+      put(im, x, y, mix(deep, base, t));
+    }
+    return im;
+  };
+  T.cherenkov = water(40113, [86, 170, 255], [30, 100, 245], 1.0, 3);
+  T.pool_water = water(40115, [58, 112, 150], [28, 74, 112], 0.8, 4);
+
+  // Tritium sign: a glass plate coated with phosphor, lit by the decay itself. The letters are the brightest, the
+  // glow spills a little onto the plate, white steel edge bars carry the frame. 64 x 32 px.
+  const strokes = { E: [[0, 0, 0, 1], [0, 0, 1, 0], [0, 0.5, 0.8, 0.5], [0, 1, 1, 1]], X: [[0, 0, 1, 1], [1, 0, 0, 1]], I: [[0.5, 0, 0.5, 1]], T: [[0, 0, 1, 0], [0.5, 0, 0.5, 1]] };
+  const dseg = (px, py, x0, y0, x1, y1) => { const dx = x1 - x0, dy = y1 - y0, t = clamp01(((px - x0) * dx + (py - y0) * dy) / (dx * dx + dy * dy)); return Math.hypot(px - x0 - t * dx, py - y0 - t * dy); };
   const tritium = (kind, on) => () => {
-    const im = img(16, 8), g = on ? [120, 255, 140] : [60, 110, 70], bg = on ? [30, 120, 50] : [26, 50, 30];
-    rect(im, 0, 0, 16, 8, bg);
-    if (kind === 'exit') for (const [x0, w] of [[2, 3], [6, 3], [10, 1], [12, 3]]) { for (let x = x0; x < x0 + w; x++) { put(im, x, 2, g); put(im, x, 5, g); } put(im, x0, 3, g); put(im, x0, 4, g); }
-    if (kind === 'arrow') { for (let x = 3; x < 12; x++) put(im, x, 4, g); for (let k = 0; k < 3; k++) { put(im, 11 - k, 4 - k, g); put(im, 11 - k, 4 + k, g); } }
-    for (let x = 0; x < 16; x++) { put(im, x, 0, [200, 200, 196]); put(im, x, 7, [200, 200, 196]); }
+    const W = 64, Hh = 32, im = img(W, Hh), segs = [];
+    if (kind === 'exit') [['E', 6], ['X', 19], ['I', 33], ['T', 41]].forEach(([ch, x0]) => { const w = ch === 'I' ? 3 : 11; for (const [a, b, c, d] of strokes[ch]) segs.push([x0 + a * w, 8 + b * 16, x0 + c * w, 8 + d * 16]); });
+    if (kind === 'arrow') segs.push([12, 16, 50, 16], [50, 16, 38, 6], [50, 16, 38, 26]);
+    const wob = vnoise(rng(40116), W, Hh, 8), phos = vnoise(rng(40117), W, Hh, 4), ph2 = vnoise(rng(40118), W, Hh, 2);
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+      let d = 99; for (const s of segs) d = Math.min(d, dseg(x + 0.5, y + 0.5, ...s));
+      const core = 1 - smooth(1.2, 2.0, d), halo = Math.exp(-d / 3.5);
+      const vig = 1 - 0.25 * (Math.pow(Math.abs(x - 31.5) / 32, 3) + Math.pow(Math.abs(y - 15.5) / 16, 3));
+      let c;
+      if (on) { c = mix([30, 120, 50], [48, 150, 70], halo * 0.6); c = mix(c, [130, 255, 150], core); c = shade(c, vig * (0.9 + (wob(x, y) - 0.5) * 0.3 + (phos(x, y) - 0.5) * 0.16 + (ph2(x, y) - 0.5) * 0.08)); }
+      else { c = mix([26, 50, 30], [34, 64, 38], halo * 0.5); c = mix(c, [64, 114, 74], core); c = shade(c, vig * (0.95 + (wob(x, y) - 0.5) * 0.1)); }
+      const bar = y < 4 ? y : y > 27 ? 31 - y : 9;
+      if (bar < 4) c = shade([204, 206, 202], (bar === 0 ? 1.08 : bar === 3 ? 0.78 : 1) * (0.95 + (wob(x * 2, y) - 0.5) * 0.12));
+      put(im, x, y, c.map((v) => Math.max(0, Math.min(255, Math.round(v)))));
+    }
     return im;
   };
   T.tritium_exit = tritium('exit', true); T.tritium_arrow = tritium('arrow', true); T.tritium_blank = tritium('blank', true); T.tritium_dim = tritium('exit', false);
-  T.silicon = () => { const im = img(16, 16), r = rng(40121); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([112, 118, 128], (x % 5 === 0 ? 30 : 0) + (r() - 0.5) * 10)); return im; };
-  T.rtg_fins = () => { const im = img(16, 16); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, x % 2 ? [180, 184, 188] : [110, 114, 118]); return im; };
-  T.yellow_case = FUTK.enamel([232, 194, 40], 40131, 1);
-  T.lead = () => { const im = img(16, 16); grain(im, [96, 100, 108], 40132, 3, 5, 8); return im; };
+
+  // Float-zone silicon ingot, ground to a cylinder: dull blue-grey with fine grinding bands round the circumference,
+  // a soft reflection on the lit side, a few chips where the saw left the edge. 64 px.
+  T.silicon = () => {
+    const W = 64, H = field(W, W), r = rng(40121), band = vnoise(r, W / 16, W, 1.5), slow = fbm(40122, W, W, [32, 16], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (band(x / 16, y) - 0.5) * 0.6 + slow(x, y) * 0.5);
+    for (let i = 0; i < 4; i++) dab(H, r() * W, r() * W, 0.8 + r() * 1.2, -1.4);
+    return bake(H, (x, y) => mix([98, 106, 118], [128, 134, 146], clamp01(slow(x, y) * 0.9 + 0.5)), 0.8, { gloss: 0.3, cavity: 0.1 });
+  };
+
+  // Heat-sink fins of the RTG, 32 px = 8 units: eight cast aluminium ribs with rounded crowns lit from the left,
+  // shadowed gaps between, a drift of heat tint, pale oxide in the gaps. Rib pitch one unit.
+  T.rtg_fins = () => {
+    const W = 32, H = field(W, W), r = rng(40125), heat = fbm(40126, W, W, [16, 8], [1, 0.6]), ox = vnoise(r, W, W, 4);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, Math.sin(Math.PI * ((x % 4 + 0.5) / 4)) * 2.2 + heat(x, y) * 0.3);
+    return bake(H, (x, y) => {
+      const hot = clamp01(0.15 + heat(x, y) * 0.5), g = x % 4 === 0 || x % 4 === 3;
+      return mix(mix([206, 210, 214], [178, 178, 178], hot), [214, 216, 212], g ? ox(x, y) * 0.3 : 0);
+    }, 1.0, { cavity: 0.35 });
+  };
+
+  // Painted steel transport case (type A source container): industrial yellow alkyd over primer, brushed sheen,
+  // scuffs where it was dragged, chips that show primer and bare steel with rust bleeding from them, dirt running
+  // down from the lid seam. 64 px.
+  T.yellow_case = () => {
+    const W = 64, H = field(W, W), r = rng(40131), peel = fbm(40132, W, W, [32, 16, 8], [1, 0.6, 0.3]), brush = vnoise(r, W / 8, W, 2);
+    const S = field(W, W), RU = field(W, W), DI = field(W, W), chip = [];
+    for (let i = 0; i < 4; i++) chip.push([r() * W, r() * W, 0.8 + r() * 1.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, (brush(x / 8, y) - 0.5) * 0.25 + peel(x, y) * 0.5);
+    for (const [cx, cy, s] of chip) {
+      for (let y = Math.floor(cy - s * 2); y < cy + s * 2; y++) for (let x = Math.floor(cx - s * 2); x < cx + s * 2; x++) {
+        const d = Math.hypot(x + 0.5 - cx, (y + 0.5 - cy) * 1.2) / s + peel(x, y) * 0.8;
+        if (d < 1) { S.set(x, y, 2); H.add(x, y, -1.1); } else if (d < 1.4 && S.at(x, y) < 1) { S.set(x, y, 1); H.add(x, y, -0.5); }
+      }
+      run(RU, Math.floor(cx), Math.floor(cy) + 1, 7 + r() * 9, 1.3, 0.8, r);
+    }
+    for (let i = 0; i < 4; i++) { const x = r() * W, y = r() * W, l = 6 + r() * 10; for (let t = 0; t < l; t++) S.set(x + t, y + t * 0.15, Math.max(S.at(x + t, y + t * 0.15), 0.5)); }
+    run(DI, 6, 4, 22, 2.4, 0.5, r); run(DI, 36, 2, 18, 2.2, 0.45, r);
+    return bake(H, (x, y) => {
+      const s = S.at(x, y);
+      if (s >= 2) return mix([150, 150, 148], [120, 120, 118], peel(x, y) + 0.5);
+      if (s >= 1) return mix([170, 158, 124], [140, 108, 70], clamp01(RU.at(x, y)));
+      let c = mix([228, 190, 36], [238, 200, 48], clamp01(peel(x, y) + 0.5));
+      if (s > 0) c = mix(c, [214, 178, 46], 0.5);
+      c = mix(c, [150, 80, 40], clamp01(RU.at(x, y)) * 0.6);
+      return mix(c, [150, 126, 62], clamp01(DI.at(x, y)) * 0.55);
+    }, 0.8, { gloss: 0.25, cavity: 0.15 });
+  };
+
+  // Lead shield of the type B container: cast and turned, soft and dull grey, patches of pale oxide bloom, hammer
+  // dents and tool scratches. 64 px.
+  T.lead = () => {
+    const W = 64, H = field(W, W), r = rng(40132), ox = fbm(40133, W, W, [32, 16, 8], [1.3, 0.8, 0.4]), cast = fbm(40134, W, W, [16, 8, 4], [1, 0.6, 0.3]), turn = vnoise(r, W / 16, W, 2);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, cast(x, y) * 0.9 + (turn(x / 16, y) - 0.5) * 0.3);
+    for (let i = 0; i < 4; i++) dab(H, r() * W, r() * W, 2 + r() * 3, -1.0);
+    for (let i = 0; i < 5; i++) { const x = r() * W, y = r() * W, a = r() * Math.PI, l = 6 + r() * 14; for (let t = 0; t < l; t++) H.add(x + Math.cos(a) * t, y + Math.sin(a) * t, -0.55); }
+    return bake(H, (x, y) => mix(mix([84, 88, 98], [108, 112, 120], clamp01(cast(x, y) * 0.8 + 0.5)), [136, 140, 140], clamp01(ox(x, y) * 1.2 - 0.2) * 0.6), 0.8, { cavity: 0.35 });
+  };
 
   const MATX = {
     heavy: { tex: D + 'heavy', P: 16 }, hsign: { tex: D + 'heavy_sign', P: 16 }, liner: { tex: D + 'liner', P: 16 }, cher: { tex: D + 'cherenkov', P: 16 },

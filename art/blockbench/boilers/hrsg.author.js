@@ -21,31 +21,152 @@
 // outlet hood rises into the stack, which has its damper band and a railed platform.
 (function () {
   const path = require('path');
-  const { rng, img, put, get, add, mix, grain, writePng } = PCART;
+  const { rng, mix, writePng } = PCART;
+  const { wrap, smooth, fbm, field, bake, shade } = PCART.relief;
   const T = {};
 
-  // Casing: blue-grey panels between ribs every half block, grime along the bottom of each panel.
-  T['hrsg/casing'] = () => {
-    const im = img(32, 32), r = grain(im, [100, 112, 124], 3701, 3, 5, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      let c = get(im, x, y);
-      if (x % 16 === 0) c = add(c, 18); else if (x % 16 === 15) c = add(c, -20);
-      c = mix(c, [70, 72, 74], Math.max(0, (y % 16 - 10) / 6) * 0.25);
-      put(im, x, y, c);
+  // Runs down a wall (+y): from each source [x, y, length, width, strength] a trickle wanders a little, narrows and
+  // fades. The mask wraps, so a run that leaves the bottom of the tile carries on into the block below.
+  function runs(W, src, seed) {
+    const m = new Float32Array(W * W), r = rng(seed);
+    for (const [x0, y0, len, w0, k] of src) {
+      let x = x0;
+      for (let t = 0; t < len; t++) {
+        const f = 1 - t / len, w = w0 * (0.35 + 0.65 * f);
+        for (let i = -Math.ceil(w); i <= Math.ceil(w); i++) {
+          const a = Math.max(0, 1 - Math.abs(i) / (w + 1)) ** 1.5 * f * k, j = wrap(y0 + t, W) * W + wrap(Math.round(x + i), W);
+          m[j] = Math.max(m[j], a);
+        }
+        if (r() < 0.12) x += r() < 0.5 ? -0.5 : 0.5;
+      }
     }
-    return im;
+    return (x, y) => m[wrap(y, W) * W + wrap(x, W)];
+  }
+  // Paint chips: small irregular flakes knocked off down to the primer, rusting in the middle; drawn out sideways
+  // (sq > 1) where something scraped along the surface.
+  function chips(W, n, seed, rmin, rmax) {
+    const r = rng(seed), out = [], edge = fbm(seed + 1, W, W, [4, 2], [1, 0.6]);
+    for (let i = 0; i < n; i++) out.push([r() * W, r() * W, rmin + r() * (rmax - rmin), 1.5 + r() * 1.5]);
+    return {
+      list: out,
+      at(x, y) {
+        for (const [cx, cy, cr, sq] of out) {
+          let dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+          dx -= W * Math.round(dx / W); dy -= W * Math.round(dy / W);
+          const e = Math.hypot(dx, dy * sq) + edge(x, y) * 2.5;
+          if (e < cr) return 1 - e / cr;
+        }
+        return 0;
+      },
+    };
+  }
+
+  // Casing, 64 px a block: 6 mm plate seal-welded on the panel line and painted blue-grey. A vertical butt weld every
+  // block (the panel plates are a block wide), its rippled bead under the paint and the plate drawn in beside it by
+  // the weld shrinkage; the panels dish a little between the stiffeners from the heat; orange peel in the paint, which
+  // has faded unevenly. A few chips where scaffold tubes knocked it, red primer at the edge and rust in the middle
+  // bleeding down; rust starting on the crest of the bead; rain grime in faint runs from the stiffener ribs.
+  T['hrsg/casing'] = () => {
+    const W = 64, H = field(W, W), r = rng(3701);
+    const dish = fbm(3702, W, W, [32, 16], [1.2, 0.5]), peel = fbm(3703, W, W, [4, 2], [0.05, 0.03]), fade = fbm(3704, W, W, [32, 16, 8], [1, 0.5, 0.3]);
+    const seam = (y) => 43 + Math.sin(y * 2 * Math.PI / 64) * 0.7 + Math.sin(y * 2 * Math.PI * 3 / 64 + 1) * 0.3;
+    const ch = chips(W, 4, 3705, 0.6, 2.8), wf = fbm(3708, W, 1, [16], [1]), wob1 = (y) => wf(0, y) * 0.5 + 0.5;
+    const beadRust = [];
+    for (let i = 0; i < 2; i++) beadRust.push(Math.floor(r() * W));
+    const rust = runs(W, ch.list.filter((c) => c[2] > 1.3).map(([cx, cy, cr]) => [cx, cy + cr * 0.5, 6 + cr * 8 + r() * 8, cr * 0.6, 0.3 + cr * 0.15])
+      .concat(beadRust.map((y) => [seam(y), y + 1, 8 + r() * 14, 1.2, 0.45])), 3706);
+    const grime = [];
+    for (let i = 0; i < 9; i++) grime.push([r() * W, 16 + r() * 6, 18 + r() * 30, 0.6 + r() * 1.4, 0.5 + r() * 0.5]);
+    const dirt = runs(W, grime, 3707);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const ad = Math.abs(x + 0.5 - seam(y));
+      let h = dish(x, y) + peel(x, y);
+      const wob = 1 + 0.45 * (wob1(y) - 0.5);
+      if (ad < 1.1 * wob) h += 0.75 * Math.sqrt(1 - (ad / (1.1 * wob)) ** 2);
+      else if (ad < 4) h -= 0.3 * (1 - (ad - 1.1) / 2.9);
+      H.set(x, y, h - (ch.at(x, y) > 0 ? 0.45 : 0));
+    }
+    return bake(H, (x, y) => {
+      const ad = Math.abs(x + 0.5 - seam(y)), c0 = ch.at(x, y);
+      let c = shade([102, 111, 121], 1 + fade(x, y) * 0.08);
+      if (ad < 1.1) c = shade(c, 0.97);
+      if (c0 > 0) c = c0 > 0.5 ? [102, 58, 36] : (H.at(x + 1, y + 1) < H.at(x, y) ? [128, 74, 56] : [102, 58, 36]);
+      const br = Math.max(...beadRust.map((y0) => smooth(4, 0, Math.abs(wrap(y - y0 + 32, W) - 32))));   // rust on the bead crest
+      if (br > 0) c = mix(c, [110, 62, 38], br * smooth(2.4, 0.6, ad) * (0.55 + fade(x * 3, y * 3) * 0.5));
+      c = mix(c, [126, 78, 48], rust(x, y) * 0.55);
+      return mix(c, [70, 74, 78], dirt(x, y) * 0.28);
+    }, 0.7, { cavity: 0.15 });
   };
-  // Fabric expansion joint: black, quilted, the steel frame edges.
+  // Fabric expansion joint, 64 px a block: the outer belt of PTFE-coated glass cloth, black, hanging with some slack
+  // between its clamp frames, so it hangs in sagging folds that wander and die out (two fold sets at integer wave
+  // numbers so they wrap, bent by noise), rounded on the crests and pinched into creases between; a dull sheen on the
+  // crests, a little grey dust on the upper slopes of the folds, and a brown heat stain where hot gas has worked through the inner layers.
   T['hrsg/fabric'] = () => {
-    const im = img(16, 16), r = grain(im, [38, 38, 40], 3711, 4, 5, 4);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (x % 4 === 0 || y % 4 === 0) put(im, x, y, [26, 26, 28]);
-    return im;
+    const W = 64, H = field(W, W), mod = fbm(3712, W, W, [16, 8], [1, 0.5]), stain = fbm(3714, W, W, [16, 8], [1, 0.5]);
+    const r = rng(3716), creases = [], patches = [];
+    for (let i = 0; i < 6; i++) creases.push([r() * W, r() * W, i % 2 ? 1 : 0, 6 + r() * 6, 1.2 + r() * 0.8]);
+    for (let i = 0; i < 2; i++) patches.push([r() * W, r() * W, 3 + r() * 2]);
+    const crease = (x, y) => {
+      let m = 0;
+      for (const [cx, cy, ver, len, wd] of creases) {
+        let dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+        dx -= W * Math.round(dx / W); dy -= W * Math.round(dy / W);
+        const u = ver ? dy : dx, v = ver ? dx : dy;
+        m = Math.max(m, Math.max(0, 1 - (u / len) ** 2) * Math.max(0, 1 - (v / wd) ** 2));
+      }
+      return m;
+    };
+    const patch = (x, y) => {
+      let m = 0;
+      for (const [cx, cy, pr] of patches) {
+        let dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+        dx -= W * Math.round(dx / W); dy -= W * Math.round(dy / W);
+        m = Math.max(m, smooth(1, 0, Math.hypot(dx, dy) / pr));
+      }
+      return m;
+    };
+    const twill = (x, y) => (((x + y) % 4 + 4) % 4 < 2 ? 1 : 0);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, twill(x, y) * 0.08 * (0.6 + 0.8 * (mod(x, y) * 0.5 + 0.5)) - crease(x, y) * 0.5);
+    return bake(H, (x, y) => {
+      let c = shade([34, 34, 36], 1 + (twill(x, y) - 0.5) * 0.12 + mod(x, y) * 0.05);
+      const up = H.at(x, y + 1) - H.at(x, y - 1);
+      if (up > 0.25) c = mix(c, [86, 84, 80], Math.min(0.15, (up - 0.25) * 0.3));
+      return mix(c, [70, 52, 40], patch(x, y) * 0.25);
+    }, 1.0, { gloss: 0.2, cavity: 0.2 });
   };
-  // Stack: weathered grey with a soot bloom near the top.
+  // Stack, 64 px a block: rolled steel cans welded end to end, a girth weld in every block with its bead rippled round
+  // the stack, in grey heat-resisting paint that has chalked and faded; rust started on the weld crest and in a few
+  // chips, bleeding down; rain brings grime down in long thin runs. The gas is clean (natural gas turbine exhaust),
+  // so there is no soot.
   T['hrsg/stack'] = () => {
-    const im = img(32, 32), r = grain(im, [128, 128, 126], 3721, 4, 7, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) if (y % 16 === 0) put(im, x, y, add(get(im, x, y), -18));
-    return im;
+    const W = 64, H = field(W, W), r = rng(3721);
+    const can = fbm(3722, W, W, [32, 16], [0.8, 0.3]), peel = fbm(3723, W, W, [4], [0.05]), fade = fbm(3724, W, W, [32, 16, 8], [1, 0.5, 0.3]);
+    const seam = (x) => 50 + Math.sin(x * 2 * Math.PI / 64 + 0.6) * 0.6;
+    const ch = chips(W, 3, 3725, 0.7, 2.4), wf = fbm(3728, W, 1, [16], [1]), wob1 = (x) => wf(x, 0) * 0.5 + 0.5;
+    const beadRust = [];
+    for (let i = 0; i < 2; i++) beadRust.push([r() * W, 1 + r() * 2]);
+    const rust = runs(W, ch.list.filter((c) => c[2] > 1.2).map(([cx, cy, cr]) => [cx, cy + cr * 0.5, 6 + cr * 9 + r() * 8, cr * 0.6, 0.3 + cr * 0.15])
+      .concat(beadRust.map(([x, w]) => [x, seam(x) + 1.5, 12 + r() * 24, w * 0.7, 0.45])), 3726);
+    const grime = [];
+    for (let i = 0; i < 10; i++) grime.push([r() * W, r() * W, 24 + r() * 36, 0.5 + r() * 1.2, 0.4 + r() * 0.5]);
+    const dirt = runs(W, grime, 3727);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const ad = Math.abs(y + 0.5 - seam(x));
+      let h = can(x, y) + peel(x, y);
+      const wob = 1 + 0.45 * (wob1(x) - 0.5);
+      if (ad < 1.1 * wob) h += 0.75 * Math.sqrt(1 - (ad / (1.1 * wob)) ** 2);
+      else if (ad < 4) h -= 0.25 * (1 - (ad - 1.1) / 2.9);
+      H.set(x, y, h - (ch.at(x, y) > 0 ? 0.4 : 0));
+    }
+    return bake(H, (x, y) => {
+      const ad = Math.abs(y + 0.5 - seam(x)), c0 = ch.at(x, y);
+      let c = shade([132, 132, 128], 1 + fade(x, y) * 0.09);
+      if (c0 > 0) c = c0 > 0.5 ? [104, 60, 38] : [92, 88, 84];
+      const br = Math.max(...beadRust.map(([x0, w]) => smooth(w + 2, 0, Math.abs(wrap(x - x0 + 32, W) - 32))));
+      if (br > 0) c = mix(c, [112, 64, 40], br * smooth(2.4, 0.6, ad) * (0.55 + fade(x * 3, y * 3) * 0.5));
+      c = mix(c, [128, 82, 52], rust(x, y) * 0.5);
+      return mix(c, [84, 82, 78], dirt(x, y) * 0.3);
+    }, 0.7, { cavity: 0.15 });
   };
 
   const MAT = {

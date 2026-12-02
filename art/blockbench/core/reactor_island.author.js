@@ -20,71 +20,261 @@
 //   particles at the chiller x 10, y -4, z -8; separator top at x -6, y 22, z 18.
 (function () {
   const path = require('path');
-  const { rng, img, put, add, mix, rect, grain, writePng } = PCART;
+  const { rng, img, put, mix, vnoise, writePng } = PCART;
   const T = {};
 
-  // Reflective metal insulation: stainless cassettes 8 px square with folded seams and buckles.
+  // ------------------------------------------------------------------ relief painting, 4 px per model unit
+  // Height field plus albedo, lit from the top left and baked in (PCART.relief). Each material is the real part's:
+  // stainless insulation cassettes on the hot pressurizer, an anodised alloy centrifuge tube, lagged UF6 lines in
+  // yellow jackets, painted gas plant skid steel and vessels, and the hoarfrost that grows on the cold side.
+  const { wrap, ramp, smooth, fbm, field, bake, shade, cells } = PCART.relief;
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  // Value noise with cells gx px along x and gy px along y (rolling grain, plank grain, reflections); wraps.
+  function aniso(seed, W, H, gx, gy) {
+    if (gy >= gx) { const s = gy / gx, n = vnoise(rng(seed), W * s, H, gy); return (x, y) => n(x * s, y); }
+    const s = gx / gy, n = vnoise(rng(seed), W, H * s, gx);
+    return (x, y) => n(x, y * s);
+  }
+  // Soft ragged patches (paint chips, flash rust, smudges): 1 in the middle of a patch, 0 outside; .list = sites.
+  function blobs(W, H, seed, n, rmin, rmax, rag = 0.8, sy = 1) {
+    const r = rng(seed), m = new Float32Array(W * H), edge = fbm(seed + 7, W, H, [6, 3], [1, 0.7]), list = [];
+    for (let i = 0; i < n; i++) {
+      const cx = r() * W, cy = r() * H, rad = rmin + r() * (rmax - rmin), R = Math.ceil(rad * 2.2 / Math.min(1, sy));
+      list.push([cx, cy, rad]);
+      for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+        const px = wrap(cx + x, W), py = wrap(cy + y, H), d = Math.hypot(x, y * sy) / rad + edge(px, py) * rag;
+        if (d < 1) m[py * W + px] = Math.max(m[py * W + px], 1 - d);
+      }
+    }
+    const f = (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+    f.list = list;
+    return f;
+  }
+  // Paint flakes knocked out of a coat: angular chips, mostly specks, some gathered round a few knocks; 1 in the
+  // middle, 0 outside; .list = sites.
+  function flakes(W, H, seed, n, rmin, rmax, knocks = 2) {
+    const r = rng(seed), m = new Float32Array(W * H), list = [], hubs = [];
+    for (let i = 0; i < knocks; i++) hubs.push([r() * W, r() * H]);
+    for (let i = 0; i < n; i++) {
+      const hub = hubs.length && r() < 0.6 ? hubs[Math.floor(r() * hubs.length)] : null;
+      const cx = hub ? hub[0] + (r() - 0.5) * W * 0.3 : r() * W, cy = hub ? hub[1] + (r() - 0.5) * H * 0.3 : r() * H;
+      const rad = Math.max(1.3, rmin + (rmax - rmin) * Math.pow(r(), 2.2)), nv = 5 + Math.floor(r() * 3), a0 = r() * 6.283, vr = [];
+      for (let k = 0; k < nv; k++) vr.push(0.45 + r() * 0.75);
+      list.push([cx, cy, rad]);
+      const R = Math.ceil(rad * 1.3) + 1;
+      for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+        const px = Math.floor(cx) + x, py = Math.floor(cy) + y, dx = px + 0.5 - cx, dy = py + 0.5 - cy;
+        const t = (((Math.atan2(dy, dx) - a0) / 6.283) % 1 + 1) % 1 * nv, k = Math.floor(t), f = t - k;
+        const d = Math.hypot(dx, dy) / (rad * (vr[k] * (1 - f) + vr[(k + 1) % nv] * f)), i = wrap(py, H) * W + wrap(px, W);
+        if (d < 1) m[i] = Math.max(m[i], 1 - d);
+      }
+    }
+    const fn = (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+    fn.list = list;
+    return fn;
+  }
+  // Trickles running down from sources [x, y, length, strength] (rust under chips and tie holes); 0..1, wraps.
+  function runs(W, H, seed, src) {
+    const r = rng(seed), m = new Float32Array(W * H);
+    for (const [x0, y0, len, k] of src) {
+      let x = x0;
+      for (let t = 0; t < len; t++) {
+        x += (r() - 0.5) * 0.5;
+        const a = k * Math.pow(1 - t / len, 1.3) * (0.7 + r() * 0.3), wd = 0.4 + 1.1 * (1 - t / len);
+        for (let dx = -2; dx <= 2; dx++) {
+          const px = Math.floor(x) + dx, w = clamp(1 - Math.abs(px + 0.5 - x) / (wd + 0.3)), i = wrap(y0 + t, H) * W + wrap(px, W);
+          if (w > 0) m[i] = Math.max(m[i], a * w);
+        }
+      }
+    }
+    return (x, y) => m[wrap(y, H) * W + wrap(x, W)];
+  }
+  // Round pit into a height field (blowholes, dings): depth at the centre, tag written into P where it bites.
+  function pit(F, P, cx, cy, rad, depth, tag) {
+    const R = Math.ceil(rad) + 1;
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+      const x = Math.floor(cx) + i, y = Math.floor(cy) + j, d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (d < 1) { F.add(x, y, -depth * (1 - d * d)); if (P && tag) P[wrap(y, F.h) * F.w + wrap(x, F.w)] = tag; }
+    }
+  }
+  const RUST = [[62, 38, 26], [92, 54, 32], [126, 70, 38], [150, 92, 50]];
+  // Paint over steel: plate waviness and orange peel in the film, chips through the primer to rusting steel, rust
+  // running down from the bigger chips, grime settling in broad patches, touch-up patches of fresher paint.
+  // o: base, primer, bare (chips down to stainless, no rust), chips [n, rmin, rmax], knocks, run, rust, grime,
+  // grimeCol, peel, brush 'x'|'y', brushAmp, touch, touchCol, gloss, k,
+  // height(x, y) and albedo(c, x, y) for the marks of the one part.
+  function coat(W, H, seed, o) {
+    const r = rng(seed), F = field(W, H), [cn, c0, c1] = o.chips;
+    const wave = fbm(seed + 1, W, H, [W / 2, W / 4], [1, 0.5]), peel = fbm(seed + 2, W, H, [3, 1.5], [1, 0.6]);
+    const brush = o.brush ? (o.brush === 'x' ? aniso(seed + 3, W, H, 22, 1.2) : aniso(seed + 3, W, H, 1.2, 22)) : null;
+    const chip = flakes(W, H, seed + 4, cn, c0, c1, 0), rusty = fbm(seed + 5, W, H, [6, 3], [1, 0.6]);
+    const touch = o.touch ? blobs(W, H, seed + 6, o.touch, W / 9, W / 5, 0.45) : null;
+    const run = runs(W, H, seed + 7, chip.list.filter((c) => c[2] > (c0 + c1) / 2)
+      .map(([x, y, rad]) => [x, y + rad * 0.6, (o.run || 14) * (0.5 + r()), 0.3 + r() * 0.4]));
+    const grime = fbm(seed + 8, W, H, [W / 2, W / 4, 8], [1, 0.6, 0.35]);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const c = chip(x, y);
+      let h = wave(x, y) * 0.9 + peel(x, y) * Math.min(o.peel == null ? 0.03 : o.peel, 0.03) + (brush ? (brush(x, y) - 0.5) * 0.1 : 0);
+      if (c > 0.1) h -= smooth(0.1, 0.2, c) * 0.6 + smooth(0.4, 0.55, c) * 0.25;
+      if (o.height) h += o.height(x, y);
+      F.set(x, y, h);
+    }
+    return bake(F, (x, y) => {
+      const c = chip(x, y);
+      let col = shade(o.base, 1 + wave(x, y) * 0.05 + (brush ? (brush(x, y) - 0.5) * 0.07 * Math.min(o.brushAmp || 0.3, 0.3) : 0) + peel(x, y) * 0.012);
+      if (touch && touch(x, y) > 0.12) col = mix(col, o.touchCol || shade(o.base, 1.07), 0.8);
+      if (c > 0.1) col = c < 0.4 ? (o.primer || [118, 62, 44]) : o.bare ? shade(o.bare, 1 + rusty(x, y) * 0.1) : ramp(RUST, 2 + rusty(x, y) * 3);
+      const ru = run(x, y);
+      if (ru > 0.02) col = mix(col, RUST[2], ru * (o.rust == null ? 0.6 : o.rust));
+      const g = grime(x, y) - 0.08;
+      if (g > 0) col = mix(col, o.grimeCol || [62, 58, 50], clamp(g * (o.grime || 0.6) * 2));
+      return o.albedo ? o.albedo(col, x, y) : col;
+    }, o.k || 0.6, { gloss: o.gloss || 0, cavity: 0.1 });
+  }
+
+  // Reflective metal insulation of the pressurizer: stainless cassettes 0.5 m by 0.25 m (two by four a tile), each
+  // lapping over the one below and the one to its right, buckles on the horizontal joints staggered course by course,
+  // oil-canned sheet, a straw heat tint from 345 C under the insulation coming through at the laps.
   T['reactor_island/rmi'] = () => {
-    const im = img(32, 32), r = rng(3601), n = PCART.vnoise(r, 32, 32, 16);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      let c = add([188, 192, 196], (n(x, y) - 0.5) * 26 + (r() - 0.5) * 6);
-      if (x % 16 === 0 || y % 8 === 0) c = [130, 134, 138];
-      else if (x % 16 === 1 || y % 8 === 1) c = add(c, 18);
-      put(im, x, y, c);
+    const W = 64, F = field(W, W), K = new Uint8Array(W * W);
+    const dent = fbm(3602, W, W, [16, 8], [1, 0.4]), grain = aniso(3603, W, W, 1.2, 22), bandR = rng(3604), bands = Array.from({ length: 8 }, () => bandR() - 0.5), env = (x, y) => bands[(y >> 3) & 7] + 0.5, tint = fbm(3605, W, W, [32, 12], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const ex = x % 32, ey = y % 16, e = Math.min(ex, ey);
+      let h = Math.sin(Math.PI * ex / 32) * Math.sin(Math.PI * (y % 32) / 32) * 0.6 + (grain(x, y) - 0.5) * 0.12 + (15 - ey) * 0.03; // oil-can dome
+      if (e < 3) { h = Math.max(h, 1 - (e === 0 ? 0.25 : 0) - (e === 2 ? 0.3 : 0)); K[y * W + x] = 1; }
+      F.set(x, y, h);
     }
-    for (let y = 4; y < 32; y += 8) for (const x of [7, 23]) rect(im, x, y, 2, 1, [96, 98, 102]);
-    return im;
+    for (let row = 0; row < 4; row++) {
+      const bx = (row % 2 ? 46 : 14), by = row * 16;
+      for (let y = by; y < by + 4; y++) for (let x = bx; x < bx + 5; x++) {
+        const edge = x === bx || y === by || x === bx + 4 || y === by + 3;
+        F.set(x, y, edge ? 2 : 2.5); K[y * W + x] = edge ? 2 : 3;
+      }
+    }
+    return bake(F, (x, y) => {
+      const k = K[y * W + x];
+      if (k === 3) return [130, 134, 138];
+      if (k === 2) return [104, 108, 112];
+      let c = shade([180, 184, 188], 1 + (env(x, y) - 0.5) * 0.16 + (grain(x, y) - 0.5) * 0.05);
+      const t = tint(x, y) + (k === 1 ? 0.15 : 0);
+      return t > 0.12 ? mix(c, [190, 172, 128], clamp((t - 0.12) * 2) * 0.3) : c;
+    }, 0.7, { gloss: 0.35, cavity: 0.12 });
   };
+  // Pressurizer head insulation from above: eight stainless gores lapped round a ring joint, domed a little each.
   T['reactor_island/rmi_top'] = () => {
-    const im = img(16, 16), r = rng(3611);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const d = Math.hypot(x + 0.5 - 8, y + 0.5 - 8), a = Math.atan2(y + 0.5 - 8, x + 0.5 - 8);
-      let c = add([184, 188, 192], (r() - 0.5) * 8);
-      if (Math.abs(Math.sin(a * 4)) < 0.12 || Math.abs(d - 4.5) < 0.5) c = [134, 138, 142];
-      put(im, x, y, c);
+    const W = 32, F = field(W, W), S = new Float32Array(W * W), K = new Uint8Array(W * W);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const dx = x + 0.5 - 16, dy = y + 0.5 - 16, d = Math.hypot(dx, dy), a = Math.atan2(dy, dx) / (2 * Math.PI) + 0.5, g = (a * 8) % 1;
+      let h = (1 - d / 16) * 1.5 + Math.sin(Math.PI * g) * 0.4, s = 0;
+      if (d > 9) s = clamp(1 - Math.min(g, 1 - g) / 8 * 2 * Math.PI * d / 1.5); // seam, anti-aliased over 1.5 px
+      if (Math.abs(d - 9) < 1.3) s = Math.max(s, clamp(1 - (Math.abs(d - 9) - 0.3)));
+      h += s * 0.6;
+      if (d < 3) { h = 2.4; K[y * W + x] = 1; }
+      F.set(x, y, h); S[y * W + x] = s;
     }
-    return im;
+    return bake(F, (x, y) => K[y * W + x] ? [120, 124, 128] : shade([180, 184, 188], 1 + S[y * W + x] * 0.06), 0.8, { gloss: 0.3, cavity: 0.15 });
   };
-  // Heater terminal box: grey enclosure with two rows of lamps, painted off.
+  // Heater terminal box: a pressed steel enclosure in grey enamel, the door on its gasket with the hinge on the left,
+  // an engraved label plate across the top, two rows of four contactor lamp sockets (dark here, the lit lenses are
+  // separate elements), a cable gland at the foot; scuffed round the door handle.
   T['reactor_island/terminal'] = () => {
-    const im = img(16, 16), r = grain(im, [150, 156, 150], 3621, 3, 3, 4);
-    rect(im, 1, 1, 14, 3, [226, 222, 200]); rect(im, 2, 2, 10, 1, [60, 60, 60]);
-    for (let x = 2; x < 14; x += 3) { rect(im, x, 7, 2, 2, [40, 40, 40]); rect(im, x, 11, 2, 2, [40, 40, 40]); }
-    return im;
+    const W = 64, F = field(W, W), Al = img(W, W), peel = fbm(3622, W, W, [3, 1.5], [1, 0.6]), scuff = blobs(W, W, 3623, 3, 2, 5, 0.9);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const e = Math.min(x, y, 63 - x, 63 - y);
+      let h = peel(x, y) * 0.02 + (e < 2 ? -0.6 : e < 3 ? 0.4 : 0.2), c = shade([150, 156, 150], 1 + peel(x, y) * 0.05);
+      if (x >= 4 && x < 60 && y >= 4 && y < 16) { h = 0.8; c = [226, 222, 200]; if (x >= 8 && x < 48 && y >= 8 && y < 12 && (x % 5) !== 4) c = [60, 60, 58]; }
+      for (const ly of [28, 44]) for (let k = 0; k < 4; k++) {
+        const d = Math.hypot(x + 0.5 - (12 + k * 12), y + 0.5 - (ly + 4));
+        if (d < 3.4) { h = 1.2 + Math.sqrt(1 - (d / 3.4) ** 2) * 0.6; c = d < 2.4 ? [42, 40, 40] : [120, 122, 124]; }
+      }
+      if (x >= 56 && x < 60 && y >= 28 && y < 40) { h = 1.6; c = [70, 72, 74]; }
+      if (x === 2 && (y % 20 < 6)) { h = 1; c = [110, 112, 110]; }
+      const s = scuff(x - 2, y + 4);
+      if (s > 0.2 && x > 46) c = mix(c, [96, 96, 92], 0.4);
+      F.set(x, y, h); put(Al, x, y, c);
+    }
+    return bake(F, (x, y) => PCART.get(Al, x, y), 0.6, { gloss: 0.15, cavity: 0.12 });
   };
-  // Centrifuge casing: anodised aluminium alloy tube, faint lengthwise drawing marks, a red serial band.
+  // Centrifuge casing: a drawn aluminium-alloy tube with a hard anodised finish, satin and a little warm, the
+  // drawing lines running up the tube, fingerprints from assembly, a faint scratch.
   T['reactor_island/casing'] = () => {
-    const im = img(32, 32), r = rng(3631);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) put(im, x, y, add([170, 176, 182], (x % 4 === 0 ? -8 : 0) + (r() - 0.5) * 6));
-    return im;
-  };
-  // UF6 process lines: GOST 14202 for gases is yellow; UF6 lines are traced and lagged — yellow cladding.
-  T['reactor_island/uf6'] = () => { const im = img(16, 16), r = grain(im, [206, 170, 66], 3641, 3, 4, 4); for (let x = 0; x < 16; x += 6) rect(im, x, 0, 1, 16, [150, 120, 40]); return im; };
-  // Skid steel painted in light grey-green, gas plant practice.
-  T['reactor_island/skid'] = () => { const im = img(32, 32), r = grain(im, [124, 138, 128], 3651, 3, 5, 8); for (let k = 0; k < 10; k++) put(im, r() * 32, r() * 32, [86, 74, 60]); return im; };
-  // Vessel paint, grey.
-  T['reactor_island/vessel'] = () => { const im = img(32, 32), r = grain(im, [150, 154, 156], 3661, 3, 5, 8); for (let x = 0; x < 32; x++) put(im, x, 15, [118, 122, 124]); return im; };
-  // Frost on the cold side: white crystalline crust over the paint, thicker in patches.
-  T['reactor_island/frost'] = () => {
-    const im = img(32, 32), r = rng(3671), n = PCART.vnoise(r, 32, 32, 8);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-      const t = n(x, y);
-      put(im, x, y, add(mix([196, 206, 214], [238, 244, 248], t), (r() - 0.5) * 16 + (r() < 0.08 ? 20 : 0)));
+    const W = 64, r = rng(3632), F = field(W, W), P = new Uint8Array(W * W);
+    const draw = aniso(3633, W, W, 1.1, 40), env = aniso(3634, W, W, 10, 64), prints = blobs(W, W, 3635, 4, 1.5, 2.6, 0.7);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) F.set(x, y, (draw(x, y) - 0.5) * 0.25 + (env(x, y) - 0.5) * 0.4);
+    for (let k = 0; k < 3; k++) { // handling scratches: albedo only, long, faint, one direction
+      const x = r() * W, y = r() * W, a = 1.35 + (r() - 0.5) * 0.2, len = 15 + r() * 25, bend = (r() - 0.5) * 0.01;
+      for (let t = 0; t < len; t++) { const an = a + bend * t; P[wrap(y + Math.sin(an) * t, W) * W + wrap(x + Math.cos(an) * t, W)] = 1; }
     }
-    return im;
+    return bake(F, (x, y) => {
+      let c = shade([172, 175, 178], 1 + (env(x, y) - 0.5) * 0.14 + (draw(x, y) - 0.5) * 0.05);
+      if (P[y * W + x]) c = shade(c, 1.05);
+      const p = prints(x, y);
+      return p > 0.1 ? mix(c, [150, 148, 142], 0.25) : c;
+    }, 0.6, { gloss: 0.2 });
   };
-  T['reactor_island/frost_top'] = () => {
-    const im = img(16, 16), r = rng(3681);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add([232, 238, 244], (r() - 0.5) * 14));
-    return im;
+  // UF6 process lines: traced and lagged, in yellow aluminium jackets (GOST 14202 gases) with overlapping
+  // longitudinal seams and their screws, the paint dulled and dusty.
+  T['reactor_island/uf6'] = () => {
+    const W = 64, seams = [0, 22, 43], near = (x) => seams.find((s) => wrap(x - s, W) < 3);
+    return coat(W, W, 3641, {
+      base: [204, 170, 66], primer: [180, 182, 184], bare: [176, 178, 180], chips: [6, 0.6, 2], knocks: 1, rust: 0, grime: 0.4,
+      grimeCol: [130, 118, 80], peel: 0.12,
+      height: (x, y) => { const s = near(x); if (s == null) return 0; const e = wrap(x - s, W); return (e === 0 ? 0.3 : 0.8) + (e === 1 && y % 16 === 5 ? 0.7 : 0); },
+      albedo: (c, x, y) => { const s = near(x); if (s == null) return c; const e = wrap(x - s, W); return e === 1 && y % 16 === 5 ? [150, 150, 146] : e === 0 ? shade(c, 0.8) : c; },
+    });
   };
+  // Skid steel painted light grey-green, gas plant practice: chips to rust, oily dirt and condensate drips.
+  T['reactor_island/skid'] = () => coat(64, 64, 3651, {
+    base: [124, 138, 128], primer: [120, 66, 48], chips: [12, 0.6, 3.4], knocks: 2, run: 16, rust: 0.55, grime: 0.5, grimeCol: [84, 82, 70],
+    peel: 0.2, touch: 1, touchCol: [130, 146, 134],
+  });
+  // Vessel paint, grey enamel over plate: the girth weld across the middle shows under the paint as a low bead,
+  // rust weeping from pinholes along it, the plate's waviness, a few chips.
+  T['reactor_island/vessel'] = () => {
+    const W = 64, bead = (y) => Math.abs(y - 30.5) < 1.6;
+    const pin = runs(W, W, 3662, [[9, 32, 10, 0.4], [40, 32, 16, 0.5], [55, 32, 8, 0.3]]);
+    return coat(W, W, 3661, {
+      base: [150, 154, 156], primer: [120, 70, 52], chips: [7, 0.6, 2.6], knocks: 1, run: 12, rust: 0.5, grime: 0.3, grimeCol: [108, 106, 98],
+      peel: 0.22, gloss: 0.08,
+      height: (x, y) => (bead(y) ? 0.9 * (1 - ((y - 30.5) / 1.6) ** 2) + Math.sin(x * 1.6) * 0.1 : 0),
+      albedo: (c, x, y) => { const p = pin(x, y); return p > 0.02 ? mix(c, [138, 82, 48], p * 0.6) : c; },
+    });
+  };
+  // Hoarfrost on the cold side: a velvety crust of rime over the paint, thicker in drifts where the air flowed past
+  // and built up in small nodules, needle crystals glinting on the nodules, thin and grey where the paint shows.
+  function frost(W, seed, n, thick) {
+    const L = PCART.relief.lumps(W, n, seed, 1.5, 3.2, 0.5), F = field(W, W), r = rng(seed + 1), spark = new Uint8Array(W * W);
+    const drift = fbm(seed + 2, W, W, [W / 2, W / 4], [1, 0.6]), fur = fbm(seed + 3, W, W, [3, 1.5], [1, 0.7]);
+    for (let k = 0; k < W * W / 40; k++) spark[Math.floor(r() * W) * W + Math.floor(r() * W)] = 1;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) F.set(x, y, drift(x, y) * 1.2 + L(x, y).h * 0.25 + fur(x, y) * 0.3 + (thick ? thick(x, y) : 0));
+    return bake(F, (x, y) => {
+      const d = drift(x, y) + (thick ? thick(x, y) * 0.3 : 0), p = L(x, y);
+      let c = mix([204, 212, 220], [240, 244, 248], clamp(0.55 + d * 1.6 + fur(x, y) * 0.3));
+      if (d < -0.25) c = mix(c, [166, 172, 178], clamp((-0.25 - d) * 3) * 0.6);
+      return spark[y * W + x] && p.crev < 0.4 && d > -0.1 ? [255, 255, 255] : c;
+    }, 0.4, { cavity: 0.15 });
+  }
+  T['reactor_island/frost'] = () => frost(64, 3671, 110);
+  // Hoarfrost on a dome top, from above: thickest on the crown where it is coldest and the air calm.
+  T['reactor_island/frost_top'] = () => frost(32, 3681, 30, (x, y) => (1 - Math.hypot(x + 0.5 - 16, y + 0.5 - 16) / 16) * 0.6);
+  // Vessel head from above: grey enamel over the dished plate, the knuckle weld ring, dust settled on the crown,
+  // a couple of chips.
   T['reactor_island/vessel_top'] = () => {
-    const im = img(16, 16), r = rng(3691);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-      const d = Math.hypot(x + 0.5 - 8, y + 0.5 - 8);
-      put(im, x, y, add(d > 6.6 ? [124, 128, 130] : [152, 156, 158], (r() - 0.5) * 8));
+    const W = 32, F = field(W, W), K = new Uint8Array(W * W), dust = fbm(3692, W, W, [8, 3], [1, 0.5]), chip = flakes(W, W, 3693, 3, 0.6, 1.4, 1);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x + 0.5 - 16, y + 0.5 - 16) / 2;
+      let h = (8 - d) * 0.3 - chip(x, y) * 0.4, k = 0;
+      if (Math.abs(d - 6.6) < 0.5) { h += 0.5; k = 1; }
+      if (d > 7) k = 2;
+      F.set(x, y, h); K[y * W + x] = k;
     }
-    return im;
+    return bake(F, (x, y) => {
+      const k = K[y * W + x];
+      if (chip(x, y) > 0.2) return [120, 74, 52];
+      let c = k === 2 ? [126, 130, 132] : k === 1 ? [140, 144, 146] : [154, 158, 160];
+      const ds = dust(x, y);
+      return ds > 0 && k === 0 ? mix(c, [150, 144, 132], clamp(ds * 2) * 0.4) : c;
+    }, 0.6, { gloss: 0.08, cavity: 0.15 });
   };
 
   const MAT = {

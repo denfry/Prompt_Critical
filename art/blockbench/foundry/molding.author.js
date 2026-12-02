@@ -20,49 +20,176 @@
 (function () {
   const path = require('path');
   const { rng, img, put, add, mix, rect, grain, rivet, writePng } = PCART;
+  const { wrap, smooth, fbm, field, bake, shade, lumps } = PCART.relief;
   const T = {};
 
-  // Flask iron: dark cast iron dusted with moulding sand.
+  // ------------------------------------------------------------------ textures, 4 px per model unit
+  // Relief painting (PCART.relief): a height field lit from the top left plus an albedo per material, 64 px a block.
+  const wd = (d, n) => d - n * Math.round(d / n);
+  // A round dent (v < 0) or boss with a smooth profile.
+  function dab(F, cx, cy, rad, v) {
+    const R = Math.ceil(rad) + 1, x0 = Math.floor(cx), y0 = Math.floor(cy);
+    for (let y = y0 - R; y <= y0 + R; y++) for (let x = x0 - R; x <= x0 + R; x++) {
+      const q = Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / rad;
+      if (q < 1) F.add(x, y, v * (1 - q * q));
+    }
+  }
+  // What water carries down from (x, y): a soft run that narrows, wanders and fades over len px.
+  function smear(F, x, y, len, wid, v, r) {
+    for (let t = 0; t < len; t += 0.7) {
+      const w = wid * (1 - 0.4 * t / len);
+      dab(F, x, y + t, w, v * (1 - t / len) * 0.7 / (1.33 * w));
+      if (r() < 0.12) x += (r() - 0.5) * 1.4;
+    }
+  }
+  // Value noise stretched sx times along x (brush and grinding marks); wraps.
+  function streaks(r, w, h, g, sx) { const n = PCART.vnoise(r, w / sx, h, g); return (x, y) => n(x / sx, y); }
+
+  // Flask iron: grey cast iron straight from the sand, a sand-cast skin (fine pitting, a faint ripple where the mould
+  // face was rapped), dusted with moulding sand that settles in the pits and the low places, and a few rust-brown
+  // patches where damp sand lay against it.
   T['sand_mold/flask'] = () => {
-    const im = img(32, 32), r = grain(im, [58, 56, 54], 2101, 5, 6, 8);
-    for (let k = 0; k < 24; k++) put(im, Math.floor(r() * 32), Math.floor(r() * 32), [96, 88, 74]);
-    return im;
+    const W = 64, r = rng(2101), H = field(W, W), D = field(W, W);
+    const wave = fbm(2102, W, W, [16, 8], [1, 0.6]), skin = fbm(2103, W, W, [4, 2], [1, 0.6]), tone = fbm(2104, W, W, [32, 16], [1, 0.6]);
+    const dust = fbm(2105, W, W, [16, 8, 4], [1, 0.6, 0.4]), rust = fbm(2106, W, W, [16, 8], [1, 0.5]);
+    for (let i = 0; i < 34; i++) { const x = r() * W, y = r() * W, pr = 0.6 + r() * 0.8; dab(H, x, y, pr, -0.8); dab(D, x, y, pr + 0.3, 0.7); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.add(x, y, wave(x, y) * 0.7 + skin(x, y) * 0.5);
+    return bake(H, (x, y) => {
+      let c = shade(mix([62, 60, 58], [52, 51, 52], smooth(-0.2, 0.2, tone(x, y))), 1 + skin(x, y) * 0.15);
+      c = mix(c, [112, 78, 52], smooth(0.2, 0.34, rust(x, y)) * 0.28);
+      const d = Math.min(1, D.at(x, y) + smooth(0.1, 0.45, dust(x, y) - wave(x, y) * 0.4) * 0.55);
+      return mix(c, [98, 90, 76], d * 0.8);
+    }, 0.7, { gloss: 0.04, cavity: 0.15 });
   };
-  // Green moulding sand, rammed: dark brown-grey with bentonite and coal-dust pepper.
+
+  // Green moulding sand, rammed: bentonite-bound silica sand pressed into small clods by the rammer, darker where it
+  // is damp, a few clusters of coal dust and a few pale loose silica grains where the surface was struck off.
   T['sand_mold/sand'] = () => {
-    const im = img(32, 32), r = grain(im, [96, 84, 70], 2111, 8, 6, 4);
-    for (let k = 0; k < 90; k++) put(im, Math.floor(r() * 32), Math.floor(r() * 32), r() < 0.5 ? [44, 40, 38] : [150, 132, 104]);
-    return im;
+    const W = 64, r = rng(2111), H = field(W, W), K = field(W, W);
+    const lp = lumps(W, 120, 2112, 2.2, 4.2, 0.55), damp = fbm(2113, W, W, [16, 8], [1, 0.6]), fine = fbm(2114, W, W, [4, 2], [1, 0.6]);
+    const coal = fbm(2115, W, W, [8, 4], [1, 0.6]);
+    for (let i = 0; i < 18; i++) { const x = r() * W, y = r() * W; dab(K, x, y, 0.9 + r() * 0.8, 1); }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const l = lp(x, y);
+      H.set(x, y, l.h * 0.5 + fine(x, y) * 0.5 - l.crev * 0.35);
+    }
+    return bake(H, (x, y) => {
+      const l = lp(x, y);
+      let c = shade(mix([108, 94, 78], [84, 72, 60], smooth(-0.2, 0.25, damp(x, y))), 0.92 + l.site.v * 0.16);
+      c = mix(c, [40, 37, 36], smooth(0.12, 0.3, coal(x, y)) * 0.65 * (0.4 + l.site.u * 0.6));
+      c = mix(c, [150, 132, 104], K.at(x, y) * 0.45);
+      return shade(c, 1 - l.crev * 0.12);
+    }, 0.8, { cavity: 0.18 });
   };
-  // Metal: glowing (poured) and crusted (cooling).
+
+  // Poured metal glowing in the basin and risers: clear yellow-white iron under drifting orange oxide skin, torn open in
+  // wrinkles where it wells up. Self-lit: painted, not lit.
   T['sand_mold/melt'] = () => {
-    const im = img(16, 16), r = rng(2121);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, add(mix([255, 226, 140], [230, 110, 30], r() * 0.5), (r() - 0.5) * 16));
+    const W = 64, im = img(W, W), wx = fbm(2122, W, W, [16, 8], [1, 0.6]), wy = fbm(2123, W, W, [16, 8], [1, 0.6]);
+    const isl = fbm(2124, W, W, [32, 16, 8], [1, 0.6, 0.3]), wr = fbm(2125, W, W, [8, 4, 2], [1, 0.6, 0.3]), tear = fbm(2126, W, W, [16, 8], [1, 0.5]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const u = x + wx(x, y) * 12, v = y + wy(x, y) * 12, t = isl(u, v) * 1.3;
+      let col = mix([255, 214, 120], [255, 240, 176], smooth(-0.3, 0.3, isl(u + 9, v - 5)));
+      if (t > -0.05) {
+        const ridge = 1 - Math.abs(wr(u, v)) * 2.4, crack = smooth(0.07, 0.01, Math.abs(tear(u, v)));
+        let s = mix([255, 150, 52], [226, 100, 30], smooth(0.05, 0.4, t));
+        s = shade(s, 0.88 + ridge * 0.22);
+        col = mix(col, mix(s, [255, 210, 112], crack * 0.9), smooth(-0.05, 0.05, t));
+      }
+      put(im, x, y, col);
+    }
     return im;
   };
+
+  // Cooled iron skin on the sprue and risers: dark grey-blue oxide scale, wrinkled where the surface froze and shrank,
+  // crazed with fine cracks that still glow dull red.
   T['sand_mold/crust'] = () => {
-    const im = img(16, 16), r = grain(im, [52, 48, 46], 2131, 6, 6, 4);
-    for (let k = 0; k < 10; k++) put(im, Math.floor(r() * 16), Math.floor(r() * 16), [150, 60, 24]);
-    return im;
+    const W = 64, H = field(W, W), G = field(W, W);
+    const wave = fbm(2132, W, W, [16, 8, 4], [1, 0.6, 0.4]), tone = fbm(2133, W, W, [16, 8], [1, 0.6]), tear = fbm(2134, W, W, [16, 8], [1, 0.5]), fine = fbm(2135, W, W, [4, 2], [1, 0.6]);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const cr = smooth(0.035, 0.005, Math.abs(tear(x, y)));
+      G.set(x, y, cr);
+      H.set(x, y, wave(x, y) * 1.4 + fine(x, y) * 0.3 - cr * 0.8);
+    }
+    return bake(H, (x, y) => {
+      let c = mix([58, 54, 56], [44, 42, 46], smooth(-0.2, 0.2, tone(x, y)));
+      c = mix(c, [84, 70, 62], smooth(0.1, 0.35, wave(x, y)) * 0.4);
+      return mix(c, [150, 60, 24], G.at(x, y) * 0.85);
+    }, 0.7, { gloss: 0.05, cavity: 0.15 });
   };
-  // Machine paint: foundry green-grey, scuffed and sanded.
+
+  // Machine paint: foundry green-grey enamel over cast iron, a mild orange peel, brushed marks, scuffed by flasks and
+  // sand; chipped through to red-oxide primer and iron on the knocked places, rust bleeding down from the chips, and
+  // sand dust lying in the low places.
   T['molding_station/paint'] = () => {
-    const im = img(32, 32), r = grain(im, [74, 96, 84], 2141, 3, 5, 8);
-    for (let k = 0; k < 14; k++) put(im, Math.floor(r() * 32), Math.floor(r() * 32), [104, 110, 96]);
-    return im;
+    const W = 64, r = rng(2141), H = field(W, W), P = field(W, W), R = field(W, W);
+    const peel = fbm(2142, W, W, [4, 2], [1, 0.6]), wave = fbm(2143, W, W, [32, 16], [1, 0.6]), brush = streaks(r, W, W, 2, 12);
+    const tone = fbm(2144, W, W, [32, 16], [1, 0.6]), dust = fbm(2145, W, W, [16, 8], [1, 0.6]), scuff = streaks(r, W, W, 3, 14);
+    const flakes = [[10, 18, 1.5], [44, 40, 1.9], [24, 52, 1.1], [56, 10, 1.3]];
+    for (const [cx, cy, s] of flakes) { dab(P, cx, cy, s * 1.5, 1); dab(R, cx, cy, s * 2, 0.5); smear(R, cx, cy + s, 5 + r() * 7, 0.6 + s * 0.3, 0.9, r); }
+    const jag = fbm(2146, W, W, [8, 4], [1, 0.6]);
+    const chip = (x, y) => {
+      let k = 0;
+      for (const [cx, cy, s] of flakes) { const d = Math.hypot(wd(x + 0.5 - cx, W), wd(y + 0.5 - cy, W)) / s + jag(x, y) * 0.5; if (d < 1) return 2; if (d < 1.5) k = 1; }
+      return k;
+    };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      const k = chip(x, y);
+      H.set(x, y, wave(x, y) * 0.6 + peel(x, y) * 0.35 + (brush(x, y) - 0.5) * 0.15 - (k ? 0.45 : 0) - (k === 2 ? 0.25 : 0));
+    }
+    return bake(H, (x, y) => {
+      const k = chip(x, y);
+      if (k === 2) return [96, 80, 70];
+      let c = k === 1 ? [88, 62, 48] : shade(mix([70, 94, 82], [80, 100, 88], smooth(-0.2, 0.2, tone(x, y))), 1 + (brush(x, y) - 0.5) * 0.05);
+      c = mix(c, [102, 118, 104], smooth(0.62, 0.85, scuff(x, y)) * 0.5);
+      c = mix(c, [118, 108, 90], smooth(0.1, 0.4, dust(x, y)) * 0.35);
+      const rust = Math.min(0.7, R.at(x, y));
+      return rust > 0.05 ? mix(c, [112, 64, 38], rust) : c;
+    }, 0.7, { gloss: 0.15, cavity: 0.12 });
   };
-  // Pattern plate: wooden pattern painted red for cast iron, on a machined plate.
+
+  // Pattern plate, 64 x 64 (the whole texture is mapped as one face, so the old 32 px layout scaled by two): a ground
+  // steel plate with fine lengthwise grinding marks, and on it the wooden pattern, varnished red for cast iron, its
+  // top edge catching the light and its lower edge in shade, a raised boss in the middle, a few bruised edges
+  // showing bare pine, and two dowel holes in the plate.
   T['molding_station/pattern'] = () => {
-    const im = img(32, 32), r = grain(im, [150, 152, 154], 2151, 3, 3, 8);
-    rect(im, 6, 8, 20, 16, [168, 40, 34]); rect(im, 6, 8, 20, 1, [210, 80, 70]); rect(im, 6, 23, 20, 1, [110, 24, 20]);
-    rect(im, 13, 12, 6, 8, [190, 56, 46]);
-    return im;
+    const W = 64, r = rng(2151), H = field(W, W), grind = streaks(r, W, W, 3, 20), drift = fbm(2152, W, W, [16, 8], [1, 0.6]);
+    const lift = (x, y) => (x >= 12 && x < 52 && y >= 16 && y < 48 ? 2.2 : 0) + (x >= 26 && x < 38 && y >= 24 && y < 40 ? 1.2 : 0);
+    const chipAt = [[14, 18], [50, 30], [24, 46], [40, 17]];
+    const chip = (x, y) => chipAt.some(([cx, cy]) => Math.hypot(x - cx, (y - cy) * 1.3) < 1.3 + drift(x, y) * 1.5);
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let h = (grind(x, y) - 0.5) * 0.25 + drift(x, y) * 0.2;
+      const l = lift(x, y);
+      if (l) { const ex = Math.min(x - 12, 51 - x), ey = Math.min(y - 16, 47 - y); h += l * (0.6 + 0.4 * smooth(0, 1.5, Math.min(ex, ey))); if (chip(x, y)) h -= 0.5; }
+      H.set(x, y, h);
+    }
+    for (const [cx, cy] of [[5, 5], [58, 58]]) dab(H, cx, cy, 2, -1.2);
+    return bake(H, (x, y) => {
+      if (lift(x, y)) {
+        if (chip(x, y)) return [206, 164, 112];
+        const boss = x >= 26 && x < 38 && y >= 24 && y < 40;
+        return shade(boss ? [188, 58, 46] : [168, 42, 36], 1 + drift(x, y) * 0.1);
+      }
+      if (Math.hypot(x - 5, y - 5) < 2.3 || Math.hypot(x - 58, y - 58) < 2.3) return [60, 62, 64];
+      return shade(mix([146, 148, 150], [158, 160, 162], smooth(-0.2, 0.2, drift(x, y))), 1 + (grind(x, y) - 0.5) * 0.08);
+    }, 0.9, { gloss: 0.1, cavity: 0.12 });
   };
-  // Coil spring, side view: bright wire turns.
+
+  // Coil spring seen from the side: round spring-steel wire, oiled, wound as a helix, so the turns run on a slant
+  // (a quarter row per column). 16 px a turn; the wire is round and lit from the top left, a dark gap between turns,
+  // fine drawing marks along the wire and a few rusty freckles where oil has run off.
   T['shakeout_grate/spring'] = () => {
-    const im = img(16, 16);
-    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) put(im, x, y, (y + Math.floor(x / 4)) % 4 < 2 ? [150, 152, 156] : [40, 40, 42]);
-    return im;
+    const W = 64, r = rng(2161), H = field(W, W), draw = streaks(r, W, W, 3, 14), rust = fbm(2162, W, W, [8, 4], [1, 0.6]);
+    const phase = (x, y) => (((y + x / 4) % 16) + 16) % 16;
+    const prof = (p) => { const t = (p - 1) / 11; return t < 0 || t > 1 ? 0 : Math.sin(t * Math.PI); };
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) H.set(x, y, prof(phase(x, y)) * 3.4 + (draw(x, y) - 0.5) * 0.12);
+    return bake(H, (x, y) => {
+      const p = phase(x, y), w = prof(p);
+      if (w <= 0) return [34, 34, 36];
+      let c = shade(mix([122, 124, 130], [138, 140, 146], smooth(-0.2, 0.2, rust(x, y))), 1 + (draw(x, y) - 0.5) * 0.06);
+      c = mix(c, [112, 76, 52], smooth(0.2, 0.4, rust(x, y) + (draw(x + 7, y) - 0.5) * 0.3) * 0.55);
+      return c;
+    }, 0.55, { gloss: 0.12, cavity: 0.1 });
   };
 
   const MAT = {
