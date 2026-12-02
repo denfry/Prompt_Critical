@@ -13,3 +13,7 @@ The time needed depends on source activity, distance (0.5 m) and wall thickness,
 Good film shows what radiography sees: porosity, lack of fusion, hook cracks, shrinkage cavities. Laminations and eccentricity are ultrasonic findings and don't appear. An inspected pipe gets the RT mark. An uninspected weld may hide a defect, and a defective weld under pressure bursts.
 
 While the source is out it is bare, half a metre from your face. A long exposure doses the radiographer; in real life that is how radiographers most often got overexposed.
+
+## Lost source
+
+The radiation accidents with the most victims started with a source nobody was looking after, not with a reactor. A tracked source that lies on the ground outside every station for 10 minutes, or vanishes into storage nobody can look into, becomes an orphan. The station that owns it (the one named on its capsule, or else the station on whose ground it was last seen) gets a P1 alarm with a siren and a SOURCE_LOST entry in its journal. An orphan source never despawns and keeps radiating. Villagers within 8 m of a bare category 1 or 2 source take the dose a player would take on that spot: they grow weak, and enough of it kills them with radiation sickness.

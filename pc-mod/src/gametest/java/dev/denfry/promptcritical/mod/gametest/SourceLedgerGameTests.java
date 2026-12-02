@@ -5,12 +5,18 @@ import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.environment.ActivityData;
 import dev.denfry.promptcritical.mod.environment.RadiationService;
 import dev.denfry.promptcritical.mod.environment.SourceLedger;
+import dev.denfry.promptcritical.mod.environment.VillagerDose;
 import dev.denfry.promptcritical.mod.isotopes.IsotopeComponents;
 import dev.denfry.promptcritical.mod.isotopes.IsotopeComponents.SourceSpec;
 import dev.denfry.promptcritical.mod.radiation.ContaminationService;
 import dev.denfry.promptcritical.mod.registry.PcItems;
 import dev.denfry.promptcritical.mod.station.StationRegistry;
+import dev.denfry.promptcritical.mod.station.Stations;
+import dev.denfry.promptcritical.sim.core.Severity;
 import dev.denfry.promptcritical.sim.isotopes.CapsuleForm;
+import dev.denfry.promptcritical.sim.journal.JournalAction;
+import dev.denfry.promptcritical.sim.journal.JournalEntry;
+import dev.denfry.promptcritical.sim.journal.JournalFilter;
 import dev.denfry.promptcritical.sim.journal.StationRecord;
 import dev.denfry.promptcritical.sim.radiation.Emitter;
 import java.nio.charset.StandardCharsets;
@@ -23,9 +29,11 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.npc.Villager;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -347,6 +355,149 @@ public final class SourceLedgerGameTests {
             reg.remove(st.stationId());
             // станция соседнего теста на том же чанке: вернуть ей чанк, который перехватила наша
             if (shadowed != null && reg.get(shadowed.stationId()) != null) reg.put(shadowed);
+        }
+        h.succeed();
+    }
+
+    // ------------------------------------------------------------------ бесхозный источник (12 §12.3.3)
+
+    private static final UUID STATION_OWNER = UUID.nameUUIDFromBytes("pc-gametest:orphan-owner".getBytes(StandardCharsets.UTF_8));
+
+    private static void stoneFloor(GameTestHelper h) {
+        for (int x = 1; x <= 10; x++)
+            for (int z = 1; z <= 10; z++) h.setBlock(new BlockPos(x, 1, z), Blocks.STONE.defaultBlockState());
+    }
+
+    private static List<JournalEntry> lost(StationRegistry reg, StationRecord st) {
+        return reg.journal().query(st.stationId(), JournalFilter.ALL, 50).stream()
+                .filter(e -> e.action() == JournalAction.SOURCE_LOST).toList();
+    }
+
+    /**
+     * Призрак без владельца в капсуле стал бесхозным (12 §12.3.3): запись SOURCE_LOST (CRITICAL) уходит станции, на
+     * чьей земле его видели последним; житель в 3 м от источника Co-60 категории 2 получает дозу и слабость, житель в
+     * 12 м — ничего.
+     */
+    @GameTest(template = LARGE)
+    public static void orphanSourceDosesVillagersAndJournalsTheLoss(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        long now = level.getGameTime();
+        stoneFloor(h);
+        StationRegistry reg = StationRegistry.of(level.getServer());
+        Vec3 at = h.absoluteVec(new Vec3(1.5, 2.2, 1.5));
+        ChunkPos chunk = new ChunkPos(BlockPos.containing(at));
+        StationRecord shadowed = reg.at(level.dimension(), chunk);
+        StationRecord st = StationRecord.create(UUID.randomUUID(), reg.uniqueName("gametest"), STATION_OWNER,
+                reg.dimensionIndex(level.dimension()), chunk.toLong(), now);
+        reg.put(st);
+        Villager near = h.spawnWithNoFreeWill(EntityType.VILLAGER, new Vec3(4.5, 2, 1.5));
+        Villager far = h.spawnWithNoFreeWill(EntityType.VILLAGER, new Vec3(10.5, 2, 9.5));
+        try {
+            ItemStack src = cobalt(now, SourceSpec.special());
+            UUID id = SourceLedger.sight(level, src, at, null, true);
+            h.assertTrue(id != null, "a category 2 source is tracked");
+            List<Vec3> watcher = List.of(at);
+            long t = now + 100;
+            SourceLedger.tick(level, t, watcher);
+            t += SourceLedger.GRACE_TICKS;
+            SourceLedger.tick(level, t, watcher);
+            h.assertValueEqual(SourceLedger.get(level.getServer(), id).status(), SourceLedger.Status.UNSEEN, "a ghost after the grace");
+            h.assertTrue(lost(reg, st).isEmpty(), "no loss is journalled before isotopes.orphan_after_s");
+            t += 20L * 86_400;
+            SourceLedger.tick(level, t, watcher);
+            h.assertValueEqual(SourceLedger.get(level.getServer(), id).status(), SourceLedger.Status.ORPHAN, "an orphan source");
+            List<JournalEntry> lost = lost(reg, st);
+            h.assertTrue(lost.size() == 1 && lost.get(0).severity() == Severity.CRITICAL
+                    && lost.get(0).target().contains(SourceLedger.shortId(id)), "the station on whose ground it was seen journals the loss: " + lost);
+
+            VillagerDose.tick(level, t);
+            h.assertTrue(near.hasEffect(MobEffects.WEAKNESS) && VillagerDose.totalSv(near) > 0,
+                    "a villager 3 m from the orphan source is dosed and weak: " + VillagerDose.totalSv(near) + " Sv");
+            h.assertTrue(!far.hasEffect(MobEffects.WEAKNESS) && VillagerDose.totalSv(far) == 0, "a villager 12 m away is not dosed");
+
+            // найден и уничтожен: реестр чист для других тестов
+            SourceLedger.sight(level, src, at, null, false);
+            h.assertValueEqual(SourceLedger.get(level.getServer(), id).status(), SourceLedger.Status.SEEN, "found again");
+            ItemEntity drop = new ItemEntity(level, at.x, at.y, at.z, src);
+            level.addFreshEntity(drop);
+            drop.kill();
+        } finally {
+            near.discard();
+            far.discard();
+            reg.remove(st.stationId());
+            if (shadowed != null && reg.get(shadowed.stationId()) != null) reg.put(shadowed);
+        }
+        h.succeed();
+    }
+
+    /**
+     * Источник, брошенный на земле вне территории станций, через {@code isotopes.orphan_after_s} — бесхозный
+     * (12 §12.3.3), хотя его видно каждую секунду: потерю журналирует станция-владелец из капсулы, где бы она ни была;
+     * житель рядом облучается, житель рядом с источником категории 3 — нет. Поднятый источник снова под контролем.
+     */
+    @GameTest(template = LARGE)
+    public static void sourceLeftOnTheGroundBecomesOrphan(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        long now = level.getGameTime();
+        stoneFloor(h);
+        // угол площадки на земле без станции (чанк могла занять станция соседнего теста) и противоположный ему
+        double[] corners = {1.5, 10.5};
+        Vec3 a = null;
+        for (double x : corners)
+            for (double z : corners) {
+                Vec3 c = new Vec3(x, 2.2, z);
+                if (a == null && Stations.stationAt(level, BlockPos.containing(h.absoluteVec(c))) == null) a = c;
+            }
+        h.assertTrue(a != null, "a corner of the test floor off station ground");
+        Vec3 b = new Vec3(12 - a.x, 2.2, 12 - a.z);
+        double sx = Math.signum(b.x - a.x), sz = Math.signum(b.z - a.z);
+
+        StationRegistry reg = StationRegistry.of(level.getServer());
+        ChunkPos home = new ChunkPos(new ChunkPos(h.absolutePos(BlockPos.ZERO)).x + 1000, 0);
+        StationRecord st = StationRecord.create(UUID.randomUUID(), reg.uniqueName("gametest"), STATION_OWNER,
+                reg.dimensionIndex(level.dimension()), home.toLong(), now);
+        reg.put(st);
+        Villager near = h.spawnWithNoFreeWill(EntityType.VILLAGER, a.add(2 * sx, -0.2, 2 * sz));
+        Villager byWeak = h.spawnWithNoFreeWill(EntityType.VILLAGER, b.add(-2 * sx, -0.2, -2 * sz));
+        ItemEntity drop = null, weakDrop = null;
+        try {
+            Vec3 at = h.absoluteVec(a), weakAt = h.absoluteVec(b);
+            drop = new ItemEntity(level, at.x, at.y, at.z, cobalt(now, SourceSpec.special().withOwner(st.stationId(), st.name())));
+            drop.setDeltaMovement(Vec3.ZERO);
+            level.addFreshEntity(drop);
+            // 37 ГБк Co-60: A/D = 1,2 — категория 3
+            ItemStack weak = new ItemStack(PcItems.SEALED_SOURCE.get());
+            weak.set(ActivityData.ACTIVITY.get(), new ActivityData(now, 1e-4, 8.9, Map.of(Emitter.CO60.name(), 3.7e10)));
+            weakDrop = new ItemEntity(level, weakAt.x, weakAt.y, weakAt.z, weak);
+            weakDrop.setDeltaMovement(Vec3.ZERO);
+            level.addFreshEntity(weakDrop);
+
+            SourceLedger.sightOnGround(level, drop);
+            UUID id = drop.getItem().get(SourceLedger.SOURCE_ID.get());
+            h.assertTrue(id != null, "the dropped source is tracked");
+            SourceLedger.tick(level, now + 100, List.of(at));
+            h.assertValueEqual(SourceLedger.get(level.getServer(), id).status(), SourceLedger.Status.SEEN, "just dropped");
+            SourceLedger.sightOnGround(level, drop); // виден снова на том же месте: срок не начинается заново
+            SourceLedger.tick(level, now + 20L * 86_400, List.of());
+            h.assertValueEqual(SourceLedger.get(level.getServer(), id).status(), SourceLedger.Status.ORPHAN, "left on the ground: orphan");
+            h.assertTrue(st.stationId().equals(SourceLedger.get(level.getServer(), id).ownerStation()), "the capsule names the owner station");
+            List<JournalEntry> lost = lost(reg, st);
+            h.assertTrue(lost.size() == 1 && lost.get(0).severity() == Severity.CRITICAL, "the owner station journals the loss: " + lost);
+
+            VillagerDose.tick(level, now);
+            h.assertTrue(near.hasEffect(MobEffects.WEAKNESS) && VillagerDose.totalSv(near) > 0,
+                    "a villager 3 m from the source on the ground is dosed and weak");
+            h.assertTrue(!byWeak.hasEffect(MobEffects.WEAKNESS) && VillagerDose.totalSv(byWeak) == 0,
+                    "a category 3 source does not dose villagers");
+
+            SourceLedger.sight(level, drop.getItem(), at, null, false);
+            h.assertValueEqual(SourceLedger.get(level.getServer(), id).status(), SourceLedger.Status.SEEN, "picked up: under control again");
+        } finally {
+            if (drop != null) drop.kill(); // уничтожен: из реестра
+            if (weakDrop != null) weakDrop.discard();
+            near.discard();
+            byWeak.discard();
+            reg.remove(st.stationId());
         }
         h.succeed();
     }

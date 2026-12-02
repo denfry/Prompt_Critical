@@ -38,6 +38,8 @@ public final class StationText {
         m("computer.owned", "E_ACCESS: this computer is recorded as %s's", "E_ACCESS: этот компьютер записан за игроком %s");
         m("computer.bound", "Computer %s now acts with your station rights", "Компьютер %s теперь действует с вашими правами на станции");
         m("announce", "[Station %s] level %s event: %s", "[Станция %s] событие уровня %s: %s");
+        m("source_lost", "P1 [Station %s] ORPHAN SOURCE %s: out of control for %s s, last seen at %s %s %s. Find it and shield it",
+                "P1 [Станция %s] БЕСХОЗНЫЙ ИСТОЧНИК %s: вне контроля %s с, последний раз видели в точке %s %s %s. Найдите его и уберите в защиту");
     }
 
     private StationText() {

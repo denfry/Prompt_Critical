@@ -413,6 +413,41 @@ public final class Stations {
     }
 
     /**
+     * Учтённый источник стал бесхозным (12 §12.3.3): станции-владельцу — запись {@link JournalAction#SOURCE_LOST}
+     * (CRITICAL, §4d.8.2) от имени автоматики {@code SOURCE_LEDGER} и тревога P1 (03c) всем её членам в сети: красная
+     * строка, двухтональная сирена, как у ревуна P1, и метка на карте. Тревога идёт игрокам, а не на табло: табло
+     * сигнализирует машины в своём радиусе, а пропажа источника — событие станции. Владелец — станция из капсулы
+     * источника, а если её нет или она распущена — станция, на чьей земле источник видели последним.
+     *
+     * @param at       где источник видели последним
+     * @param owner    станция-владелец из капсулы; {@code null} — владельца нет
+     * @param source   короткий номер источника
+     * @param seconds  сколько источник пробыл вне контроля, с
+     * @return кому ушла тревога; пусто — станции-владельца нет
+     */
+    public static List<ServerPlayer> sourceLost(ServerLevel level, BlockPos at, @Nullable UUID owner, String source, long seconds) {
+        StationRegistry r = StationRegistry.of(level.getServer());
+        if (r == null) return List.of();
+        StationRecord s = owner == null ? null : r.get(owner);
+        if (s == null) s = r.at(level.dimension(), new ChunkPos(at));
+        if (s == null) return List.of();
+        r.append(StationRegistry.auto(s.stationId(), level.getGameTime(), "SOURCE_LEDGER", JournalAction.SOURCE_LOST, "source " + source,
+                "orphan " + seconds + " s, last at " + level.dimension().location() + " " + at.toShortString(), Severity.CRITICAL));
+        StationRecord st = s;
+        Component line = StationText.msg("source_lost", st.name(), source, seconds, at.getX(), at.getY(), at.getZ())
+                .withStyle(ChatFormatting.RED);
+        List<ServerPlayer> to = level.getServer().getPlayerList().getPlayers().stream()
+                .filter(p -> st.isMember(p.getUUID(), teamOf(p))).toList();
+        for (ServerPlayer p : to) {
+            p.sendSystemMessage(line);
+            p.playNotifySound(dev.denfry.promptcritical.mod.sound.PcSfx.AGZ_SIREN.get(), SoundSource.MASTER, 1f, 1.15f);
+            dev.denfry.promptcritical.mod.compat.XaeroWaypoints.offer(p, "Source " + source, at,
+                    dev.denfry.promptcritical.mod.compat.XaeroWaypoints.RED, level.dimension());
+        }
+        return to;
+    }
+
+    /**
      * Объявление события уровня {@code level} шкалы §4d.8.3, если он не ниже {@code journal.announce_min_level}: команде
      * станции, соседям в 256 м, всему серверу, со звуком или титром.
      */

@@ -62,8 +62,11 @@ import org.jetbrains.annotations.Nullable;
  * Хранилища, которые не просмотреть (AE2, Refined Storage, телепортирующие трубы), источник не прячут: если место, где
  * его видели последним, под наблюдением (чанк загружен, игрок ближе {@link ContainerActivityScan#RANGE_M} м), а предмета
  * нигде нет дольше {@link #GRACE_TICKS} тиков, он становится призраком {@link Status#UNSEEN} и излучает из этой точки.
- * Через {@code isotopes.orphan_after_s} призрак — бесхозный источник: последний державший его игрок получает тревогу,
- * запись уходит в журнал сервера. Призрак снимается, когда предмет снова увиден, когда он пропал рядом с нашей установкой
+ * Через {@code isotopes.orphan_after_s} призрак — бесхозный источник {@link Status#ORPHAN} (12 §12.3.3); бесхозным
+ * становится и источник, пролежавший столько же на земле вне территории станций. Станция-владелец (из капсулы, иначе
+ * станция, на чьей земле его видели последним) получает тревогу P1 и запись {@code SOURCE_LOST} в журнал
+ * ({@link Stations#sourceLost}), последний державший его игрок — тревогу и метку. Жителей рядом облучает
+ * {@link VillagerDose}. Призрак снимается, когда предмет снова увиден, когда он пропал рядом с нашей установкой
  * (она приняла его в свой учёт) или когда записано его уничтожение (лава и огонь, взрыв, кактус, пустота, /kill).
  * <p>
  * Уничтоженный предмет с активностью не уносит её из мира ({@link Ruin}): сгоревший в лаве или огне отдаёт летучие
@@ -101,11 +104,13 @@ public final class SourceLedger extends SavedData {
         ResourceKey<Level> dim;
         Vec3 at;
         long lastSeen;
-        long missingSince = -1, unseenSince = -1;
+        /** {@code looseSince} — с какого тика источник лежит на земле вне территории станций; -1 — не лежит. */
+        long missingSince = -1, unseenSince = -1, looseSince = -1;
         ActivityData activity;
         int count;
+        /** Станция-владелец из капсулы ({@code source_spec}); {@code null} — владельца нет. */
         @Nullable
-        UUID carriedBy, lastPlayer;
+        UUID carriedBy, lastPlayer, ownerStation;
         boolean alarmed;
 
         Entry(UUID id, ResourceKey<Level> dim, Vec3 at, ActivityData activity, int count) {
@@ -128,8 +133,20 @@ public final class SourceLedger extends SavedData {
             return at;
         }
 
+        /** Бесхозный — и призрак после тревоги, и брошенный на земле после тревоги: оба вне контроля. */
         public Status status() {
-            return unseenSince < 0 ? Status.SEEN : alarmed ? Status.ORPHAN : Status.UNSEEN;
+            return alarmed ? Status.ORPHAN : unseenSince < 0 ? Status.SEEN : Status.UNSEEN;
+        }
+
+        /** Станция-владелец из капсулы источника; {@code null} — у источника её нет. */
+        @Nullable
+        public UUID ownerStation() {
+            return ownerStation;
+        }
+
+        /** Категория МАГАТЭ всего стека на {@code now} (12 §12.3.3: жителей облучают категории ≤ 2). */
+        int category(long now) {
+            return IaeaCategory.of(IaeaCategory.ratio(activity.inventory(now)) * count);
         }
 
         /** Активность всего стека на момент {@code now}, Бк. */
@@ -215,6 +232,15 @@ public final class SourceLedger extends SavedData {
      */
     @Nullable
     public static UUID sight(ServerLevel level, ItemStack stack, Vec3 at, @Nullable ServerPlayer carrier, boolean mayTag) {
+        return sight(level, stack, at, carrier, mayTag, false);
+    }
+
+    /**
+     * @param loose источник лежит на земле вне территории станций: срок {@code isotopes.orphan_after_s} идёт с первой
+     *              такой встречи подряд, а не с последней (12 §12.3.3); любая другая встреча его обрывает
+     */
+    @Nullable
+    private static UUID sight(ServerLevel level, ItemStack stack, Vec3 at, @Nullable ServerPlayer carrier, boolean mayTag, boolean loose) {
         if (stack.isEmpty()) return null;
         if (mayTag) encapsulateLegacy(stack);
         ActivityData a = stack.get(ActivityData.ACTIVITY.get());
@@ -229,11 +255,13 @@ public final class SourceLedger extends SavedData {
         SourceLedger l = of(level.getServer());
         if (l == null) return id;
         Entry e = l.entries.get(id);
+        boolean wasGhost = false;
         if (e == null) {
             if (!tracked(a, stack.getCount(), now)) return null; // распался ниже порога: метка остаётся, учёт — нет
             e = new Entry(id, level.dimension(), at, a, stack.getCount());
             l.entries.put(id, e);
         } else if (e.unseenSince >= 0) {
+            wasGhost = true;
             ServerLevel old = level.getServer().getLevel(e.dim);
             if (old != null) RadiationService.removeSource(old, e.at);
         }
@@ -244,7 +272,13 @@ public final class SourceLedger extends SavedData {
         e.lastSeen = now;
         e.missingSince = -1;
         e.unseenSince = -1;
-        e.alarmed = false;
+        // снова лежащим вне станций брошенный источник остаётся бесхозным, срок не сбрасывается; поднятый или убранный — нет
+        if (!loose || e.looseSince < 0 || wasGhost) {
+            e.alarmed = false;
+            e.looseSince = loose ? now : -1;
+        }
+        SourceSpec spec = stack.get(IsotopeComponents.SOURCE_SPEC.get());
+        e.ownerStation = spec == null ? null : spec.ownerStation().orElse(null);
         e.carriedBy = carrier == null ? null : carrier.getUUID();
         if (carrier != null) e.lastPlayer = carrier.getUUID();
         l.setDirty();
@@ -266,9 +300,13 @@ public final class SourceLedger extends SavedData {
         if (!st.has(SOURCE_ID.get())) st.set(SOURCE_ID.get(), UUID.randomUUID());
     }
 
-    /** Источник на земле не исчезает через 5 минут (04d §4d.6.2). */
-    static void sightOnGround(ServerLevel level, ItemEntity item) {
-        if (sight(level, item.getItem(), item.position().add(0, 0.2, 0), null, true) != null) item.setUnlimitedLifetime();
+    /**
+     * Источник на земле не исчезает через 5 минут (04d §4d.6.2); лежащий вне территории станций — вне владения станции,
+     * и через {@code isotopes.orphan_after_s} он бесхозный (12 §12.3.3).
+     */
+    public static void sightOnGround(ServerLevel level, ItemEntity item) {
+        boolean loose = Stations.stationAt(level, item.blockPosition()) == null;
+        if (sight(level, item.getItem(), item.position().add(0, 0.2, 0), null, true, loose) != null) item.setUnlimitedLifetime();
     }
 
     /** Всё, что игрок несёт, включая предмет на курсоре открытого меню. */
@@ -316,14 +354,21 @@ public final class SourceLedger extends SavedData {
         double r2 = ContainerActivityScan.RANGE_M * ContainerActivityScan.RANGE_M;
         for (var it = l.entries.values().iterator(); it.hasNext(); ) {
             Entry e = it.next();
-            if (e.dim != level.dimension() || now - e.lastSeen <= FRESH_TICKS) continue;
+            if (e.dim != level.dimension()) continue;
+            // брошенный на земле виден каждую секунду, поэтому срок проверяется до свежести встречи
+            if (e.looseSince >= 0 && e.unseenSince < 0 && !e.alarmed && now - e.looseSince >= orphanTicks()) {
+                e.alarmed = true;
+                l.setDirty();
+                alarm(level, e, now - e.looseSince);
+            }
+            if (now - e.lastSeen <= FRESH_TICKS) continue;
             if (e.carriedBy != null && level.getServer().getPlayerList().getPlayer(e.carriedBy) == null) continue;
             if (e.unseenSince >= 0) {
                 RadiationService.source(level, e.at, e.source(now));
                 if (!e.alarmed && now - e.unseenSince >= orphanTicks()) {
                     e.alarmed = true;
                     l.setDirty();
-                    alarm(level, e);
+                    alarm(level, e, now - e.unseenSince);
                 }
                 continue;
             }
@@ -349,16 +394,38 @@ public final class SourceLedger extends SavedData {
         }
     }
 
-    private static void alarm(ServerLevel level, Entry e) {
+    /**
+     * Источник стал бесхозным, пробыв вне контроля {@code outTicks}: станции-владельцу — тревога P1 и запись в журнал
+     * (12 §12.3.3), последнему державшему — тревога, если он её ещё не получил как член станции, и метка на карте.
+     */
+    private static void alarm(ServerLevel level, Entry e, long outTicks) {
         BlockPos p = BlockPos.containing(e.at);
-        PromptCritical.LOGGER.warn("Orphan source {} at {} {}: unseen for {} s", e.id, e.dim.location(), p.toShortString(), orphanTicks() / 20);
-        ServerPlayer owner = e.lastPlayer == null ? null : level.getServer().getPlayerList().getPlayer(e.lastPlayer);
-        if (owner != null) {
-            owner.displayClientMessage(RadiationService.msg("source_orphan", shortId(e.id), p.getX(), p.getY(), p.getZ())
+        long s = outTicks / 20;
+        PromptCritical.LOGGER.warn("Orphan source {} at {} {}: out of control for {} s", e.id, e.dim.location(), p.toShortString(), s);
+        List<ServerPlayer> told = Stations.sourceLost(level, p, e.ownerStation, shortId(e.id), s);
+        ServerPlayer holder = e.lastPlayer == null ? null : level.getServer().getPlayerList().getPlayer(e.lastPlayer);
+        if (holder != null && !told.contains(holder)) {
+            holder.displayClientMessage(RadiationService.msg("source_orphan", shortId(e.id), p.getX(), p.getY(), p.getZ())
                     .withStyle(ChatFormatting.RED), false);
-            dev.denfry.promptcritical.mod.compat.XaeroWaypoints.offer(owner, "Source " + shortId(e.id), p,
+            dev.denfry.promptcritical.mod.compat.XaeroWaypoints.offer(holder, "Source " + shortId(e.id), p,
                     dev.denfry.promptcritical.mod.compat.XaeroWaypoints.RED, e.dim);
         }
+    }
+
+    /**
+     * Открытые источники категории МАГАТЭ ≤ {@code maxCategory}, излучающие призраком из последней точки в этом
+     * измерении (12 §12.3.3): по ним {@link VillagerDose} облучает жителей. Замороженные (держатель вне сети) не светят.
+     */
+    static List<VillagerDose.Spot> ghosts(ServerLevel level, long now, int maxCategory) {
+        SourceLedger l = of(level.getServer());
+        if (l == null || l.entries.isEmpty()) return List.of();
+        List<VillagerDose.Spot> out = new ArrayList<>();
+        for (Entry e : l.entries.values()) {
+            if (e.dim != level.dimension() || e.unseenSince < 0) continue;
+            if (e.carriedBy != null && level.getServer().getPlayerList().getPlayer(e.carriedBy) == null) continue;
+            if (e.category(now) <= maxCategory) out.add(new VillagerDose.Spot(e.at, e.source(now)));
+        }
+        return out;
     }
 
     /** Наша установка рядом (свой учёт активности или блок-сущность мода) — пропажу считаем приёмом в установку. */
@@ -600,10 +667,12 @@ public final class SourceLedger extends SavedData {
             c.putLong("seen", e.lastSeen);
             c.putLong("missing", e.missingSince);
             c.putLong("unseen", e.unseenSince);
+            c.putLong("loose", e.looseSince);
             c.putInt("count", e.count);
             c.putBoolean("alarmed", e.alarmed);
             if (e.carriedBy != null) c.putUUID("carried", e.carriedBy);
             if (e.lastPlayer != null) c.putUUID("player", e.lastPlayer);
+            if (e.ownerStation != null) c.putUUID("owner", e.ownerStation);
             ActivityData.CODEC.encodeStart(NbtOps.INSTANCE, e.activity).result().ifPresent(t -> c.put("activity", t));
             list.add(c);
         }
@@ -623,9 +692,11 @@ public final class SourceLedger extends SavedData {
             e.lastSeen = c.getLong("seen");
             e.missingSince = c.getLong("missing");
             e.unseenSince = c.getLong("unseen");
+            e.looseSince = c.contains("loose") ? c.getLong("loose") : -1; // записи до 12 §12.3.3: не лежал
             e.alarmed = c.getBoolean("alarmed");
             e.carriedBy = c.hasUUID("carried") ? c.getUUID("carried") : null;
             e.lastPlayer = c.hasUUID("player") ? c.getUUID("player") : null;
+            e.ownerStation = c.hasUUID("owner") ? c.getUUID("owner") : null;
             l.entries.put(e.id, e);
         }
         return l;

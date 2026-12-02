@@ -503,6 +503,7 @@ public final class RadiationService {
         FalloutService.tick(level, now);
         gatherItems(level, now);
         SourceLedger.tick(level, now);
+        VillagerDose.tick(level, now);
         for (ServerPlayer p : level.players()) {
             if (!p.isSpectator() && RadonField.due(now, p)) RadonField.refresh(level, p); // наблюдатель проходит сквозь стены: заливку не тратим
             // внешнее облучение — за фартуком, если он надет; вдох облака — под маску по нуклиду (йод отдельно, 04b §4b.7.3)
@@ -551,17 +552,26 @@ public final class RadiationService {
             if (key != null) p.displayClientMessage(msg(key).withStyle(st.ordinal() >= 4 ? ChatFormatting.RED : ChatFormatting.GOLD), false);
         }
         d.putInt("stage", st.ordinal());
+        sickness(p, level, acute);
+    }
+
+    /**
+     * Детерминированные эффекты острой дозы {@code acute}, Гр, у человека — игрока или жителя (12 §12.3.3); эффекты
+     * держатся 3 с, поэтому вызывать раз в секунду.
+     */
+    static void sickness(net.minecraft.world.entity.LivingEntity e, ServerLevel level, double acute) {
+        RadiationSickness.Stage st = RadiationSickness.stage(acute);
         if (st.ordinal() >= RadiationSickness.Stage.MILD.ordinal()) {
-            p.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, st.ordinal() >= 3 ? 1 : 0, false, false));
-            if (level.random.nextInt(60) == 0) p.addEffect(new MobEffectInstance(MobEffects.CONFUSION, 160, 0, false, false));
+            e.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, st.ordinal() >= 3 ? 1 : 0, false, false));
+            if (level.random.nextInt(60) == 0) e.addEffect(new MobEffectInstance(MobEffects.CONFUSION, 160, 0, false, false));
         }
-        if (st.ordinal() >= RadiationSickness.Stage.MODERATE.ordinal()) p.addEffect(new MobEffectInstance(MobEffects.HUNGER, 60, 1, false, false));
+        if (st.ordinal() >= RadiationSickness.Stage.MODERATE.ordinal()) e.addEffect(new MobEffectInstance(MobEffects.HUNGER, 60, 1, false, false));
         if (st.ordinal() >= RadiationSickness.Stage.SEVERE.ordinal())
-            p.addEffect(new MobEffectInstance(MobEffects.WITHER, 60, st == RadiationSickness.Stage.EXTREMELY_SEVERE ? 1 : 0, false, false));
+            e.addEffect(new MobEffectInstance(MobEffects.WITHER, 60, st == RadiationSickness.Stage.EXTREMELY_SEVERE ? 1 : 0, false, false));
         // свыше 20 Гр — церебральная форма: смерть за минуты
         if (acute >= 20) {
             DamageSource src = new DamageSource(level.registryAccess().registryOrThrow(Registries.DAMAGE_TYPE).getHolderOrThrow(RADIATION));
-            p.hurt(src, Float.MAX_VALUE);
+            e.hurt(src, Float.MAX_VALUE);
         }
     }
 }
