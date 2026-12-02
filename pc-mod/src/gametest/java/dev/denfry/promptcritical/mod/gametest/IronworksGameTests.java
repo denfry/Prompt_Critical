@@ -6,6 +6,8 @@ import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.binding.SimBindings;
 import dev.denfry.promptcritical.mod.binding.SimLevelBinding;
 import dev.denfry.promptcritical.mod.block.PcProperties;
+import dev.denfry.promptcritical.mod.environment.AirQualityService;
+import dev.denfry.promptcritical.mod.environment.EmissionFactors;
 import dev.denfry.promptcritical.mod.foundry.FoundryDevice;
 import dev.denfry.promptcritical.mod.ironworks.BlastFurnaceControllerBlockEntity;
 import dev.denfry.promptcritical.mod.ironworks.CastHouseMachineBlockEntity;
@@ -17,6 +19,8 @@ import dev.denfry.promptcritical.mod.ironworks.LadleBlockEntity;
 import dev.denfry.promptcritical.mod.registry.PcBlocks;
 import dev.denfry.promptcritical.mod.registry.PcFluids;
 import dev.denfry.promptcritical.mod.registry.PcItems;
+import dev.denfry.promptcritical.sim.environment.EmissionFactor;
+import dev.denfry.promptcritical.sim.environment.EmissionLedger;
 import dev.denfry.promptcritical.sim.metallurgy.BlastFurnaceState;
 import dev.denfry.promptcritical.sim.metallurgy.BlastFurnaceUnit;
 import dev.denfry.promptcritical.sim.metallurgy.CokeBattery;
@@ -162,6 +166,18 @@ public final class IronworksGameTests {
                     h.assertTrue(hot, "fresh coke is hot");
                     h.assertTrue(breeze >= 1, "breeze in the chest, got " + breeze);
                     h.assertTrue(batteryUnit(h, m).battery().oven(0) == OvenState.EMPTY, "oven empty after push");
+                })
+                .thenExecuteAfter(25, () -> {
+                    // 14 §14.1.3: пыль выдачи — у двери, SO₂ сероводорода — трубой батареи (обогрева газом в тесте нет)
+                    CokeOvenBlockEntity m = ((CokeOvenBlockEntity) h.getBlockEntity(origin)).master();
+                    var ledger = AirQualityService.ledger(h.getLevel()).sources();
+                    EmissionLedger.Source push = ledger.get("coke_push@" + m.getBlockPos().toShortString());
+                    EmissionLedger.Source stack = ledger.get("coke_battery@" + m.getBlockPos().toShortString());
+                    h.assertTrue(push != null && stack != null, "push and stack sources in the ledger");
+                    double pm = push.dayKg(EmissionLedger.Pollutant.PM), so2 = stack.dayKg(EmissionLedger.Pollutant.SO2);
+                    h.assertTrue(pm > 0 && push.dayKg(EmissionLedger.Pollutant.SO2) == 0, "door: dust only, PM " + pm + " kg");
+                    EmissionFactor ef = EmissionFactors.get(EmissionFactors.COKE_OVEN);
+                    h.assertTrue(Math.abs(so2 / pm - ef.so2Kg() / ef.pmKg()) < 1e-6, "stack SO₂ " + so2 + " kg per door PM " + pm + " kg");
                 })
                 .thenSucceed();
     }

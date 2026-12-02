@@ -92,11 +92,19 @@ public final class AirQualityService {
      */
     public static void emit(ServerLevel level, BlockPos top, double heightM, double exitK, CombustionResult r, String id,
             EmissionLedger.Category category) {
+        emit(level, top, heightM, exitK, r, id, category, true);
+    }
+
+    /**
+     * @param ducted газ идёт по тракту в трубу: его чистят аппараты у трубы (§14.2) и меряет САКВ у устья (§14.1.4);
+     *               у неорганизованного источника (склад, дверь печи) тракта нет — ни очистки, ни измерения
+     */
+    private static void emit(ServerLevel level, BlockPos top, double heightM, double exitK, CombustionResult r, String id,
+            EmissionLedger.Category category, boolean ducted) {
         if (r == null || !(r.fluegasKgS > 0)) return;
         double[] q = {r.so2KgS, r.noxKgS, r.pmKgS};
         // очистка на тракте: аппараты рядом с трубой (§14.2); расход газа при температуре устья
-        double flowM3S = r.fluegasKgS / (353 / Math.max(300, exitK));
-        FlueGasCleaner.apply(level, top, q, flowM3S, 72);
+        if (ducted) FlueGasCleaner.apply(level, top, q, r.fluegasKgS / (353 / Math.max(300, exitK)), 72);
         SOURCES.computeIfAbsent(level, l -> new HashMap<>()).put(top.immutable(),
                 new Source(top.immutable(), Math.max(1, heightM), exitK, r.fluegasKgS, q, level.getGameTime() + HOLD_TICKS));
         EmissionLedger ledger = ledger(level);
@@ -105,7 +113,7 @@ public final class AirQualityService {
         ledger.record(id, category, EmissionLedger.Pollutant.NOX, q[1], dt);
         ledger.record(id, category, EmissionLedger.Pollutant.PM, q[2], dt);
         // САКВ у устья трубы — выбросы измерены, отчётность без повышающего множителя (§14.1.4)
-        ledger.source(id, category).method = cems(level, top) ? EmissionLedger.Method.MEASURED : EmissionLedger.Method.CALCULATED;
+        ledger.source(id, category).method = ducted && cems(level, top) ? EmissionLedger.Method.MEASURED : EmissionLedger.Method.CALCULATED;
         ledger.record(id, category, EmissionLedger.Pollutant.CO2, r.co2KgS, dt);
         ledger.record(id, category, EmissionLedger.Pollutant.CH4, r.ch4KgS, dt);
         ledger.record(id, category, EmissionLedger.Pollutant.CO, r.coKgS, dt);
@@ -124,6 +132,20 @@ public final class AirQualityService {
      */
     public static void emit(ServerLevel level, BlockPos top, double heightM, double exitK, double flueKgS, double so2KgS, double noxKgS,
             double pmKgS, double co2KgS, double ch4KgS, String id, EmissionLedger.Category category) {
+        emit(level, top, heightM, exitK, massFlows(flueKgS, so2KgS, noxKgS, pmKgS, co2KgS, ch4KgS), id, category, true);
+    }
+
+    /**
+     * Неорганизованный выброс без трубы (14 §14.1.3: пыль открытого склада, выдачи кокса), кг/с: в поле у земли и в
+     * учёт, но мимо газоочистки — пыль штабеля к электрофильтру не подвести — и всегда расчётом, САКВ его не меряет.
+     * {@code carrierKgS} — воздух, уносящий выброс, {@code airK} — его температура.
+     */
+    public static void emitFugitive(ServerLevel level, BlockPos top, double heightM, double airK, double carrierKgS, double so2KgS,
+            double noxKgS, double pmKgS, String id, EmissionLedger.Category category) {
+        emit(level, top, heightM, airK, massFlows(carrierKgS, so2KgS, noxKgS, pmKgS, 0, 0), id, category, false);
+    }
+
+    private static CombustionResult massFlows(double flueKgS, double so2KgS, double noxKgS, double pmKgS, double co2KgS, double ch4KgS) {
         CombustionResult r = new CombustionResult();
         r.fluegasKgS = Math.max(1e-3, flueKgS);
         r.so2KgS = so2KgS;
@@ -131,7 +153,7 @@ public final class AirQualityService {
         r.pmKgS = pmKgS;
         r.co2KgS = co2KgS;
         r.ch4KgS = ch4KgS;
-        emit(level, top, heightM, exitK, r, id, category);
+        return r;
     }
 
     /**

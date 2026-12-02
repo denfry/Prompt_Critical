@@ -13,6 +13,8 @@ import java.util.Arrays;
 public final class MineNetwork {
     /** Итераций вентиляции на шаг SLOW (08 §8.2.7: ≤ 10, тёплый старт). */
     public static final int VENTILATION_ITERATIONS = 10;
+    /** Плотность метана при 20 °C и 101,325 кПа, кг/м³: 0,7168 при 0 °C × 273,15 / 293,15. */
+    public static final double CH4_KG_PER_M3 = 0.668;
 
     /** Сгоревший узел для привязки: заявка на разрушение, звук, ударная волна. */
     @FunctionalInterface
@@ -255,6 +257,34 @@ public final class MineNetwork {
         double s = 0;
         for (int n = 1; n < field.topology().nodeCount(); n++)
             s += field.emissionM3s(n, MineGas.CH4) + field.degasifiedM3s(n);
+        return s;
+    }
+
+    /**
+     * Метан, который исходящая струя выносит на поверхность, м³/с (14 §14.1.3: расход воздуха × концентрация): по
+     * ветвям, где воздух уходит в атмосферу, расход × доля CH₄ в узле, из которого он уходит. Газ скважин дегазации
+     * идёт по трубе и сюда не входит ({@link #degasifiedMethaneM3s()}). В установившемся режиме сумма равна
+     * газовыделению выработок после дегазации; при стоящем вентиляторе метан копится в шахте и наружу не идёт.
+     */
+    public double ventilationMethaneM3s() {
+        MineTopology t = field.topology();
+        if (t == null) return 0;
+        double s = 0;
+        for (int j = 0; j < t.branchCount(); j++) {
+            double q = ventilation.flow(j);
+            if (t.to(j) == MineTopology.ATMOSPHERE && t.from(j) != MineTopology.ATMOSPHERE && q > 0)
+                s += q * field.concentration(t.from(j), MineGas.CH4);
+            else if (t.from(j) == MineTopology.ATMOSPHERE && t.to(j) != MineTopology.ATMOSPHERE && q < 0)
+                s -= q * field.concentration(t.to(j), MineGas.CH4);
+        }
+        return s;
+    }
+
+    /** Метан, отобранный скважинами дегазации всех узлов на последнем шаге, м³/с. */
+    public double degasifiedMethaneM3s() {
+        if (!ready()) return 0;
+        double s = 0;
+        for (int n = 1; n < field.topology().nodeCount(); n++) s += field.degasifiedM3s(n);
         return s;
     }
 

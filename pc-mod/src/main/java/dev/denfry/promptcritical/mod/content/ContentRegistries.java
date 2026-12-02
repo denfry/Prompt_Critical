@@ -81,6 +81,7 @@ public final class ContentRegistries {
     private static void reload(AddReloadListenerEvent event) {
         event.addListener(new HandbookManager());
         event.addListener(new dev.denfry.promptcritical.mod.manufacturing.MachineSpecManager());
+        event.addListener(new dev.denfry.promptcritical.mod.environment.EmissionFactors());
     }
 
     private static void login(PlayerEvent.PlayerLoggedInEvent event) {

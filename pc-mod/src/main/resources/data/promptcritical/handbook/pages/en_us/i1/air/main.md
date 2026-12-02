@@ -26,3 +26,7 @@ A cleaner works if it stands within 8 blocks of the stack or furnace.
 - The [electrostatic precipitator](item:promptcritical:electrostatic_precipitator) catches ash by Deutsch–Anderson: 5000 m² of plates on 100 m³/s of gas give 99.3 %. It needs grid power. Without it the boiler keeps running and keeps dusting.
 - The [scrubber](item:promptcritical:fgd_absorber) sprays limestone slurry through the gas and takes about 97 % of the SO₂, using 1.6 kg of limestone (calcite) per kilogram caught.
 - A [CEMS analyzer](item:promptcritical:cems_analyzer) at the stack top measures the emissions. Without one, reporting uses the model value plus a 20 % margin.
+
+## Sources without a stack
+
+Some emissions come from no boiler at all. Every tonne of coke a battery pushes throws 0.5 kg of dust at the coke-side door. It also brings 1 kg of SO₂, but not through the door: the plant has no gas desulphurisation, so the hydrogen sulfide of the coke oven gas burns to SO₂ in the heating flues and leaves through the battery stack. A blast furnace tap and a converter heat add their dust per tonne of iron and steel. An open coal pile loses 0.01 kg of dust per tonne a day while the wind is above 5 m/s; a roof over it stops that. A mine's methane leaves with the return air and through the degasification vent, and every tonne of it counts as 28 tonnes of CO₂ against the quota. A precipitator or scrubber cleans only gas that goes up a stack, so the dust of a pile or of a coke push never reaches it. The factors live in the `emission_factors` datapack.
