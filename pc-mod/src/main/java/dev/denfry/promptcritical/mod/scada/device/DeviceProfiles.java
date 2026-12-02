@@ -714,16 +714,15 @@ public final class DeviceProfiles {
         m.put("state", l.state(u.sisPowered()).name());
         m.put("voting", v.name());
         Map<String, Object> ch = new LinkedHashMap<>();
-        int votes = 0;
         for (int i = 0; i < v.n && i < SisLogic.CHANNELS; i++) {
             Map<String, Object> c = new LinkedHashMap<>();
             c.put("mA", u.sisChannelMa(i));
             c.put("q", l.channelFault(i) ? "BAD" : "GOOD");
             c.put("state", l.channelState(i).name()); // OK, TRIP, FAULT (§3d.6.4) — как в pc_sis_cause
-            if (l.channelDemand(i)) votes++;
             ch.put(String.valueOf((char) ('A' + i)), c);
         }
-        m.put("votes", votes + "/" + v.n);
+        // канал в отказе по NE 43 голосует за останов (§3d.6.3) — голоса те же, что считает логика
+        m.put("votes", l.votes(v.n) + "/" + v.n);
         m.put("channels", ch);
         m.put("bypass", l.bypass());
         return List.of(m);

@@ -134,13 +134,51 @@ class SisEventLogTest {
         assertThat(log).filteredOn(e -> e.kind() == SoeKind.TEST).extracting(SoeEntry::step).containsExactly(1, 2, 2, 3, 2, 5);
         SoeEntry signed = log.get(log.size() - 1);
         assertThat(signed.detail()).isEqualTo("PASSED_ON_TIME");
-        assertThat(signed.value()).as("coverage").isEqualTo(1.0);
+        // 03d §3d.6.8: датчик 0,9, логика 0,99 — среднее по трём датчикам и логике, полная проверка ниже 1
+        double full = (3 * SisLogic.PTC_SENSOR + SisLogic.PTC_LOGIC) / 4;
+        assertThat(signed.value()).as("coverage").isCloseTo(full, within(1e-12)).isLessThan(1.0);
         assertThat(s.proofHistory(32)).singleElement().satisfies(p -> {
             assertThat(p.result()).isEqualTo(ProofResult.PASSED_ON_TIME);
-            assertThat(p.coverage()).isEqualTo(1.0);
+            assertThat(p.coverage()).isCloseTo(0.9225, within(1e-12));
             assertThat(p.findings()).isZero();
             assertThat(p.by()).isEqualTo("Steve");
         });
+    }
+
+    @Test
+    void proofTestCoverageGrowsStepByStepAndStaysBelowOne() {
+        SisLogic s = new SisLogic();
+        step(s, 12, 12, 12);
+        s.setBypass(true);
+        s.startProofTest();
+        for (int i = 0; i < 3; i++) s.testChannel(i, V);
+        // шаг 1 — ничего; шаг 2 — +0,9 за датчик; шаг 3 — логика +0,99, когда имитация дала k = 2 голоса
+        List<SoeEntry> steps = s.eventLog(5);
+        assertThat(steps).extracting(SoeEntry::step).containsExactly(1, 2, 2, 3, 2);
+        double[] expected = {0, 0.9 / 4, 1.8 / 4, (1.8 + 0.99) / 4, (2.7 + 0.99) / 4};
+        for (int i = 0; i < expected.length; i++)
+            assertThat(steps.get(i).value()).as("coverage after step %d", i).isCloseTo(expected[i], within(1e-12));
+        assertThat(steps).extracting(SoeEntry::value).isSorted().allSatisfy(c -> assertThat(c).isLessThan(1.0));
+
+        SisLogic one = new SisLogic();
+        one.step(DT, true, new double[] {12, 12, 12}, Voting.ONE_OO_ONE, true, SP, false);
+        one.setBypass(true);
+        one.startProofTest();
+        one.testChannel(0, Voting.ONE_OO_ONE);
+        one.setBypass(false);
+        one.signProofTest(Voting.ONE_OO_ONE, T, "Steve");
+        assertThat(one.proofHistory(1).get(0).coverage()).as("1oo1: sensor and logic").isCloseTo((0.9 + 0.99) / 2, within(1e-12));
+    }
+
+    @Test
+    void aFailedChannelCountsAsAVoteAsTheLogicCountsIt() {
+        SisLogic s = new SisLogic();
+        step(s, 12, 12, 12);
+        step(s, 17, 0, 12); // A за уставкой, B — обрыв линии: на 2oo3 это два голоса
+        assertThat(s.tripped()).isTrue();
+        assertThat(s.channelState(1)).isEqualTo(ChannelState.FAULT);
+        assertThat(s.votes(V.n)).isEqualTo(2);
+        assertThat(s.votes(1)).as("only the first n channels vote").isEqualTo(1);
     }
 
     @Test
@@ -156,7 +194,7 @@ class SisEventLogTest {
         ProofRecord p = s.proofHistory(5).get(0);
         assertThat(p.result()).isEqualTo(ProofResult.CHANNEL_FAILED);
         assertThat(p.findings()).isEqualTo(0b010);
-        assertThat(p.coverage()).isCloseTo(2.0 / 3, within(1e-12));
+        assertThat(p.coverage()).as("two sensors exercised, the logic never saw k votes").isCloseTo(2 * 0.9 / 4, within(1e-12));
         s.startProofTest();
         s.abortProofTest();
         assertThat(s.proofHistory(5)).as("an abort without findings is no proof test").hasSize(1);

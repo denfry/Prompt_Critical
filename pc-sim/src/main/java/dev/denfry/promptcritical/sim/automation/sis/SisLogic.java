@@ -47,6 +47,12 @@ public final class SisLogic {
     /** Глубина регистратора последовательности событий и журнала проверок (03d §3d.14.2: {@code getEventLog(n)}, n ≤ 256). */
     public static final int SOE_SIZE = 256, PROOF_LOG_SIZE = 32;
 
+    /**
+     * Покрытие проверки (PTC) по таблице 03d §3d.6.8: имитация на датчике (шаг 2) выявляет 0,9 его скрытых опасных
+     * отказов, срабатывание логики от неё (шаг 3) — 0,99.
+     */
+    public static final double PTC_SENSOR = 0.9, PTC_LOGIC = 0.99;
+
     /** Вид записи регистратора последовательности событий (SOE). */
     public enum SoeKind { CHANNEL, TRIP, RESET, BYPASS, TEST, FAULT }
 
@@ -64,7 +70,8 @@ public final class SisLogic {
 
     /**
      * Запись регистратора. {@code t} — часы блока, с; {@code channel} — 0…2 или −1 (не канальное событие);
-     * {@code value} — ток канала, мА (CHANNEL, FAULT, TRIP по первопричине) или охват проверки 0…1 (TEST);
+     * {@code value} — ток канала, мА (CHANNEL, FAULT, TRIP по первопричине) или покрытие проверки PTC после этого
+     * шага, 0…1 (TEST, см. {@link #PTC_SENSOR});
      * {@code code} — порядковый номер {@link ChannelState} (CHANNEL), {@link TripCause} (TRIP), {@link FaultKind}
      * (FAULT), {@link ProofResult} (TEST), 1/0 — байпас вкл/выкл (BYPASS) и сброс принят/запрещён (RESET);
      * {@code step} — шаг проверки 03d §3d.6.8 (TEST), иначе 0.
@@ -88,8 +95,8 @@ public final class SisLogic {
     }
 
     /**
-     * Запись журнала проверок (03d §3d.14.2 {@code getProofTests}): кто и когда закрыл проверку, итог, охват — доля
-     * каналов схемы, прошедших имитацию, и маска каналов, где найден отказ.
+     * Запись журнала проверок (03d §3d.14.2 {@code getProofTests}): кто и когда закрыл проверку, итог, покрытие PTC
+     * датчиков и логики (03d §3d.6.8, у полной проверки меньше 1) и маска каналов, где найден отказ.
      */
     public record ProofRecord(double t, String by, ProofResult result, double coverage, int findings) {
     }
@@ -113,8 +120,8 @@ public final class SisLogic {
     private final double[] chOnsetS = {Double.NaN, Double.NaN, Double.NaN};
     private int firstOut = -1;
     private boolean resetPrev;
-    /** n схемы последнего шага — для охвата при прерывании проверки. */
-    private int votingN = CHANNELS;
+    /** Схема последнего шага — для покрытия при прерывании проверки. */
+    private Voting lastVoting = Voting.TWO_OO_THREE;
     private int proofLogged;
     private final double[] proofT = new double[PROOF_LOG_SIZE], proofCoverage = new double[PROOF_LOG_SIZE];
     private final int[] proofResult = new int[PROOF_LOG_SIZE], proofFindings = new int[PROOF_LOG_SIZE];
@@ -127,7 +134,7 @@ public final class SisLogic {
      */
     public boolean step(double dtS, boolean powered, double[] ma, Voting voting, boolean high, double setpointMa, boolean reset) {
         clockS += dtS;
-        votingN = voting.n;
+        lastVoting = voting;
         boolean resetEdge = reset && !resetPrev;
         resetPrev = reset;
         if (!powered) {
@@ -224,6 +231,16 @@ public final class SisLogic {
         return channelDemand[i];
     }
 
+    /**
+     * Голоса за останов на последнем шаге среди первых {@code n} каналов — ровно как их считает логика: канал за
+     * уставкой или в отказе по NE 43 (03d §3d.6.3, §3d.6.4).
+     */
+    public int votes(int n) {
+        int votes = 0;
+        for (int i = 0; i < n && i < CHANNELS; i++) if (channelFault[i] || channelDemand[i]) votes++;
+        return votes;
+    }
+
     /** Время в байпасе с последнего сброса счётчика, с. */
     public double bypassSeconds() {
         return bypassS;
@@ -313,16 +330,17 @@ public final class SisLogic {
      */
     public ProofResult testChannel(int ch, Voting v) {
         if (!testing) return logTest(2, ch, ProofResult.NOT_TESTING, 0);
-        if (!bypass) return logTest(2, ch, ProofResult.NEEDS_BYPASS, coverage(v.n));
+        if (!bypass) return logTest(2, ch, ProofResult.NEEDS_BYPASS, coverage(v));
         if (ch < 0 || ch >= v.n) return ProofResult.OK;
         if (channelFault[ch]) {
             failedMask |= 1 << ch;
-            return logTest(2, ch, ProofResult.CHANNEL_FAILED, coverage(v.n));
+            return logTest(2, ch, ProofResult.CHANNEL_FAILED, coverage(v));
         }
         int all = (1 << v.n) - 1, before = Integer.bitCount(testedMask & all);
         testedMask |= 1 << ch;
-        logTest(2, ch, ProofResult.OK, coverage(v.n));
-        if (before < v.k && Integer.bitCount(testedMask & all) >= v.k) logTest(3, -1, ProofResult.OK, coverage(v.n));
+        // шаг 2 добавляет покрытие датчика; логику засчитывает только следующий за ним шаг 3
+        logTest(2, ch, ProofResult.OK, coverage(v, before >= v.k));
+        if (before < v.k && Integer.bitCount(testedMask & all) >= v.k) logTest(3, -1, ProofResult.OK, coverage(v));
         return ProofResult.OK;
     }
 
@@ -338,7 +356,7 @@ public final class SisLogic {
     /** Шаг 5 с подписью {@code by} (имя игрока; {@code null} — без подписи) в журнале проверок. */
     public ProofResult signProofTest(Voting v, double intervalH, String by) {
         if (!testing) return logTest(5, -1, ProofResult.NOT_TESTING, 0);
-        double cov = coverage(v.n);
+        double cov = coverage(v);
         if (bypass) return logTest(5, -1, ProofResult.BYPASS_STILL_ON, cov);
         if (failedMask != 0) return logTest(5, -1, ProofResult.CHANNEL_FAILED, cov);
         int all = (1 << v.n) - 1;
@@ -366,7 +384,7 @@ public final class SisLogic {
      */
     public void abortProofTest(String by) {
         if (testing) {
-            double cov = coverage(votingN);
+            double cov = coverage(lastVoting);
             if (failedMask != 0) recordProof(ProofResult.CHANNEL_FAILED, cov, failedMask, by);
             logTest(5, -1, ProofResult.ABORTED, cov);
         }
@@ -375,10 +393,22 @@ public final class SisLogic {
         failedMask = 0;
     }
 
-    /** Доля каналов схемы из {@code n}, прошедших имитацию (исправными или с найденным отказом), 0…1. */
-    private double coverage(int n) {
-        int all = (1 << n) - 1;
-        return n <= 0 ? 0 : Integer.bitCount((testedMask | failedMask) & all) / (double) n;
+    /**
+     * Покрытие проверки PTC, 0…1 (03d §3d.6.8): доля опасных необнаруживаемых отказов датчиков и логики функции,
+     * которую эта проверка уже выявила бы. При одинаковой λ_DU элементов (так блок и считает PFD — одна λ_DU на канал,
+     * {@link #pfdAvg}) взвешенное по λ_DU покрытие сводится к среднему по n + 1 элементам: датчик, прошедший
+     * имитацию исправным или с найденным отказом, даёт {@link #PTC_SENSOR}, логика, набравшая от имитации k голосов,
+     * — {@link #PTC_LOGIC}. Поэтому и полная проверка остаётся ниже 1 (2oo3: (3·0,9 + 0,99)/4 ≈ 0,92): остаток
+     * 1 − PTC копится до остановочного ремонта — «ползущая PFD». Ход крана (шаг 4) — проверка исполнительного
+     * элемента, а не логического блока, в это покрытие он не входит.
+     */
+    private double coverage(Voting v) {
+        return coverage(v, Integer.bitCount(testedMask & ((1 << v.n) - 1)) >= v.k);
+    }
+
+    private double coverage(Voting v, boolean logicSeen) {
+        int sensors = Integer.bitCount((testedMask | failedMask) & ((1 << v.n) - 1));
+        return (PTC_SENSOR * sensors + (logicSeen ? PTC_LOGIC : 0)) / (v.n + 1);
     }
 
     private ProofResult logTest(int step, int ch, ProofResult r, double coverage) {

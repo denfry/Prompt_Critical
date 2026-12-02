@@ -290,6 +290,27 @@ public final class CcDeviceGameTests {
                 })
                 .thenIdle(3) // зонд событий запомнил регистратор: старые записи он не досылает
                 .thenExecute(() -> {
+                    // такт логики под питанием с неподключёнными AI: 0 мА < 3,6 мА — обрыв линии по NE 43, а канал в
+                    // отказе голосует за останов (03d §3d.6.3); getCauses обязан считать голоса так же, как логика
+                    var u = ((AutomationBlockEntity) h.getBlockEntity(sis)).unit();
+                    var v = u.sisVoting();
+                    u.sis().step(0.05, true, new double[] {0, 0, 0}, v, true, 16.0, false);
+                    try {
+                        Map<String, Object> cause = ((List<Map<String, Object>>) call(dev[0], c, "getCauses")[0]).get(0);
+                        h.assertTrue((v.n + "/" + v.n).equals(cause.get("votes")), "failed channels vote: " + cause);
+                        Map<String, Object> a = (Map<String, Object>) ((Map<String, Object>) cause.get("channels")).get("A");
+                        h.assertTrue("FAULT".equals(a.get("state")) && "BAD".equals(a.get("q")), "channel A: " + a);
+                    } catch (LuaException e) {
+                        throw new net.minecraft.gametest.framework.GameTestAssertException(e.getMessage());
+                    }
+                })
+                .thenWaitUntil(() -> {
+                    List<Object[]> ev = c.named("pc_sis_fault");
+                    h.assertTrue(!ev.isEmpty(), "channel fault event");
+                    Map<String, Object> pl = (Map<String, Object>) ev.get(0)[2];
+                    h.assertTrue("AI1".equals(pl.get("element")) && "LINE_OPEN".equals(pl.get("kind")), "fault: " + pl);
+                })
+                .thenExecute(() -> {
                     // ключ байпаса и шаг 1 проверки — руками у шкафа; компьютер узнаёт о шаге событием pc_sis_test
                     var logic = ((AutomationBlockEntity) h.getBlockEntity(sis)).unit().sis();
                     logic.setBypass(true);

@@ -9,8 +9,12 @@ getEventLog(n) -> the last n (up to 256) events of the sequence of events record
   {{seq, t, kind = "CHANNEL" | "TRIP" | "RESET" | "BYPASS" | "TEST" | "FAULT", cause, channel, value, detail, step, source}}
 getProofTests(n) -> the last n (up to 32) closed proof tests: {{sif, t, by, result, coverage, findings = {"AI2", ...}}}
 
+votes counts every channel that votes for a trip, past the setpoint or failed (FAULT): a failed channel always votes.
+coverage is the proof test coverage (PTC), 0 to 1: the share of hidden dangerous failures of the sensors and logic the test would reveal. Each exercised sensor adds 0.9, the logic adds 0.99 once the test has given it k votes, averaged over the n sensors and the logic. A full 2oo3 pass is (3 * 0.9 + 0.99) / 4 = 0.9225, never 1: the untested 1 - PTC creeps up until the overhaul. The valve stroke belongs to the final element, not to this block, and is not counted.
+
 OUT1 is the relay 11-12-14, energized while the process may run: a trip drops it (X). OUT2 is the contact 21-24, it closes on a trip (S), a bypass or a failed channel. confirmed means the logic solver's own relay is where the trip wants it: in a bypass the trip is demanded but the output holds.
 reset, setBypass, requestTrip, setSetpoint and setMatrix always fail with E_HARDWARE_ONLY. To trip it from a program, wire a PLC output to its input.
-Events: pc_sis_trip {causes, firstOut, effects, source}, pc_sis_reset, pc_sis_bypass {on}, pc_sis_test_due {overdueS, pfdNow},
-pc_sis_cause {cause, channel, state, value} on every channel change, pc_sis_test {sif, step, result, coverage} on every proof test step,
+Events: pc_sis_trip {causes, firstOut, firstOutChannel, effects, source} (firstOutChannel is left out on a power loss), pc_sis_reset,
+pc_sis_bypass {on}, pc_sis_test_due {overdueS, pfdNow}, pc_sis_cause {cause, channel, state, value} on every channel change,
+pc_sis_test {sif, step, result, coverage, channel} on every proof test step (coverage as the test stands after that step),
 pc_sis_fault {element = "AI1".."AI3", kind = "LINE_OPEN" | "DD"} when a channel current leaves 3.6 to 20.8 mA.
