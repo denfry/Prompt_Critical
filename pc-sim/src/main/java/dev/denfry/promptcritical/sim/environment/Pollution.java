@@ -59,6 +59,21 @@ public final class Pollution {
         return qKgS / (Math.PI * u * sy * sz) * Math.exp(-yM * yM / (2 * sy * sy)) * Math.exp(-effHeightM * effHeightM / (2 * sz * sz));
     }
 
+    /**
+     * Окно среднего слоя A для pH дождя, с ({@code env.rain_avg_hours} = 6 физических часов, §14.4.1), и сутки — для
+     * среднесуточного SO₂ уровня L2 §14.4.1.
+     */
+    public static final double RAIN_AVG_S = 6 * 3600, DAY_S = 24 * 3600;
+
+    /**
+     * Скользящее среднее концентрации за окно {@code windowS}: фильтр первого порядка с постоянной времени окна, точный
+     * при любом шаге {@code dtS} (среднее прибора, который опрашивает слой A, без хранения ряда).
+     */
+    public static double average(double mean, double now, double dtS, double windowS) {
+        if (!(dtS > 0)) return mean;
+        return now + (mean - now) * Math.exp(-dtS / windowS);
+    }
+
     /** pH дождя по средним концентрациям SO₂ и NO₂, мкг/м³. */
     public static double rainPh(double so2UgM3, double no2UgM3) {
         double h = Math.pow(10, -5.6) + RAIN_ACID_COEFF * Math.max(0, so2UgM3) + 0.696 * RAIN_ACID_COEFF * Math.max(0, no2UgM3);

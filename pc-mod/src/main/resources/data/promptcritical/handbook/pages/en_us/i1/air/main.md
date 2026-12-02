@@ -26,3 +26,11 @@ A cleaner works if it stands within 8 blocks of the stack or furnace.
 - The [electrostatic precipitator](item:promptcritical:electrostatic_precipitator) catches ash by Deutsch–Anderson: 5000 m² of plates on 100 m³/s of gas give 99.3 %. It needs grid power. Without it the boiler keeps running and keeps dusting.
 - The [scrubber](item:promptcritical:fgd_absorber) sprays limestone slurry through the gas and takes about 97 % of the SO₂, using 1.6 kg of limestone (calcite) per kilogram caught.
 - A [CEMS analyzer](item:promptcritical:cems_analyzer) at the stack top measures the emissions. Without one, reporting uses the model value plus a 20 % margin.
+
+## Watching the air
+
+An [air quality station](item:promptcritical:air_quality_station) shows what the chunk it stands in is breathing. Its panel has six gauges: PM₁₀, SO₂ and NO₂ at ground level in µg/m³, the acid load Φ of the chunk, the pH of the last rain and the wind on its 10 m mast. A rain collector on the roof keeps the six-hour mean of the air, and each rain over the station is measured by it; the reading stays on the gauge until the next rain. The status line names the effect level from the table above, using the daily mean SO₂ for plants.
+
+The station draws about 1 kW from a socket, board or UPS nearby. Without power the analyzers stop and the gauges drop to zero. A computer sees it as a `pc_analyzer` of subtype `AMBIENT` and reads the gauges as tags: `env.air.pm`, `env.air.so2`, `env.air.no2`, `env.air.acid_index`, `env.rain.ph`, `env.wind`.
+
+Put the station downwind of your stacks, where the plume comes down: in the stack's own chunk the air stays clean.

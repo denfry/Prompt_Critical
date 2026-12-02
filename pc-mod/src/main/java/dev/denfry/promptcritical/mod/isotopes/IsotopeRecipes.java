@@ -106,5 +106,11 @@ public final class IsotopeRecipes extends RecipeProvider {
         ShapedRecipeBuilder.shaped(RecipeCategory.MISC, PcBlocks.CEMS_ANALYZER.get()).pattern("SGS").pattern("WRW").pattern("SSS")
                 .define('S', sheet).define('G', Items.GLASS_PANE).define('W', PcItems.COPPER_WIRE.get()).define('R', Items.REDSTONE)
                 .unlockedBy("has_sheet", has(sheet)).save(out, PromptCritical.id("environment/cems_analyzer").toString());
+        // пост наблюдения (14 §14.10): будка из листа, газоанализаторы, анемометр на мачте
+        ShapedRecipeBuilder.shaped(RecipeCategory.MISC, PcBlocks.AIR_QUALITY_STATION.get()).pattern(" P ").pattern("SAS").pattern("SWS")
+                .define('P', AllItems.PROPELLER.get()).define('S', sheet).define('A', PcBlocks.CEMS_ANALYZER.get())
+                .define('W', PcItems.COPPER_WIRE.get())
+                .unlockedBy("has_cems_analyzer", has(PcBlocks.CEMS_ANALYZER.get()))
+                .save(out, PromptCritical.id("environment/air_quality_station").toString());
     }
 }

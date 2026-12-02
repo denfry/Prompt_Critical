@@ -14,7 +14,7 @@ import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
-/** Очистка дымовых газов (14 §14.2): типы BE электрофильтра и сероочистки. */
+/** Очистка дымовых газов (14 §14.2) и наблюдение за воздухом (§14.10): типы BE электрофильтра, сероочистки и поста. */
 public final class EnvironmentBlockEntities {
     public static final DeferredRegister<BlockEntityType<?>> BLOCK_ENTITIES =
             DeferredRegister.create(Registries.BLOCK_ENTITY_TYPE, PromptCritical.MOD_ID);
@@ -22,6 +22,9 @@ public final class EnvironmentBlockEntities {
             type("electrostatic_precipitator", ElectrostaticPrecipitatorBlockEntity::new, PcBlocks.ELECTROSTATIC_PRECIPITATOR);
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<FgdAbsorberBlockEntity>> FGD_ABSORBER =
             type("fgd_absorber", FgdAbsorberBlockEntity::new, PcBlocks.FGD_ABSORBER);
+    /** Пост наблюдения за загрязнением (14 §14.10). */
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<AirQualityStationBlockEntity>> AIR_QUALITY_STATION =
+            type("air_quality_station", AirQualityStationBlockEntity::new, PcBlocks.AIR_QUALITY_STATION);
 
     private EnvironmentBlockEntities() {
     }

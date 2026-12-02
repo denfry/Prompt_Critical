@@ -436,6 +436,10 @@ public final class PcBlocks {
     public static final DeferredBlock<PcDeviceBlock> FGD_ABSORBER = device("fgd_absorber", machine(), Spec.of(),
             dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.environment.FgdAbsorberBlockEntity::new));
     public static final DeferredBlock<PcBlock> CEMS_ANALYZER = block("cems_analyzer", instrument(), Spec.facing());
+    // пост наблюдения за загрязнением (14 §14.10): pc_analyzer AMBIENT
+    public static final DeferredBlock<PcDeviceBlock> AIR_QUALITY_STATION = device("air_quality_station", instrument(),
+            Spec.facing(BlockStateProperties.POWERED),
+            dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.environment.AirQualityStationBlockEntity::new));
     public static final DeferredBlock<PcDeviceBlock> RTG_THERMOELECTRIC = device("rtg_thermoelectric", machine(),
             Spec.of(net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT),
             dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.isotopes.RtgBlockEntity::new));

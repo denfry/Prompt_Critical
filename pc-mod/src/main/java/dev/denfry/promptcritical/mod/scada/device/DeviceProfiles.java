@@ -194,6 +194,8 @@ public final class DeviceProfiles {
                         return t -> ((dev.denfry.promptcritical.mod.drilling.DrillersConsoleBlockEntity) t).openComponent(comp, null);
                     }).build());
             case "GasolineBlenderBlockEntity" -> CACHE.computeIfAbsent(simple, k -> blender());
+            // пост наблюдения за загрязнением (14 §14.10): анализатор окружающего воздуха, теги — приборы щита
+            case "AirQualityStationBlockEntity" -> CACHE.computeIfAbsent(simple, k -> generic("pc_analyzer", "AMBIENT"));
             // ГГС (13 §13.3.4): сообщение и текстовый вызов от пульта
             case "IntercomStationBlockEntity" -> CACHE.computeIfAbsent(simple, k -> PaProfile.build());
             // электросеть (07 §7.17.1–7.17.3): свои методы поверх общих

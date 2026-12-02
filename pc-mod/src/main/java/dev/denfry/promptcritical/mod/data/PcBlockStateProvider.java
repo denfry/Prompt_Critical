@@ -470,6 +470,8 @@ public final class PcBlockStateProvider extends BlockStateProvider {
                     : s.getValue(BlockStateProperties.LIT) ? id + "_lit" : id;
             case "electrostatic_precipitator" -> s.getValue(BlockStateProperties.POWERED) ? id + "_energized" : id;
             case "cems_analyzer" -> id + "_on";
+            // временно модель анализатора САКВ; своя — будка с жалюзи и мачтой анемометра (14 §14.15)
+            case "air_quality_station" -> s.getValue(BlockStateProperties.POWERED) ? "cems_analyzer_on" : "cems_analyzer";
             case "christmas_tree" -> s.getValue(BlockStateProperties.OPEN) ? id : id + "_master_closed";
             case "pumpjack" -> "pumpjack_gearbox";
             case "flare_tip" -> s.getValue(BlockStateProperties.LIT) ? id + "_lit" : id;

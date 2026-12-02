@@ -83,6 +83,22 @@ class PollutionTest {
         assertThat(Pollution.level(0, 3000, 0, 0, false, 5.6)).isEqualTo(Pollution.Level.WEAKNESS);
     }
 
+    /** T-14-19 и среднее поста наблюдения: шестичасовое окно для дождя, суточное для SO₂. */
+    @Test
+    void rainPhT14_19AndStationAverages() {
+        assertThat(Pollution.rainPh(50, 50)).isCloseTo(4.27, within(0.01));
+        // постоянный воздух — среднее не дрейфует
+        assertThat(Pollution.average(80, 80, 72, Pollution.RAIN_AVG_S)).isCloseTo(80, within(1e-12));
+        // скачок 0 → 100 мкг/м³: через окно 1 − 1/e при опросе раз в 72 с и одним шагом
+        double m = 0;
+        for (int i = 0; i < Pollution.RAIN_AVG_S / 72; i++) m = Pollution.average(m, 100, 72, Pollution.RAIN_AVG_S);
+        assertThat(m).isCloseTo(100 * (1 - Math.exp(-1)), within(1e-9));
+        assertThat(Pollution.average(0, 100, Pollution.RAIN_AVG_S, Pollution.RAIN_AVG_S)).isCloseTo(m, within(1e-9));
+        // за сутки среднее отстаёт сильнее: короткий выброс почти не сдвигает суточный SO₂
+        assertThat(Pollution.average(0, 100, 3600, Pollution.DAY_S)).isLessThan(Pollution.average(0, 100, 3600, Pollution.RAIN_AVG_S));
+        assertThat(Pollution.average(42, 100, 0, Pollution.DAY_S)).isEqualTo(42);
+    }
+
     @Test
     void cleaningEfficienciesT14_05() {
         assertThat(GasCleaning.esp(5000, 100, 1.5, 1)).isCloseTo(0.9933, within(1e-4));
