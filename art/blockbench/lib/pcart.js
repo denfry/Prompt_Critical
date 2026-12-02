@@ -71,6 +71,95 @@
     fs.writeFileSync(file, Buffer.from(c.toDataURL('image/png').split(',')[1], 'base64'));
   }
 
+  // ------------------------------------------------------------------ relief painting (art restyle, 2026-12)
+  // Textures at 4 px per model unit (64 px a block) painted as a height field plus an albedo: the relief is lit from
+  // the top left and baked in, since Minecraft gives a face only one flat shade, and hollows lose sky light. Marks
+  // must have a cause in the material (temper, grain, cracks, wear, rust runs under bolts); no per-pixel noise and no
+  // regular patterns: the eye reads those as generated. Reference use: smithy/smithy.author.js (bloomery).
+  const wrap = (v, n) => ((Math.floor(v) % n) + n) % n;
+  const ramp = (pal, t) => pal[Math.max(0, Math.min(pal.length - 1, Math.round(t)))];
+  const smooth = (e0, e1, v) => { const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+  // Tileable Voronoi with an optional stretch (sy < 1 gives cells elongated along y): per pixel the nearest site,
+  // the offset from it (sdx, sdy) and the gap to the next site (small gap = the seam between two lumps).
+  function cells(w, h, n, seed, sx = 1, sy = 1) {
+    const r = rng(seed), s = [];
+    for (let i = 0; i < n; i++) s.push({ x: r() * w, y: r() * h, v: r(), u: r() });
+    const out = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let b = 1e9, b2 = 1e9, k = 0, bx = 0, by = 0;
+      for (let i = 0; i < n; i++) {
+        let dx = x + 0.5 - s[i].x, dy = y + 0.5 - s[i].y;
+        if (dx > w / 2) dx -= w; if (dx < -w / 2) dx += w;
+        if (dy > h / 2) dy -= h; if (dy < -h / 2) dy += h;
+        const d = Math.hypot(dx * sx, dy * sy);
+        if (d < b) { b2 = b; b = d; k = i; bx = dx; by = dy; } else if (d < b2) b2 = d;
+      }
+      out.push({ site: s[k], d: b, gap: b2 - b, sdx: bx, sdy: by });
+    }
+    return (x, y) => out[wrap(y, h) * w + wrap(x, w)];
+  }
+
+  // ------------------------------------------------------------ relief painting at 4 px per model unit
+  // 64 px a block (a 2 m tile of daub or stone is 128 px). Each texture is a height field and an albedo: the relief is
+  // lit from the top left and baked in, since Minecraft gives a face only one flat shade, and hollows lose sky light.
+  // The marks are the material's own: straw temper and drying cracks in clay, the wood grain left in charcoal, plates
+  // of bark, the ropes of frozen slag, the pores of a bloom. Only the bark is reused turned for logs lying along x.
+  const LIGHT = (() => { const v = [-0.55, -0.65, 0.52], l = Math.hypot(...v); return v.map((c) => c / l); })();
+  function fbm(seed, w, h, cs, amps) {
+    const r = rng(seed), ns = cs.map((c) => vnoise(r, w, h, c));
+    return (x, y) => { let s = 0; for (let i = 0; i < ns.length; i++) s += (ns[i](x, y) - 0.5) * amps[i]; return s; };
+  }
+  function field(w, h) {
+    const a = new Float32Array(w * h), I = (x, y) => wrap(y, h) * w + wrap(x, w);
+    return { w, h, a, at: (x, y) => a[I(x, y)], add: (x, y, v) => { a[I(x, y)] += v; }, set: (x, y, v) => { a[I(x, y)] = v; } };
+  }
+  function blurred(H, rad) {
+    const { w, h } = H, t = new Float32Array(w * h), o = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let i = -rad; i <= rad; i++) s += H.at(x + i, y); t[y * w + x] = s / (2 * rad + 1); }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let i = -rad; i <= rad; i++) s += t[wrap(y + i, h) * w + x]; o[y * w + x] = s / (2 * rad + 1); }
+    return (x, y) => o[wrap(y, h) * w + wrap(x, w)];
+  }
+  // colour = albedo x (ambient + diffuse) x cavity; emit(x, y) returns a colour for self-lit pixels (glowing coals).
+  function bake(H, albedo, k, o = {}) {
+    const { w, h } = H, im = img(w, h), low = blurred(H, 3), flat = LIGHT[2], gloss = o.gloss || 0, cav = o.cavity == null ? 0.12 : o.cavity;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const e = o.emit && o.emit(x, y);
+      if (e) { put(im, x, y, e); continue; }
+      const dx = (H.at(x + 1, y) - H.at(x - 1, y)) * k, dy = (H.at(x, y + 1) - H.at(x, y - 1)) * k;
+      const nd = (-dx * LIGHT[0] - dy * LIGHT[1] + LIGHT[2]) / Math.hypot(dx, dy, 1);
+      const ao = Math.max(0.55, Math.min(1.08, 1 + (H.at(x, y) - low(x, y)) * cav));
+      const s = Math.min(1.12, 0.42 + 0.58 * Math.max(0, nd) / flat) * ao, a = albedo(x, y);
+      let c = [a[0] * s, a[1] * s, a[2] * s];
+      if (gloss > 0 && nd > 0.9) c = mix(c, [228, 228, 220], gloss * (nd - 0.9) / 0.1);
+      put(im, x, y, c);
+    }
+    return im;
+  }
+  const shade = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+  // Rounded lumps that overlap like a heap: every site a squashed sphere of its own radius, the highest one wins.
+  // Per pixel: height, the lump (site with v, u, a grain angle), the offset from its centre and how deep the pixel
+  // lies in the crevice between lumps (crev near 1 = bottom of a gap).
+  function lumps(W, n, seed, rmin, rmax, squash = 0.7) {
+    const r = rng(seed), s = [];
+    for (let i = 0; i < n; i++) s.push({ x: r() * W, y: r() * W, rad: rmin + r() * (rmax - rmin), v: r(), u: r() });
+    const out = [];
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
+      let best = -1, site = s[0], bx = 0, by = 0;
+      for (const q of s) {
+        let dx = x + 0.5 - q.x, dy = y + 0.5 - q.y;
+        if (dx > W / 2) dx -= W; if (dx < -W / 2) dx += W;
+        if (dy > W / 2) dy -= W; if (dy < -W / 2) dy += W;
+        const d2 = q.rad * q.rad - dx * dx - dy * dy;
+        if (d2 <= 0) continue;
+        const h = Math.sqrt(d2) * squash + q.v * 1.5;
+        if (h > best) { best = h; site = q; bx = dx; by = dy; }
+      }
+      out.push({ h: Math.max(0, best), site, sdx: bx, sdy: by, crev: best < 0 ? 1 : Math.max(0, 1 - best / (site.rad * 0.35)) });
+    }
+    return (x, y) => out[wrap(y, W) * W + wrap(x, W)];
+  }
+
+
   // ------------------------------------------------------------------ shared materials (textures/block/material)
   const M = {};
   // Common red brick in stretcher bond, 8x4 px per brick with mortar (24x9 cm at this scale), lime mortar.
@@ -533,6 +622,7 @@
 
   window.PCART = {
     rng, img, put, get, add, mix, rect, vnoise, grain, rivet, writePng,
+    relief: { wrap, ramp, smooth, cells, LIGHT, fbm, field, blurred, bake, shade, lumps },
     MATERIALS: M, MAT, paintMaterials, Model, realize, save, writeAlias, exportAll, ASSETS,
   };
 })();
