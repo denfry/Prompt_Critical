@@ -2262,6 +2262,22 @@ public final class PcBlocks {
             0, 0, 15.75, 16, 16, 16);
     public static final DeferredBlock<DecorBlock> CURB = decor("curb", Properties.of().mapColor(MapColor.STONE)
             .requiresCorrectToolForDrops().strength(1.5f, 6.0f), Spec.facing(), 0, 0, 5, 16, 6, 11);
+    /**
+     * Асфальт (11 §11.6.3): природный битум из асфальтового озера, горячим перемешанный с гравием, — дорога между
+     * установками; по нему игрок ходит быстрее ({@link dev.denfry.promptcritical.mod.content.AsphaltSpeed}). Разметка —
+     * краской по асфальту; стрелка поворачивается туда, куда смотрел игрок при установке.
+     * <p>Рецепт {@code content/asphalt} (мешалка Create на подогреве, горячая смесь 150–170 °C) сведён по массе:
+     * 8 гравия × ≈ 1,6 т/м³ насыпью = 12,8 т и 1 природный битум ≈ 1,4 т/м³ (битума в нём ≈ 54 %, воды ≈ 10 % — уходит
+     * паром) дают ≈ 14,1 т смеси с ≈ 5,4 % битума (у горячего асфальтобетона 5–6 %); уплотнённый он весит
+     * ≈ 2,35 т/м³ — 6 блоков. С НПЗ вяжущее — гудрон вакуумной колонны (дорожный битум без окисления, 09 §9.9):
+     * {@code content/asphalt_from_vacuum_residue}, 750 мБ × 0,99 т/м³ ≈ 0,74 т на те же 8 гравия — ≈ 5,5 % битума.
+     */
+    public static final DeferredBlock<PcBlock> ASPHALT = decorPlain("asphalt", tile(MapColor.COLOR_BLACK), Spec.of());
+    public static final DeferredBlock<PcBlock> ASPHALT_MARKING = decorPlain("asphalt_marking", tile(MapColor.COLOR_BLACK), Spec.of());
+    public static final DeferredBlock<PcBlock> ASPHALT_MARKING_YELLOW = decorPlain("asphalt_marking_yellow", tile(MapColor.COLOR_BLACK),
+            Spec.of());
+    public static final DeferredBlock<PcBlock> ASPHALT_MARKING_ARROW = decorPlain("asphalt_marking_arrow", tile(MapColor.COLOR_BLACK),
+            Spec.facing());
 
     // --- декор I1 (11 §11.6.2): линолеум щита управления, подвесной потолок, кабельные лотки, таблички ---
     public static final DeferredBlock<PcBlock> LINOLEUM_CONTROL = decorCube("linoleum_control", MapColor.COLOR_GRAY, true);
@@ -2284,6 +2300,34 @@ public final class PcBlocks {
             2, 5, 15.5, 14, 11, 16);
     public static final DeferredBlock<DecorBlock> ROOM_SIGN_PUMP = decor("room_sign_pump", plate(), Spec.facing(), 2, 5, 15.5, 14, 11, 16);
     public static final DeferredBlock<DecorBlock> ROOM_SIGN_CONTROL = decor("room_sign_control", plate(), Spec.facing(), 2, 5, 15.5, 14, 11, 16);
+
+    // --- декор I2–I3 (11 §11.6.2): фальшпол, сэндвич-панели, трубная эстакада, защитные ворота ---
+    /**
+     * Фальшпол серверных и помещений АСУ: плиты 600 × 600 мм на стойках, под ними кабели и холодный воздух
+     * кондиционеров; перфорированные плиты (≈ 25 % живого сечения) ставят перед шкафами, чтобы воздух шёл к стойкам.
+     */
+    public static final DeferredBlock<PcBlock> RAISED_FLOOR = decorCube("raised_floor", MapColor.METAL, true);
+    public static final DeferredBlock<PcBlock> RAISED_FLOOR_SOLID = decorCube("raised_floor_solid", MapColor.METAL, true);
+    /** Сэндвич-панели современных цехов: два профилированных стальных листа с полимерным покрытием, между ними минвата. */
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL = decorPlain("sandwich_panel", sheet(MapColor.SNOW), Spec.of());
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL_GREY = decorPlain("sandwich_panel_grey", sheet(MapColor.COLOR_LIGHT_GRAY),
+            Spec.of());
+    public static final DeferredBlock<PcBlock> SANDWICH_PANEL_BLUE = decorPlain("sandwich_panel_blue", sheet(MapColor.COLOR_BLUE), Spec.of());
+    /**
+     * Опора трубной эстакады НПЗ и ГПЗ: стойка 4 × 4 пикселя с траверсой поперёк фасада наверху; трубы кладут на
+     * траверсы опор, поставленных в ряд. Форма — стойка и траверса, сбоку от стойки под траверсой свободно.
+     */
+    public static final DeferredBlock<DecorBlock> PIPE_RACK = decor("pipe_rack", sheet(MapColor.METAL), Spec.facing(),
+            6, 0, 6, 10, 16, 10, 0, 13, 6.5, 16, 16, 9.5);
+    /**
+     * Защитные ворота: стальная створка 2 × 2 м толщиной 0,5 м со штурвалом на фасаде; от якоря створка идёт по +x
+     * модели (на восток при фасаде на север, то есть влево, если смотреть на фасад) и вверх. Только декор, не
+     * открываются: рабочий шлюз гермооболочки — {@code containment_hatch} (04d). Поршень ворота не двигает, как и
+     * прочие многоклеточные блоки.
+     */
+    public static final DeferredBlock<DecorBlock> BLAST_DOOR_DECOR = decor("blast_door_decor",
+            sheet(MapColor.METAL).strength(5.0f, 6.0f).pushReaction(PushReaction.BLOCK),
+            Spec.facing().footprint(Footprint.of(Segment.box(0, 1, 0, 1, 0, 0))), 0, 0, 4, 32, 32, 12, 0, 30, 2, 32, 32, 14);
 
     // --- декор завода: электрооборудование и интерьер цеха ---
     public static final DeferredBlock<DecorBlock> ELECTRICAL_CABINET = decor("electrical_cabinet", sheet(MapColor.METAL), Spec.facing(), 0, 0, 0.5, 16, 16, 16);

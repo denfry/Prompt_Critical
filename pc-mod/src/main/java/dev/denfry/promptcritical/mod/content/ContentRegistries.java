@@ -32,7 +32,8 @@ import net.neoforged.neoforge.registries.DeferredRegister;
 
 /**
  * Раздел 11 в моде: BE пюпитра, триггер {@code sim_event}, данные игрока, пакет справочника и события мира — выдача
- * книги при входе, инструкция при постройке установки, геологическая карта в сундуках, загрузка справочника.
+ * книги при входе, инструкция при постройке установки, геологическая карта в сундуках, загрузка справочника, шаг по
+ * асфальту.
  */
 public final class ContentRegistries {
     public static final DeferredRegister<BlockEntityType<?>> BLOCK_ENTITIES =
@@ -93,7 +94,9 @@ public final class ContentRegistries {
     }
 
     private static void playerTick(PlayerTickEvent.Post event) {
-        if (event.getEntity() instanceof ServerPlayer p && p.tickCount % RouteService.POLL_TICKS == 0) RouteService.poll(p);
+        if (!(event.getEntity() instanceof ServerPlayer p)) return;
+        if (p.tickCount % RouteService.POLL_TICKS == 0) RouteService.poll(p);
+        if (p.tickCount % AsphaltSpeed.POLL_TICKS == 0) AsphaltSpeed.update(p);
     }
 
     private static void placed(BlockEvent.EntityPlaceEvent event) {

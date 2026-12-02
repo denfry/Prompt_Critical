@@ -90,6 +90,9 @@ public final class PcTagProviders {
                 default -> BlockTags.WALLS;
             }).add(db.get()));
             tag(BlockTags.CLIMBABLE).add(PcBlocks.CAGE_LADDER.get(), PcBlocks.STEEL_SCAFFOLD.get());
+            // дорога 11 §11.6.3: по асфальту и разметке шаг быстрее
+            tag(PcTags.Blocks.ASPHALT).add(PcBlocks.ASPHALT.get(), PcBlocks.ASPHALT_MARKING.get(),
+                    PcBlocks.ASPHALT_MARKING_YELLOW.get(), PcBlocks.ASPHALT_MARKING_ARROW.get());
             // встроенный путь клети: вагонетки едут по нему только как по рельсу из тега
             tag(BlockTags.RAILS).add(PcBlocks.CAGE_TRACK.get());
             tag(BlockTags.MINEABLE_WITH_PICKAXE).add(PcBlocks.CAGE_TRACK.get());

@@ -292,6 +292,8 @@ public final class PcBlockStateProvider extends BlockStateProvider {
         Direction f = state.getValue(BlockStateProperties.HORIZONTAL_FACING);
         // жёлоб в модели идёт вдоль X: по направлению взгляда при установке
         int extra = id.equals("iron_runner") ? 90 : 0;
+        // стрелка разметки нарисована остриём на север: она смотрит от игрока, по ходу движения, а не на него
+        if (id.equals("asphalt_marking_arrow")) extra = 180;
         // днище барабана нарисовано на восточном конце модели: на западном конце ряда модель разворачивается
         if (id.equals("steam_drum") && state.getValue(PcProperties.DRUM_END) == PcProperties.DrumEnd.WEST) extra = 180;
         return ((int) f.toYRot() + 180 + extra) % 360;

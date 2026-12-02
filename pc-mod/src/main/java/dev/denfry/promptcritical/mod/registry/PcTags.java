@@ -31,6 +31,8 @@ public final class PcTags {
         public static final TagKey<Block> COAL_ORES = common("ores/coal");
         /** Уголь и кокс навалом: под открытым небом пылят на ветру (14 §14.1.3). */
         public static final TagKey<Block> COAL_STOCKPILE = mod("coal_stockpile");
+        /** Дорожное покрытие: по нему игрок ходит быстрее ({@code content.asphalt_speed_bonus}, 11 §11.6.3). */
+        public static final TagKey<Block> ASPHALT = mod("asphalt");
 
         private Blocks() {
         }
