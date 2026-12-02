@@ -2,7 +2,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/mining/main_mine_fan.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); MFN.paint('<repo>'); MFN.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); MFN.paint('<repo>')
 //   await MFN.exportAll('<repo>')
 //
 // 3x3x3 blocks, model -16..32 on every axis, the inlet to the north. Mine air comes up the fan drift into the
@@ -140,32 +140,7 @@
     return m;
   }
 
-  // Local panel background for MinePanels.FAN (208x108): a fan-house board, painted steel with a brass rim,
-  // recesses behind the two dials and the water gauge. Keep in step with the layout.
-  function guiFan() {
-    const W = 208, H = 108, im = img(W, H), r = rng(941);
-    grain(im, [70, 78, 72], 942, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    for (const [cx, cy] of [[32, 48], [88, 48]]) for (let a = 0; a < 360; a += 0.5) {
-      const t = a * Math.PI / 180;
-      put(im, cx + 26 * Math.cos(t), cy + 26 * Math.sin(t), [36, 40, 36]);
-      put(im, cx + 27 * Math.cos(t) + 0.5, cy + 27 * Math.sin(t) + 0.5, [110, 118, 110]);
-    }
-    // niche behind the water gauge (MinePanels.FAN utube at 122, 24, 24x56, label below)
-    for (let y = 21; y < 90; y++) for (let x = 119; x < 149; x++) {
-      const edge = x === 119 || y === 21 ? -24 : x === 148 || y === 89 ? 20 : 0;
-      put(im, x, y, add([58, 64, 60], edge + (r() - 0.5) * 4));
-    }
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiFan(), path.join(root, PCART.ASSETS, 'textures/gui/panel/main_mine_fan.png'));
-    return 1;
-  }
 
   const BUILDS = {
     main_mine_fan: { model: () => fan(false) },
@@ -175,7 +150,6 @@
 
   window.MFN = {
     paint,
-    paintGui,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
     preview(root) {

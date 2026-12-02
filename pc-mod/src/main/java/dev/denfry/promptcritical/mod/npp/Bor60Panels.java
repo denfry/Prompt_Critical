@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.npp;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText;
@@ -11,7 +10,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 
 /**
- * Пульт БОР-60 (art/blockbench/core/reactor_panels.md, текстура bor60.png): температура натрия на выходе из зоны,
+ * Пульт БОР-60: температура натрия на выходе из зоны,
  * давление аргоновой подушки, лампа течи натрия (пожар в помещении или вода в натрии ПГ), расходы натрия первого и
  * второго контуров, перепад на ПТО и ключ АЗ под крышкой — срабатывает при удержании {@value Vver70Panels#AZ_HOLD_MS}
  * мс. Каналы {@link SfrPanels} плюс аргон, расход второго контура и перепад ПТО.
@@ -49,7 +48,6 @@ public final class Bor60Panels {
     private static final SodiumFastReactor.Design D = SodiumFastReactor.BOR60;
 
     public static final PanelLayout BOARD = PanelLayout.builder("bor60", 220, 200, CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/bor60.png"))
             .dial(12, 24, true, SfrPanels.OUTLET_C, 1, 700, D.tripOutletK() - 273.15, 0, DEG.get(), T_OUT.get(),
                     v -> T_OUT_TIP.get(v.raw(SfrPanels.INLET_C), v.raw(SfrPanels.OUTLET_C), v.num(SfrPanels.POWER, 10, 1),
                             Math.round(D.tripOutletK() - 273.15)))

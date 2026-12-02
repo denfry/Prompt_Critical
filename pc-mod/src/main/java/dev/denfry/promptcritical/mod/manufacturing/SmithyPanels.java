@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.manufacturing;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText;
@@ -201,7 +200,6 @@ public final class SmithyPanels {
 
     /** Фон — art/blockbench/smithy/smithy.author.js ({@code guiBloomery}). */
     public static final PanelLayout BLOOMERY = PanelLayout.builder("bloomery", 200, 150, B_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/bloomery.png"))
             .dial(8, 24, true, B_TEMP_C, 1, 1600, Bloomery.OVERHEAT_K - 273.15, 0, CELSIUS.get(), TEMP.get(), null)
             .lamp(84, 22, FLAGS, BF_LIT, LampColor.AMBER, LIT.get())
             .lamp(124, 22, FLAGS, BF_DONE, LampColor.GREEN, DONE.get())
@@ -221,7 +219,6 @@ public final class SmithyPanels {
 
     /** Фон — smithy.author.js ({@code guiForge}). */
     public static final PanelLayout FORGE = PanelLayout.builder("forge_hearth", 200, 150, H_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/forge_hearth.png"))
             .dial(8, 24, true, H_FIRE_C, 1, 1600, Double.NaN, 0, CELSIUS.get(), TEMP.get(), null)
             .lamp(84, 22, FLAGS, HF_LIT, LampColor.AMBER, LIT.get())
             .bar(84, 44, 108, H_BLAST_PCT, 1, 100, 0xFFE0A030, BLAST.get(), v -> PCT.get(v.num(H_BLAST_PCT, 1, 0)))
@@ -237,7 +234,6 @@ public final class SmithyPanels {
 
     /** Фон — smithy.author.js ({@code guiAnvil}). */
     public static final PanelLayout ANVIL = PanelLayout.builder("smithing_anvil", 200, 210, A_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/smithing_anvil.png"))
             .readout(8, 8, 184, SmithyPanels::anvilPiece, null)
             .readout(8, 22, 184, v -> v.bit(FLAGS, AF_PIECE) ? pieceLineRaw(v.raw(A_TEMP_C), false) : Component.empty(), null)
             .readout(8, 36, 140, v -> RANGE.get(v.raw(A_UPPER_C), v.raw(A_LOWER_C)), null)
@@ -266,7 +262,6 @@ public final class SmithyPanels {
 
     /** Фон — smithy.author.js ({@code guiDrawPlate}). */
     public static final PanelLayout DRAW_PLATE = PanelLayout.builder("draw_plate", 200, 150, D_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/draw_plate.png"))
             .readout(8, 8, 184, v -> v.bit(FLAGS, DF_WIRE) ? WIRE_LINE.get(metal(v.raw(D_METAL)),
                     v.num(D_WIRE_UM, 1000, 2), v.num(D_LENGTH_CM, 100, 2)) : NO_ROD.get(), null)
             .readout(8, 22, 184, v -> DIE.get(v.num(D_DIE_UM, 1000, 2)), null)
@@ -287,7 +282,6 @@ public final class SmithyPanels {
 
     private static PanelLayout powered(String id) {
         return PanelLayout.builder(id, 200, 150, P_CHANNELS)
-                .art(PromptCritical.id("textures/gui/panel/" + id + ".png"))
                 .readout(8, 8, 184, v -> v.bit(FLAGS, PF_PIECE) ? PIECE.get(v.num(P_A_MM10, 10, 1), v.raw(P_LEN_MM)) : NO_PIECE.get(), null)
                 .readout(8, 22, 184, v -> v.bit(FLAGS, PF_PIECE) ? pieceLineRaw(v.raw(P_TEMP_C), false) : Component.empty(), null)
                 .readout(8, 36, 184, v -> SHAFT_LINE.get(v.num(P_RPM10, 10, 0), v.num(P_POWER_KW10, 10, 1), v.raw(P_STROKE_J)), null)
@@ -310,7 +304,6 @@ public final class SmithyPanels {
 
     /** Фон — smithy.author.js ({@code wire_mill}). */
     public static final PanelLayout WIRE_MILL = PanelLayout.builder("wire_mill", 200, 150, W_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/wire_mill.png"))
             .readout(8, 8, 184, v -> v.bit(FLAGS, WF_WIRE) ? WIRE_LINE.get(metal(v.raw(W_METAL)), v.num(W_WIRE_UM, 1000, 2),
                     v.num(W_LENGTH_CM, 100, 1)) : NO_ROD.get(), null)
             .readout(8, 22, 184, v -> TARGET_DIE.get(v.num(W_TARGET_UM, 1000, 2)), null)
@@ -331,7 +324,6 @@ public final class SmithyPanels {
 
     private static PanelLayout furnace(String id, boolean hardening) {
         var b = PanelLayout.builder(id, 200, 150, F_CHANNELS)
-                .art(PromptCritical.id("textures/gui/panel/" + id + ".png"))
                 .dial(8, 24, true, F_CHAMBER_C, 1, 1300, Double.NaN, 0, CELSIUS.get(), CHAMBER.get(), null)
                 .lamp(84, 22, FLAGS, FF_LIT, LampColor.AMBER, LIT.get())
                 .readout(104, 22, 90, v -> SETPOINT.get(v.raw(F_SETPOINT_C)), null)

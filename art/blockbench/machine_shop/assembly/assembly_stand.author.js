@@ -10,7 +10,6 @@
 // trolley.
 //
 // Run headless (no Blockbench): node art/tools/pcart_headless.js <repo> machine_shop/assembly/assembly_stand.author.js ASM --paint
-// --paint also writes the GUI board textures/gui/panel/assembly_stand.png.
 //
 // Contracts (model px, whole-model frame: controller cell (0, 0, 0) at the north-west bottom corner, footprint x, y,
 // z 0..2):
@@ -189,64 +188,9 @@
   const PARTS = { rotor: { model: rotor, shift: [0, 0, 0] }, hook: { model: hook, shift: [-16, -16, 0] } };
   function partial(p) { const s = PARTS[p].model(); const [dx, dy, dz] = PARTS[p].shift; return mk().merge(s, dx, dy, dz, ''); }
 
-  // ------------------------------------------------------------------ GUI board, 220 x 152
-  // Engraved machine-shop board: brass frame, the T-slotted plate under the 3 x 3 position grid (slots at
-  // x 16 + 20 i, y 30 + 20 j, i, j 0..2), an engraved arrow to the result seat (slot at x 100, y 50, ringed
-  // bezel), three lamp bezels for fit, tightening and balance (lamps at x 130, y 30 / 50 / 70, labels to the right
-  // to x 214), the run-in trough (bar at x 14, y 108, w 192, label above at y 98) and the bottom strip for the status
-  // read-out (x 10, y 128, w 140) and the start button (x 156, y 126, w 54).
-  const GUI_W = 220, GUI_H = 152;
-  function gui() {
-    const W = GUI_W, H = GUI_H, im = img(W, H), r = rng(5141), base = [64, 74, 70];
-    grain(im, base, 5142, 3, 5, 12);
-    const inset = (x0, y0, x1, y1, c, k = 22) => {
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const e = x === x0 || y === y0 ? -k : x === x1 - 1 || y === y1 - 1 ? k * 0.8 : 0;
-        put(im, x, y, add(c, e + (r() - 0.5) * 4));
-      }
-    };
-    // brass frame
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    // T-slotted plate under the grid: grey cast iron, slots between the rows, scraping marks, four corner bolts
-    inset(9, 24, 79, 92, [118, 122, 126], 26);
-    for (let y = 25; y < 91; y++) for (let x = 10; x < 78; x++) if ((x * 7 + y * 3) % 11 === 0) put(im, x, y, [138, 142, 146]);
-    // T-slots run along the gutters between the rows of seats (slot sprites cover y-1 .. y+16)
-    for (const y of [47, 67]) { rect(im, 10, y, 68, 2, [40, 42, 44]); rect(im, 10, y + 2, 68, 1, [160, 164, 168]); }
-    for (const [x, y] of [[11, 26], [75, 26], [11, 88], [75, 88]]) { rect(im, x, y, 2, 2, [196, 200, 204]); put(im, x + 1, y + 1, [80, 82, 86]); }
-    // a one-pixel shadow under and right of each of the nine seats
-    for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) {
-      const x = 16 + 20 * i, y = 30 + 20 * j;
-      rect(im, x - 1, y + 17, 19, 1, [70, 74, 78]); rect(im, x + 17, y - 1, 1, 19, [70, 74, 78]);
-    }
-    // engraved arrow to the result seat
-    for (let x = 81; x < 87; x++) { put(im, x, 57, add(base, -30)); put(im, x, 58, add(base, -30)); put(im, x, 59, add(base, 26)); }
-    for (let k = 0; k < 4; k++) { put(im, 87 + k, 54 + k, add(base, -30)); put(im, 87 + k, 61 - k, add(base, -30)); put(im, 87 + k, 62 - k, add(base, 26)); }
-    // result seat: ringed bezel round the output slot
-    for (let a = 0; a < 360; a += 0.5) {
-      const t = a * Math.PI / 180;
-      put(im, 108 + 15 * Math.cos(t), 58 + 15 * Math.sin(t), add(base, -40));
-      put(im, 108.5 + 16 * Math.cos(t), 58.5 + 16 * Math.sin(t), [170, 134, 70]);
-    }
-    inset(96, 46, 120, 70, [52, 58, 56], 20);
-    // lamp bezels and the label strip beside them
-    inset(126, 24, 214, 88, add(base, -10), 18);
-    for (const y of [30, 50, 70]) inset(129, y - 1, 145, y + 15, [36, 38, 40], 14);
-    // run-in trough with tick marks every 24 px below it
-    inset(9, 95, 211, 121, add(base, -8), 18);
-    inset(13, 107, 207, 117, [34, 36, 38], 12);
-    for (let x = 14; x <= 206; x += 24) rect(im, x, 117, 1, 3, [200, 190, 150]);
-    // bottom strip for the read-out and the button
-    inset(7, 124, 213, 146, add(base, -6), 16);
-    return im;
-  }
-
   function paint(root) {
     for (const n of Object.keys(T)) writePng(T[n](), path.join(root, PCART.ASSETS, 'textures/block', n + '.png'));
-    writePng(gui(), path.join(root, PCART.ASSETS, 'textures/gui/panel', 'assembly_stand.png'));
-    return Object.keys(T).length + 1;
+    return Object.keys(T).length;
   }
 
   const DIR = 'machine_shop/assembly';
@@ -268,6 +212,6 @@
 
   window.ASM = {
     paint, exportAll, handless: true, ids: ['assembly_stand', 'assembly_stand/rotor', 'assembly_stand/hook'],
-    stand, rotor, hook, GUI_W, GUI_H,
+    stand, rotor, hook,
   };
 })();

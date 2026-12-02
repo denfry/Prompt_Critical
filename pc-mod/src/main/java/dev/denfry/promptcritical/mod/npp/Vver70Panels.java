@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.npp;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText;
@@ -10,7 +9,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 
 /**
- * Блочный пульт ВВЭР-70 (БПУ АЭС Райнсберг, art/blockbench/core/reactor_panels.md, текстура vver70_bpu.png): мощность,
+ * Блочный пульт ВВЭР-70 (БПУ АЭС Райнсберг): мощность,
  * период, давление первого контура, уровень газового КД, шесть групп АРК, температуры и расход трёх петель, бор, лампы
  * ПЗ-1 (снижение мощности) и ПЗ-2 (запрет вывода стержней), ключи трёх ГЦН и ключ АЗ под откидной крышкой — срабатывает,
  * если держать его {@value #AZ_HOLD_MS} мс. Каналы {@link PwrPanels} плюс расходы петель, третий ГЦН и флаги ПЗ.
@@ -60,7 +59,6 @@ public final class Vver70Panels {
                     "Откинуть крышку и держать 1,5 с — аварийная защита реактора");
 
     public static final PanelLayout BPU = PanelLayout.builder("vver70_bpu", 220, 240, CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/vver70_bpu.png"))
             .dial(12, 24, false, PwrPanels.POWER, 10, 130, 107, 0, PCT.get(), N.get(), null)
             .dial(66, 24, false, PwrPanels.PERIOD, 10, 100, Double.NaN, 0, SEC.get(), T_PERIOD.get(), null)
             .dial(120, 24, false, PwrPanels.PRESSURE, 100, 16, 11.5, 1, MPA.get(), P1.get(), null)

@@ -37,6 +37,8 @@ import org.slf4j.Logger;
  * Проверка экранов щитов для разработки: {@code /pcgui lint} — наложения всех раскладок на текущем языке в лог и
  * {@code pcgui/lint_<язык>.txt}; {@code /pcgui shots} — для ru_ru и en_us открывает каждый щит, снимает скриншот в
  * {@code screenshots/pcgui/} и пишет отчёт; {@code /pcgui open <id>} — открыть щит с нулевыми показаниями.
+ * <p>Без ввода команд (арт щитов): {@code runClient -PquickPlay=<мир> -Ppcgui=dump,shots,quit [-PpcguiOnly=id,id]
+ * [-PpcguiLangs=ru_ru]} — после входа в мир выполняет шаги по порядку, {@code quit} закрывает клиент.
  */
 @EventBusSubscriber(modid = PromptCritical.MOD_ID, value = Dist.CLIENT)
 public final class GuiCheck {
@@ -47,6 +49,10 @@ public final class GuiCheck {
     private static boolean shoot;
     private static String shotName;
     private static String restoreLang;
+    /** Шаги без команд из {@code -Dpromptcritical.pcgui}; запускаются один раз, когда игрок в мире. */
+    private static final String AUTO = System.getProperty("promptcritical.pcgui");
+    private static final int AUTO_DELAY_TICKS = 100;
+    private static int autoWait = -1;
 
     private GuiCheck() {
     }
@@ -231,11 +237,13 @@ public final class GuiCheck {
         Minecraft mc = Minecraft.getInstance();
         restoreLang = mc.getLanguageManager().getSelected();
         steps.clear();
+        String only = System.getProperty("promptcritical.pcgui.only");
+        List<String> ids = only == null ? List.copyOf(PanelLayouts.all().keySet()) : List.of(only.split(","));
         for (String lang : langs) {
             steps.add(() -> language(lang));
             steps.add(() -> LOG.info("[pcgui] {}: {} problems", lang, lint()));
             steps.add(GuiCheck::dump);
-            for (String id : PanelLayouts.all().keySet()) {
+            for (String id : ids) {
                 steps.add(() -> open(id));
                 steps.add(() -> {
                     shotName = "pcgui/" + lang + "_" + id + ".png";
@@ -259,9 +267,34 @@ public final class GuiCheck {
         wait = 40;
     }
 
+    /** Ставит шаги из {@link #AUTO} в очередь: dump, shots (языки — {@code promptcritical.pcgui.langs}), quit. */
+    private static void auto() {
+        Minecraft mc = Minecraft.getInstance();
+        for (String step : AUTO.split(",")) {
+            switch (step.trim()) {
+                case "dump" -> steps.add(GuiCheck::dump);
+                case "shots" -> {
+                    Deque<Runnable> before = new ArrayDeque<>(steps);
+                    shots(List.of(System.getProperty("promptcritical.pcgui.langs", "ru_ru,en_us").split(",")));
+                    Deque<Runnable> shotSteps = new ArrayDeque<>(steps);
+                    steps.clear();
+                    steps.addAll(before);
+                    steps.addAll(shotSteps);
+                }
+                case "quit" -> steps.add(mc::stop);
+                default -> LOG.warn("[pcgui] unknown auto step {}", step);
+            }
+        }
+    }
+
     @SubscribeEvent
     static void tick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
+        if (AUTO != null && autoWait != 0 && mc.player != null && mc.getOverlay() == null) {
+            if (autoWait < 0) autoWait = AUTO_DELAY_TICKS;
+            if (--autoWait == 0) auto();
+            return;
+        }
         if (steps.isEmpty() || shoot || mc.getOverlay() != null) return;
         if (wait > 0) {
             wait--;

@@ -136,16 +136,7 @@ public final class PanelArt {
         text(g, font, d.unit(), -uw / 2, -4, unitRoom, 0xFF4A4436);
         g.pose().popPose();
         double f = Math.max(-0.03, Math.min(1.04, shown / d.max()));
-        int len = (int) arcR - 2;
-        for (int pass = 0; pass < 2; pass++) {
-            g.pose().pushPose();
-            g.pose().translate(cx + (pass == 0 ? 1 : 0), cy + (pass == 0 ? 1 : 0), 0);
-            g.pose().mulPose(Axis.ZP.rotationDegrees((float) (-135 + 270 * f)));
-            int c = pass == 0 ? 0x40000000 : DIAL_INK;
-            g.fill(-1, -len + 3, 1, 4, c);
-            g.fill(0, -len, 1, -len + 3, c);
-            g.pose().popPose();
-        }
+        needle(g, cx, cy, arcR - 2, d.large() ? 7 : 5, (float) (-135 + 270 * f), DIAL_INK);
         g.blitSprite(HUB, (int) cx - 3, (int) cy - 3, 6, 6);
         paintCentered(g, font, d.label(), (int) cx, y + size + 2, room);
     }
@@ -175,6 +166,29 @@ public final class PanelArt {
         }
         g.blitSprite(HUB, (int) cx - 3, (int) cy - 3, 6, 6);
         paintCentered(g, font, s.label(), (int) cx, y + size + 2, room);
+    }
+
+    /**
+     * Стрелка щитового прибора: сужается от оси к острию, за осью — хвост-противовес; тень смещена вниз вправо.
+     * Рисуется полосами в полпикселя GUI (спрайты щита вдвое детальнее GUI), {@code len} — длина до острия.
+     */
+    static void needle(GuiGraphics g, float cx, float cy, float len, float tail, float deg, int color) {
+        for (int pass = 0; pass < 2; pass++) {
+            float o = pass == 0 ? 0.8f : 0;
+            int c = pass == 0 ? 0x50000000 : color;
+            g.pose().pushPose();
+            g.pose().translate(cx + o, cy + o, 0);
+            g.pose().mulPose(Axis.ZP.rotationDegrees(deg));
+            g.pose().scale(0.5f, 0.5f, 1);
+            int tip = Math.round(-len * 2), end = Math.round(tail * 2);
+            for (int v = tip; v < end; v++) {
+                // полуширина в полупикселях: 0.5 у острия, 2 у оси, 3 у хвоста
+                float half = v < 0 ? 0.5f + 1.5f * (v - tip) / (float) -tip : 2f + (float) v / end;
+                int hw = Math.max(1, Math.round(half));
+                g.fill(-hw, v, hw, v + 1, c);
+            }
+            g.pose().popPose();
+        }
     }
 
     private static String tick(double v) {
@@ -226,9 +240,45 @@ public final class PanelArt {
         paint(g, font, e.label(), x + 16, y + 3, room);
     }
 
-    /** Нарисованный фон поля машины: картинка ровно {@code w}×{@code h}. */
+    /** Размеры картинок фона по месту ресурса (читаются из заголовка PNG один раз). */
+    private static final java.util.Map<ResourceLocation, int[]> ART_SIZE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int[] NO_ART = {0, 0};
+
+    /**
+     * Нарисованный фон поля машины, растянутый на {@code w}×{@code h}: картинка в размер поля или вдвое детальнее
+     * ({@code art/tools/gui_fields.py} рисует в 2x).
+     */
     public static void art(GuiGraphics g, ResourceLocation texture, int x, int y, int w, int h) {
-        g.blit(texture, x, y, 0, 0, w, h, w, h);
+        int[] size = artSize(texture);
+        int tw = size[0] > 0 ? size[0] : w, th = size[1] > 0 ? size[1] : h;
+        g.blit(texture, x, y, w, h, 0, 0, tw, th, tw, th);
+    }
+
+    /** Фон поля машины по соглашению {@code textures/gui/panel/<id>.png}; {@code null} — картинки нет. */
+    @org.jetbrains.annotations.Nullable
+    public static ResourceLocation fieldArt(String id) {
+        ResourceLocation loc = PromptCritical.id("textures/gui/panel/" + id + ".png");
+        return artSize(loc)[0] > 0 ? loc : null;
+    }
+
+    private static int[] artSize(ResourceLocation loc) {
+        return ART_SIZE.computeIfAbsent(loc, l -> {
+            var res = net.minecraft.client.Minecraft.getInstance().getResourceManager().getResource(l);
+            if (res.isEmpty()) return NO_ART;
+            try (var in = res.get().open()) {
+                byte[] head = in.readNBytes(24);       // сигнатура 8 байт, длина и тип IHDR 8, ширина и высота
+                if (head.length < 24) return NO_ART;
+                java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(head);
+                return new int[] {b.getInt(16), b.getInt(20)};
+            } catch (java.io.IOException e) {
+                return NO_ART;
+            }
+        });
+    }
+
+    /** Сброс размеров при открытии щита: после перезагрузки ресурсов (F3+T) картинки могли смениться. */
+    public static void clearArtCache() {
+        ART_SIZE.clear();
     }
 
     /**

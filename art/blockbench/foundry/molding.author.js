@@ -1,10 +1,10 @@
 // Moulding line of the I0 foundry, hand-authored for Blockbench (replaces the spec_visual.py placeholders):
 // the sand mould in its flasks (empty, poured, cooling), the jolt-squeeze moulding machine and the shakeout
-// grate, plus the panel boards of the two machines.
+// grate.
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/foundry/molding.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); MLD.paint('<repo>'); MLD.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); MLD.paint('<repo>')
 //   build + save each model in turn (MLD.build / MLD.save, ids in MLD.ids)
 //
 // Sand mould: 1x1x1. Cast-iron drag and cope with ribs, lugs with guide pins, handles, two clamps over the
@@ -185,13 +185,6 @@
     return im;
   };
 
-  // FoundryPanels.MOLDING (200x150) and SHAKEOUT (200x150).
-  function paintGui(root) {
-    const dir = path.join(root, PCART.ASSETS, 'textures/gui/panel');
-    writePng(panel(200, 150, 2161, [[62, 28, 194, 86], [8, 112, 194, 144]], [[32, 48, 26]]), path.join(dir, 'molding_station.png'));
-    writePng(panel(200, 150, 2171, [[62, 28, 194, 62], [80, 68, 140, 128]], [[32, 48, 26]]), path.join(dir, 'shakeout_grate.png'));
-    return 2;
-  }
 
   const BUILDS = {
     sand_mold: { model: () => mold('empty') },
@@ -204,7 +197,7 @@
   };
 
   window.MLD = {
-    paint, paintGui, ids: Object.keys(BUILDS),
+    paint, ids: Object.keys(BUILDS),
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'foundry', id, BUILDS[id].java),
     preview(root) {

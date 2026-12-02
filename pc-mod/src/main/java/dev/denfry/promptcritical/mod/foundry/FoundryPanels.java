@@ -6,7 +6,6 @@ import static dev.denfry.promptcritical.mod.panel.PanelText.RUNNING;
 import static dev.denfry.promptcritical.mod.panel.PanelText.SHAFT;
 import static dev.denfry.promptcritical.mod.panel.PanelText.SHAFT_TIP;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText;
@@ -121,7 +120,6 @@ public final class FoundryPanels {
 
     /** Фон — art/blockbench/foundry/cupola_furnace.author.js ({@code guiCupola}). */
     public static final PanelLayout CUPOLA = PanelLayout.builder("cupola_furnace", 200, 150, C_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/cupola_furnace.png"))
             .dial(8, 24, true, C_WELL_C, 1, 1600, Double.NaN, 0, CELSIUS.get(), WELL.get(), null)
             .dial(80, 24, false, C_AIR_NM3H, 1, 1200, Double.NaN, 0, NM3H.get(), BLAST.get(), null)
             .dial(140, 24, false, SHAFT_RPM10, 10, 256, Double.NaN, 0, RPM.get(), SHAFT.get(), shaftTip())
@@ -139,7 +137,6 @@ public final class FoundryPanels {
 
     /** Фон — art/blockbench/foundry/crucible_furnace.author.js ({@code guiCrucible}). */
     public static final PanelLayout CRUCIBLE = PanelLayout.builder("crucible_furnace", 200, 150, T_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/crucible_furnace.png"))
             .dial(8, 24, true, T_TEMP_C, 1, 1600, Double.NaN, 0, CELSIUS.get(), MELT.get(), null)
             .lamp(84, 26, FLAGS, F_RUNNING, LampColor.AMBER, LIT.get())
             .lamp(84, 42, FLAGS, F_HELD, LampColor.RED, TAP.get())
@@ -153,7 +150,6 @@ public final class FoundryPanels {
 
     /** Фон — art/blockbench/coal_prep/coal_jig.author.js ({@code guiJig}). */
     public static final PanelLayout COAL_JIG = PanelLayout.builder("coal_jig", 200, 150, J_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/coal_jig.png"))
             .dial(8, 24, false, SHAFT_RPM10, 10, 256, Double.NaN, 0, RPM.get(), SHAFT.get(), shaftTip())
             .lamp(8, 88, FLAGS, F_RUNNING, LampColor.AMBER, RUNNING.get())
             .bar(66, 34, 126, J_WATER_L, 1, CoalJig.WATER_CAPACITY_L, 0xFF3F78B8, JIG_WATER.get(),
@@ -185,7 +181,6 @@ public final class FoundryPanels {
 
     /** Фон — art/blockbench/foundry/molding.author.js ({@code paintGui}). */
     public static final PanelLayout MOLDING = PanelLayout.builder("molding_station", 200, 150, M_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/molding_station.png"))
             .dial(8, 24, false, SHAFT_RPM10, 10, 256, Double.NaN, 0, RPM.get(), SHAFT.get(), shaftTip())
             .lamp(8, 88, FLAGS, F_RUNNING, LampColor.AMBER, RUNNING.get())
             .bar(66, 34, 126, M_WATER_MB, 1, 4000, 0xFF3F78B8, WATER.get(), v -> MB.get(v.raw(M_WATER_MB)))
@@ -199,7 +194,6 @@ public final class FoundryPanels {
 
     /** Фон — art/blockbench/foundry/molding.author.js ({@code paintGui}). */
     public static final PanelLayout SHAKEOUT = PanelLayout.builder("shakeout_grate", 200, 150, K_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/shakeout_grate.png"))
             .dial(8, 24, false, SHAFT_RPM10, 10, 256, Double.NaN, 0, RPM.get(), SHAFT.get(), shaftTip())
             .lamp(8, 88, FLAGS, F_RUNNING, LampColor.AMBER, RUNNING.get())
             .bar(66, 34, 126, K_PROGRESS_PERMIL, 10, 100, 0xFFC8A050, CYCLE.get(), null)
@@ -248,7 +242,6 @@ public final class FoundryPanels {
     /** Фоны станков — art/blockbench/machine_shop/machine_tools.author.js ({@code guiTool}). */
     private static PanelLayout tool(String id, double spindleMax) {
         return PanelLayout.builder(id, 200, 150, L_CHANNELS)
-                .art(PromptCritical.id("textures/gui/panel/" + id + ".png"))
                 .dial(8, 24, false, SHAFT_RPM10, 10, 256, Double.NaN, 0, RPM.get(), SHAFT.get(), shaftTip())
                 .dial(66, 24, false, L_SPINDLE_RPM, 1, spindleMax, Double.NaN, 0, RPM.get(), SPINDLE.get(), null)
                 .lamp(124, 26, FLAGS, F_RUNNING, LampColor.AMBER, RUNNING.get())
@@ -268,7 +261,6 @@ public final class FoundryPanels {
     private static PanelLayout production(String id, double speedMax, Component unit, Component speedName, Component wearName,
             Component toolSlot, java.util.function.Supplier<? extends net.minecraft.world.item.Item> tool) {
         return PanelLayout.builder(id, 200, 150, P_CHANNELS)
-                .art(PromptCritical.id("textures/gui/panel/" + id + ".png"))
                 .dial(8, 24, false, SHAFT_RPM10, 10, 256, Double.NaN, 0, RPM.get(), SHAFT.get(), shaftTip())
                 .dial(66, 24, false, P_SPEED, 1, speedMax, Double.NaN, 0, unit, speedName, null)
                 .lamp(124, 26, FLAGS, F_RUNNING, LampColor.AMBER, RUNNING.get())

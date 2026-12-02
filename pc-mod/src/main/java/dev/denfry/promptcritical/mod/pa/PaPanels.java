@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.pa;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelText;
 import dev.denfry.promptcritical.mod.panel.PanelText.Tr;
@@ -68,7 +67,7 @@ public final class PaPanels {
         PaMessage[] m = PaMessage.values();
         for (int i = 0; i < m.length; i++) b.button(8 + 54 * i, 82, 50, B_MESSAGE0 + i, m[i].button.get(), m[i].text.get());
         b.textField(8, 102, 216, T_PAGE, PAGE_MAX_CHARS, PAGE_HINT.get(), PAGE_SEND.get(), PAGE_TIP.get());
-        return b.art(PromptCritical.id("textures/gui/panel/intercom_station.png")).noInventory().build();
+        return b.noInventory().build();
     }
 
     private static PanelLayout speaker() {
@@ -77,7 +76,7 @@ public final class PaPanels {
                 .button(152, 20, 36, B_PREV, ZONE_PREV.get(), null).button(192, 20, 32, B_NEXT, ZONE_NEXT.get(), null)
                 .readout(8, 42, 216, v -> SPEAKER_STATUS.get((v.raw(S_FLAGS) & F_POWERED) == 0 ? OFF.get()
                         : (v.raw(S_FLAGS) & F_ACTIVE) != 0 ? ON_AIR.get() : IDLE.get(), PanelText.num(v.raw(S_RANGE10) / 10.0, 1)), null)
-                .art(PromptCritical.id("textures/gui/panel/plant_loudspeaker.png")).noInventory().build();
+                .noInventory().build();
     }
 
     private static Component intercomStatus(PanelValues v) {

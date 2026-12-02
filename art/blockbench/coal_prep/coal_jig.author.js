@@ -3,7 +3,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/coal_prep/coal_jig.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); JIG.paint('<repo>'); JIG.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); JIG.paint('<repo>')
 //   await JIG.exportAll('<repo>')
 //
 // 2x2x1 blocks, model x 0..32, y 0..32, z 0..16, front to the north. A riveted tank on legs over a hutch.
@@ -119,37 +119,7 @@
     return m;
   }
 
-  // Panel board for FoundryPanels.COAL_JIG (200x150): ring behind the shaft dial, plate under the bars and the
-  // read-out, a strip for the feed slot and the three products.
-  function guiJig() {
-    const W = 200, H = 150, im = img(W, H), r = rng(1831);
-    grain(im, [62, 70, 78], 1832, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    for (let a = 0; a < 360; a += 0.5) {
-      const t = a * Math.PI / 180;
-      put(im, 32 + 26 * Math.cos(t), 48 + 26 * Math.sin(t), [34, 40, 46]);
-      put(im, 32 + 27 * Math.cos(t) + 0.5, 48 + 27 * Math.sin(t) + 0.5, [108, 118, 128]);
-    }
-    const plate = (x0, y0, x1, y1, base) => {
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const edge = x === x0 || y === y0 ? -22 : x === x1 - 1 || y === y1 - 1 ? 18 : 0;
-        put(im, x, y, add(base, edge + (r() - 0.5) * 4));
-      }
-    };
-    plate(62, 22, W - 6, 106, [52, 60, 68]);
-    plate(8, 114, W - 6, 144, [46, 52, 58]);
-    // the bed strata as a small sign on the plate: clean / middlings / refuse
-    rect(im, 8, 104, 48, 3, [26, 25, 26]); rect(im, 8, 107, 48, 2, [70, 62, 54]); rect(im, 8, 109, 48, 2, [104, 102, 98]);
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiJig(), path.join(root, PCART.ASSETS, 'textures/gui/panel/coal_jig.png'));
-    return 1;
-  }
 
   const BUILDS = {
     coal_jig: { model: jig },
@@ -157,7 +127,7 @@
   };
 
   window.JIG = {
-    paint, paintGui,
+    paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'coal_prep', id, BUILDS[id].java),
     exportAll: (root) => PCART.exportAll(root, 'coal_prep', BUILDS),

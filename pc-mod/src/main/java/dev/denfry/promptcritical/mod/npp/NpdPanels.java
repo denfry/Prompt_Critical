@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.npp;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelText;
 import dev.denfry.promptcritical.mod.panel.PanelText.Tr;
@@ -12,7 +11,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 
 /**
- * Щит реактивности NPD (art: textures/gui/panel/candu_npd.png, art/blockbench/core/reactor_panels.md). Регулирующих
+ * Щит реактивности NPD. Регулирующих
  * стержней и зонных регуляторов у NPD не было, поэтому шесть стёкол показывают мощность, бак сброса, контур
  * теплоносителя, выход, топливо и D₂O головок машин, высокое стекло — уровень в каландре, полоса — ход перегрузки.
  * Кнопки: уровень вручную (подъём насосами, стоп, спуск клапаном), заданная мощность автомата, перегрузка, размер
@@ -108,7 +107,6 @@ public final class NpdPanels {
             PanelText.tr("npd.fm.return", "return", "возврат")};
 
     public static final PanelLayout REACTOR = PanelLayout.builder("candu_npd", 220, 172, CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/candu_npd.png"))
             // столбики через 26 px: подписи в 4 буквы не налезают; уровень отодвинут от правого края
             .glass(12, 26, 48, POWER, 0xFFE0A040, Double.NaN, Double.NaN, G_POWER.get(),
                     v -> POWER_TIP.get(v.num(POWER, 10, 1), v.raw(SETPOINT), v.num(PERIOD, 10, 1), v.raw(RHO_PCM)))

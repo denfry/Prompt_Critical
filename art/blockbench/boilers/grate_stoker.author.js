@@ -2,7 +2,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/boilers/grate_stoker.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); GST.paint('<repo>'); GST.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); GST.paint('<repo>')
 //   await GST.exportAll('<repo>')
 //
 // One block, front (hopper) to the north, the fuel bed travels south into the boiler furnace. The Create
@@ -148,30 +148,7 @@
     return m;
   }
 
-  // Local panel background, 176x104, for BoilerPanels.STOKER: a cast-iron plate with ribs and studs.
-  function guiStoker() {
-    const W = 176, H = 104, im = img(W, H);
-    grain(im, [50, 52, 54], 462, 4, 5, 16);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([62, 64, 66], d === 0 ? -40 : d === 1 ? 22 : d === 3 ? -18 : 0));
-    }
-    for (const [x, y] of [[6, 6], [W - 9, 6], [6, H - 9], [W - 9, H - 9]]) {
-      put(im, x, y, [130, 132, 136]); put(im, x + 1, y, [100, 102, 106]); put(im, x, y + 1, [90, 92, 96]); put(im, x + 1, y + 1, [30, 31, 32]);
-    }
-    for (const [cx, cy] of [[32, 48], [88, 48]]) for (let a = 0; a < 360; a++) {
-      const t = a * Math.PI / 180;
-      put(im, cx + 25 * Math.cos(t) + 1, cy + 25 * Math.sin(t) + 1, [26, 27, 28]);
-    }
-    for (let x = 6; x < W - 6; x++) put(im, x, 83, [30, 31, 32]);
-    for (let x = 6; x < W - 6; x++) put(im, x, 84, [70, 72, 74]);
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiStoker(), path.join(root, PCART.ASSETS, 'textures/gui/panel/grate_stoker.png'));
-    return 1;
-  }
 
   const BUILDS = {
     grate_stoker: { model: () => stoker(false) },
@@ -181,7 +158,6 @@
 
   window.GST = {
     paint,
-    paintGui,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     exportAll: (root) => PCART.exportAll(root, 'boilers', BUILDS),
     preview(root, running = true) {

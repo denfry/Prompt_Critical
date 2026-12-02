@@ -5,7 +5,6 @@
 //   operator_terminal        unpowered: dark glass, lamp off
 //   operator_terminal_on     green-phosphor screen (glow_), green lamp
 //   operator_terminal_alarm  screen lit, red lamp lit (blink by alternating _on and _alarm)
-// Plus the panel board textures/gui/panel/operator_terminal.png (324 x 230), a VDU in a putty bezel.
 // Run headless: node art/tools/pcart_headless.js <repo> control/operator_terminal.author.js OPT --paint
 // Front to the north (the operator stands on the north side), no moving parts.
 (function () {
@@ -81,48 +80,10 @@
     return m;
   }
 
-  // ---------------------------------------------------------------- panel board, 324 x 230
-  // Putty bezel round two dark CRT fields: the device list on the left (4,20,100,146 with the page keys, the alarm
-  // summary 4,184,100,24 and the trend keys), the faceplate on the right (104,20,216,206) with the header line, the
-  // tag rows, the trend window 108,156,208x36 (graticule) and the command row. PanelLayout draws every element.
-  function gui() {
-    const W = 324, H = 230, im = img(W, H), r = rng(62201), putty = [198, 190, 168];
-    grain(im, putty, 62202, 2, 4, 16);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 3) put(im, x, y, add(putty, d === 0 ? -70 : d === 1 ? 26 : -18));
-    }
-    // CRT glass: dark green with scanlines, darkening into the rounded corners, a recessed rim
-    const crt = (x0, y0, w, h, tint) => {
-      for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
-        const cx = Math.abs(x + 0.5 - x0 - w / 2) / (w / 2), cy = Math.abs(y + 0.5 - y0 - h / 2) / (h / 2);
-        const v = Math.pow(cx, 6) + Math.pow(cy, 6);
-        let c = (y - y0) % 2 ? tint : add(tint, 5);
-        c = mix(c, [4, 8, 6], Math.min(1, v * 0.9));
-        const edge = x === x0 || y === y0 ? -30 : x === x0 + w - 1 || y === y0 + h - 1 ? 30 : 0;
-        put(im, x, y, edge ? add(putty, edge - 40) : add(c, (r() - 0.5) * 3));
-      }
-    };
-    crt(4, 20, 100, 206, [14, 30, 20]);
-    crt(104, 20, 216, 206, [12, 34, 20]);
-    // separators on the left: under the device list, round the alarm summary (amber tint), over the trend keys
-    for (let x = 6; x < 102; x++) { put(im, x, 182, [40, 70, 48]); put(im, x, 208, [40, 70, 48]); }
-    for (let y = 184; y < 208; y++) for (let x = 6; x < 102; x++) put(im, x, y, mix([24, 20, 8], [14, 30, 20], ((y + x) % 2) * 0.3));
-    // right: header underline, the trend window with a graticule, the command row rule
-    for (let x = 108; x < 316; x++) { put(im, x, 36, [50, 110, 64]); put(im, x, 193, [40, 80, 50]); }
-    for (let y = 156; y < 192; y++) for (let x = 108; x < 316; x++) {
-      let c = [6, 20, 10];
-      if ((x - 108) % 26 === 0 || (y - 156) % 9 === 0) c = [24, 60, 32];
-      if (x === 108 || y === 191) c = [60, 140, 80];
-      put(im, x, y, c);
-    }
-    return im;
-  }
 
   function paint(root) {
     const path = require('path');
-    PCART.writePng(gui(), path.join(root, PCART.ASSETS, 'textures/gui/panel', 'operator_terminal.png'));
-    return FUTK.paintSet(root, D, T) + 1;
+    return FUTK.paintSet(root, D, T);
   }
 
   const B = (model) => ({ model, cat: 'control' });

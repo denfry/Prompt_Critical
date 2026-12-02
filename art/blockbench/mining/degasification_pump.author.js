@@ -3,7 +3,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/mining/degasification_pump.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); DGP.paint('<repo>'); DGP.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); DGP.paint('<repo>')
 //   await DGP.exportAll('<repo>')
 //
 // Pump: 1x1x1, model x 0..16, y 0..16, z 0..16, front to the north, the Create shaft in from the south face
@@ -165,32 +165,7 @@
     return m;
   }
 
-  // Panel board for MinePanels.DEGAS (176x100): drainage station board, two dial rings, a plate for the lamp.
-  function guiPump() {
-    const W = 176, H = 100, im = img(W, H), r = rng(1641);
-    grain(im, [60, 78, 64], 1642, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    for (const cx of [32, 88]) for (let a = 0; a < 360; a += 0.5) {
-      const t = a * Math.PI / 180;
-      put(im, cx + 26 * Math.cos(t), 48 + 26 * Math.sin(t), [34, 46, 38]);
-      put(im, cx + 27 * Math.cos(t) + 0.5, 48 + 27 * Math.sin(t) + 0.5, [108, 128, 112]);
-    }
-    for (let y = 21; y < 78; y++) for (let x = 118; x < W - 6; x++) {
-      const edge = x === 118 || y === 21 ? -22 : x === W - 7 || y === 77 ? 18 : 0;
-      put(im, x, y, add([52, 68, 56], edge + (r() - 0.5) * 4));
-    }
-    // a yellow gas-line stripe across the lamp plate, the station's colour code
-    rect(im, 122, 52, W - 132, 3, [196, 164, 44]);
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiPump(), path.join(root, PCART.ASSETS, 'textures/gui/panel/degasification_pump.png'));
-    return 1;
-  }
 
   const BUILDS = {
     degasification_pump: { model: pump },
@@ -199,7 +174,7 @@
   };
 
   window.DGP = {
-    paint, paintGui,
+    paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
     preview(root) {

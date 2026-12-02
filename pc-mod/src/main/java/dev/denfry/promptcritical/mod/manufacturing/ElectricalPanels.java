@@ -74,7 +74,6 @@ public final class ElectricalPanels {
         PanelText.tr("electrical.winder.output", "take the item from the output", "заберите предмет с выхода")};
 
     public static final PanelLayout SHEET_MILL = PanelLayout.builder("sheet_mill", 200, 150, S_CHANNELS)
-            .art(dev.denfry.promptcritical.mod.PromptCritical.id("textures/gui/panel/sheet_mill.png"))
             .readout(8, 8, 184, v -> v.bit(FLAGS, SF_STRIP) ? STRIP.get(v.num(S_THICK_UM, 1000, 3), v.num(S_SI_PCT10, 10, 1),
                     v.num(S_SHEETS10, 10, 1)) : NO_STRIP.get(), null)
             .readout(8, 22, 184, v -> TARGET.get(v.num(S_TARGET_UM, 1000, 2), v.num(S_RPM10, 10, 0)), null)
@@ -90,7 +89,6 @@ public final class ElectricalPanels {
             .build();
 
     public static final PanelLayout NOTCHING_PRESS = PanelLayout.builder("notching_press", 200, 150, N_CHANNELS)
-            .art(dev.denfry.promptcritical.mod.PromptCritical.id("textures/gui/panel/notching_press.png"))
             .readout(8, 8, 184, v -> v.bit(FLAGS, NF_SHEET) ? PRESS_SHEET.get(v.num(N_THICK_UM, 1000, 2), v.raw(N_BURR_UM))
                     : NO_SHEET.get(), null)
             .readout(8, 22, 184, v -> PRESS_LINE.get(v.num(N_RPM10, 10, 0), v.raw(N_FORCE_KN), v.raw(N_WEAR_PCT)), null)
@@ -109,7 +107,6 @@ public final class ElectricalPanels {
             .build();
 
     public static final PanelLayout WINDING_MACHINE = PanelLayout.builder("winding_machine", 200, 150, M_CHANNELS)
-            .art(dev.denfry.promptcritical.mod.PromptCritical.id("textures/gui/panel/winding_machine.png"))
             .readout(8, 8, 184, v -> v.bit(FLAGS, MF_CORE) ? CORE.get(v.raw(M_LAMINATIONS), v.raw(M_WIRE_NEED_M)) : NO_CORE.get(), null)
             .readout(8, 22, 184, v -> WIRE.get(v.raw(M_WIRE_HAVE_M), v.raw(M_FILL_PCT), v.num(M_RPM10, 10, 0)), null)
             .bar(84, 38, 108, M_PROGRESS_PCT, 1, 100, 0xFFC08040, PanelText.tr("electrical.progress", "Progress", "Ход работы").get(),

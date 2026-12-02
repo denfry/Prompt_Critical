@@ -1,10 +1,10 @@
 // Machine shop, hand-authored for Blockbench (replaces the spec_visual.py and spec_metallurgy.py placeholders):
 // screw-cutting lathe, column drill press, horizontal knee milling machine (6R82 type), crank shaper (7305
-// type) and surface grinder (3G71 type), with their panel boards.
+// type) and surface grinder (3G71 type).
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/machine_shop/machine_tools.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); MTL.paint('<repo>'); MTL.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); MTL.paint('<repo>')
 //   build + save each model in turn (MTL.build / MTL.save, ids in MTL.ids)
 //
 // Front to the north everywhere. Partial contracts (FoundryClient):
@@ -264,33 +264,7 @@
     return m;
   }
 
-  // Panel board shared by FoundryPanels.tool() and production() (200x150): rings behind the two dials, a plate
-  // for the lamps and bars, a strip for the read-out and the slots. Tinted per machine.
-  function guiTool(seed, base) {
-    const W = 200, H = 150, im = img(W, H), r = rng(seed);
-    grain(im, base, seed + 1, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    for (const cx of [32, 90]) for (let a = 0; a < 360; a += 0.5) {
-      const t = a * Math.PI / 180;
-      put(im, cx + 26 * Math.cos(t), 48 + 26 * Math.sin(t), add(base, -40)); put(im, cx + 27 * Math.cos(t) + 0.5, 48 + 27 * Math.sin(t) + 0.5, add(base, 50));
-    }
-    for (const [x0, y0, x1, y1] of [[120, 22, W - 6, 92], [6, 118, W - 6, 146]]) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const edge = x === x0 || y === y0 ? -22 : x === x1 - 1 || y === y1 - 1 ? 18 : 0;
-      put(im, x, y, add(add(base, -12), edge + (r() - 0.5) * 4));
-    }
-    return im;
-  }
 
-  function paintGui(root) {
-    const dir = path.join(root, PCART.ASSETS, 'textures/gui/panel');
-    const boards = { machine_lathe: [2241, [70, 82, 76]], drill_press: [2251, [72, 80, 82]], milling_machine: [2261, [68, 80, 74]],
-      shaping_machine: [2271, [76, 80, 72]], surface_grinder: [2281, [72, 76, 82]] };
-    for (const [id, [seed, base]] of Object.entries(boards)) writePng(guiTool(seed, base), path.join(dir, id + '.png'));
-    return Object.keys(boards).length;
-  }
 
   const BUILDS = {
     machine_lathe: { model: lathe },
@@ -306,7 +280,7 @@
   };
 
   window.MTL = {
-    paint, paintGui, ids: Object.keys(BUILDS),
+    paint, ids: Object.keys(BUILDS),
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'machine_shop', id, BUILDS[id].java),
     preview(root) {

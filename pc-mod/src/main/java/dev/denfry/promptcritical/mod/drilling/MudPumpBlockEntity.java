@@ -32,7 +32,7 @@ import org.jetbrains.annotations.Nullable;
  * мощность p·q, деленная на механический КПД 0,85, её считает скважина и раздаёт насосам пульт.
  * <p>
  * Тот же BE служит насосу реального масштаба {@code mud_pump_real} (дуплекс У8-6М по арту): насос в симуляции один и
- * тот же, а щит реального — на фоне oilfield_panels.author.js, с уровнем в приёмных ёмкостях от пульта бурильщика.
+ * тот же, а щит реального — свой, с уровнем в приёмных ёмкостях от пульта бурильщика.
  */
 public final class MudPumpBlockEntity extends DeviceBlockEntity implements ShaftConsumer, FoundryDevice, PanelHost,
         dev.denfry.promptcritical.mod.client.whole.RealScaleBlockEntity {

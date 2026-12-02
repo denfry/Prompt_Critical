@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.hydrogen;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText;
@@ -11,8 +10,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 
 /**
- * Щиты водородной станции. Фоны нарисованы под эти раскладки (art/blockbench/hydrogen/h2_panels.author.js, координаты —
- * h2_panels.md): при переносе приборов перерисуйте их. Щит рампы и газгольдера общий.
+ * Щиты водородной станции. Щит рампы и газгольдера общий.
  */
 public final class HydrogenPanels {
     // электролизёр
@@ -99,7 +97,6 @@ public final class HydrogenPanels {
             TRIP_LOW_H2 = PanelText.tr("h2.trip.low_h2", "TRIP: hydrogen below 3 bar", "ОТКЛ.: водород ниже 3 бар");
 
     public static final PanelLayout ELECTROLYSER = PanelLayout.builder("h2_electrolyser", 220, 170, E_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/h2_electrolyser.png"))
             .dial(10, 24, true, E_AMPS, 1000, 6, 5.6, 2, AMPS.get(), DC_CURRENT.get(), null)
             .dial(84, 32, false, E_VOLTS, 1, 600, 520, 0, VOLTS.get(), DC_VOLTAGE.get(), null)
             .glass(150, 26, 64, E_H2_GLASS, H2_COLOR, 0.3, 0.6, H2_SEP.get(), v -> SEP_TIP.get(v.num(E_H2_GLASS, 10, 0)))
@@ -113,7 +110,6 @@ public final class HydrogenPanels {
             .noInventory().build();
 
     public static final PanelLayout COMPRESSOR = PanelLayout.builder("h2_compressor", 220, 130, C_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/h2_compressor.png"))
             .dial(14, 26, false, C_SUCTION_KPA, 1, 200, 150, 0, KPA.get(), SUCTION.get(), null)
             .dial(78, 26, false, C_DISCHARGE_BAR10, 10, 250, 200, 0, BAR.get(), DISCHARGE.get(), null)
             .bar(138, 40, 70, C_STAGE_C, 1, 250, HEAT, STAGE_T.get(), v -> STAGE_T_TIP.get(v.raw(C_STAGE_C)))
@@ -124,7 +120,6 @@ public final class HydrogenPanels {
             .noInventory().build();
 
     public static final PanelLayout STORAGE = PanelLayout.builder("h2_storage", 220, 120, S_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/h2_storage.png"))
             .dial(12, 24, true, S_BAR100, 100, 250, 200, 1, BAR.get(), PRESSURE.get(), null)
             .bar(88, 40, 120, S_NM3, 1, 2500, GAS, STORED.get(),
                     v -> STORED_TIP.get(v.raw(S_NM3), v.raw(S_MAX_NM3), v.num(S_KG10, 10, 1)))
@@ -134,7 +129,6 @@ public final class HydrogenPanels {
             .noInventory().build();
 
     public static final PanelLayout FUEL_CELL = PanelLayout.builder("h2_fuel_cell", 220, 136, FC_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/h2_fuel_cell.png"))
             .dial(12, 26, false, FC_H2_BAR10, 10, 250, 200, 0, BAR.get(), H2_IN.get(), null)
             .dial(70, 26, false, FC_VOLTS, 1, 700, Double.NaN, 0, VOLTS.get(), STACK_V.get(), null)
             .bar(128, 36, 80, FC_KW, 1, 200, GAS, AC_OUT.get(), v -> AC_TIP.get(v.raw(FC_KW), v.raw(FC_EFF_PCT)))

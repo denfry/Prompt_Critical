@@ -3,7 +3,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/mining/mine_drainage_pump.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); MDP.paint('<repo>'); MDP.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); MDP.paint('<repo>')
 //   await MDP.exportAll('<repo>')
 //
 // 2x1x1 blocks, model x 0..32, y 0..16, z 0..16. The shaft runs along x at y 8, z 8; the Create shaft comes
@@ -135,31 +135,7 @@
     return m;
   }
 
-  // Local panel background for MinePanels.DRAINAGE (232x108): a pump-house board, three dial rings, a panel
-  // for the lamps. Keep in step with the layout.
-  function guiPump() {
-    const W = 232, H = 108, im = img(W, H), r = rng(1021);
-    grain(im, [64, 78, 92], 1022, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    for (const cx of [32, 88, 144]) for (let a = 0; a < 360; a += 0.5) {
-      const t = a * Math.PI / 180;
-      put(im, cx + 26 * Math.cos(t), 48 + 26 * Math.sin(t), [34, 42, 50]);
-      put(im, cx + 27 * Math.cos(t) + 0.5, 48 + 27 * Math.sin(t) + 0.5, [104, 118, 132]);
-    }
-    for (let y = 21; y < 90; y++) for (let x = 174; x < W - 6; x++) {
-      const edge = x === 174 || y === 21 ? -22 : x === W - 7 || y === 89 ? 18 : 0;
-      put(im, x, y, add([54, 66, 78], edge + (r() - 0.5) * 4));
-    }
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiPump(), path.join(root, PCART.ASSETS, 'textures/gui/panel/mine_drainage_pump.png'));
-    return 1;
-  }
 
   const BUILDS = {
     mine_drainage_pump: { model: pump },
@@ -168,7 +144,6 @@
 
   window.MDP = {
     paint,
-    paintGui,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
     preview(root) {

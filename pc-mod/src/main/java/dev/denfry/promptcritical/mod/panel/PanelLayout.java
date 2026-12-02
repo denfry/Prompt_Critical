@@ -5,7 +5,6 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
@@ -27,9 +26,6 @@ public final class PanelLayout {
     public final boolean inventory;
     public final List<Element> elements;
     public final List<SlotSpec> slots;
-    /** Свой фон поля машины (картинка width×height, рисуется вместо крашеной панели); {@code null} — общая панель. */
-    @Nullable
-    public final ResourceLocation art;
 
     private PanelLayout(Builder b) {
         this.id = b.id;
@@ -39,7 +35,6 @@ public final class PanelLayout {
         this.inventory = b.inventory;
         this.elements = List.copyOf(b.elements);
         this.slots = List.copyOf(b.slots);
-        this.art = b.art;
     }
 
     /** Ширина отсека инвентаря справа от поля, когда щит с инвентарём снизу не помещается по высоте экрана. */
@@ -256,7 +251,6 @@ public final class PanelLayout {
         private final List<SlotSpec> slots = new ArrayList<>();
         private boolean inventory = true;
         @Nullable
-        private ResourceLocation art;
 
         private Builder(String id, int width, int height, int channels) {
             this.id = id;
@@ -346,11 +340,6 @@ public final class PanelLayout {
         /** Нарисованный фон поля машины: {@code textures/gui/panel/<id>.png} размером с поле. */
         public Builder trace(int x, int y, int w, int h, Function<PanelValues, double[]> values, @Nullable Tip tip) {
             elements.add(new Trace(x, y, w, h, values, tip));
-            return this;
-        }
-
-        public Builder art(ResourceLocation texture) {
-            art = texture;
             return this;
         }
 

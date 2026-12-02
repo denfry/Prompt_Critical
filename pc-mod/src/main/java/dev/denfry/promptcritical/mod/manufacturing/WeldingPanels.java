@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.manufacturing;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText;
@@ -81,7 +80,6 @@ public final class WeldingPanels {
     }
 
     public static final PanelLayout GENERATOR = PanelLayout.builder("acetylene_generator", 200, 150, G_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/acetylene_generator.png"))
             .readout(8, 8, 184, v -> BASKET.get(v.num(G_BASKET_G, 1000, 2)), null)
             .readout(8, 22, 184, v -> WATER.get(v.raw(G_WATER_L)), null)
             .readout(8, 36, 184, v -> HOLDER.get(v.raw(G_HOLDER_L), (int) Math.round(dev.denfry.promptcritical.sim.manufacturing.Acetylene.GENERATOR_HOLDER_NM3 * 1000)), null)
@@ -96,7 +94,6 @@ public final class WeldingPanels {
             .build();
 
     public static final PanelLayout POST = PanelLayout.builder("welding_post", 200, 190, W_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/welding_post.png"))
             .readout(8, 8, 184, v -> v.bit(FLAGS, WF_PIECES)
                     ? JOINT.get(v.num(W_THICK_MM10, 10, 1), v.raw(W_LEN_MM), v.raw(W_PASSES)) : NO_JOINT.get(), null)
             .readout(8, 22, 184, WeldingPanels::modeLine, null)

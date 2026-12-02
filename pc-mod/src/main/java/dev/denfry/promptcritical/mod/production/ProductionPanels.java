@@ -177,9 +177,8 @@ public final class ProductionPanels {
                     "Пиковая нагрузка на шток %s кН из 80 кН (8 т) по паспорту"),
             FLARE_LINE = PanelText.tr("prod.flare_line", "To the flare %s nm³/h", "На факел %s нм³/ч");
 
-    /** Качалка реального масштаба на фоне pumpjack.png (oilfield_panels.author.js): каналы и кнопки устья. */
+    /** Качалка реального масштаба: каналы и кнопки устья. */
     public static final PanelLayout PUMPJACK_REAL = PanelLayout.builder("pumpjack_real", 220, 134, W_CHANNELS)
-            .art(dev.denfry.promptcritical.mod.PromptCritical.id("textures/gui/panel/pumpjack.png"))
             .plot(12, 24, 100, 50, W_CARD, BeamPump.CARD_POINTS, 2000, 1500, W_FLAGS, WF_PUMPING, CARD.get(),
                     v -> CARD_TIP.get(v.raw(W_PEAK_KN), v.num(W_FILL_PERMIL, 10, 0), v.num(W_SPM10, 10, 1)))
             .readout(124, 28, 84, v -> SPM_LINE.get(v.num(W_SPM10, 10, 1), v.raw(W_PEAK_KN)), null)
@@ -190,7 +189,6 @@ public final class ProductionPanels {
 
     /** Сепаратор реального масштаба на фоне separator.png: вода в нефти, уровни нефти и воды, факел, унос. */
     public static final PanelLayout SEPARATOR_REAL = PanelLayout.builder("three_phase_separator_real", 220, 104, S_CHANNELS)
-            .art(dev.denfry.promptcritical.mod.PromptCritical.id("textures/gui/panel/separator.png"))
             .dial(12, 26, false, S_BSW_X100, 100, 10, 2, 2, PERCENT.get(), BSW.get(), v -> BSW_TIP.get(v.num(S_BSW_X100, 100, 2)))
             .glass(82, 26, 56, S_OIL_PERMIL, 0xFF3A2A18, Double.NaN, Double.NaN, OIL_LEVEL.get(), null)
             .glass(108, 26, 56, S_WATER_PERMIL, 0xFF4A6A8A, Double.NaN, Double.NaN, WATER_LEVEL.get(), null)

@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.boiler;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText;
@@ -119,7 +118,6 @@ public final class BoilerPanels {
      * при переносе приборов перерисуйте его.
      */
     public static final PanelLayout BOILER = PanelLayout.builder("fire_tube_boiler", 240, 202, B_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/fire_tube_boiler.png"))
             .dial(8, 24, true, B_P_KPA, 1000, 1.6, 1.32, 2, MPA.get(), PRESSURE.get(),
                     v -> PRESSURE_TIP.get(v.num(B_P_KPA, 1000, 2), "1.20", v.num(B_RELIEF_KPA, 1000, 2)))
             .glass(82, 24, 76, B_GLASS_PERMIL, 0xFF3F78B8, (0.45 - FireTubeBoilerBlockEntity.GLASS_BOTTOM_M) / FireTubeBoilerBlockEntity.GLASS_SPAN_M,
@@ -159,7 +157,6 @@ public final class BoilerPanels {
      * доска машинного зала ({@code art/blockbench/boilers/steam_engine.author.js}, {@code SEN.paintGui}).
      */
     public static final PanelLayout ENGINE = PanelLayout.builder("steam_engine", 240, 206, E_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/steam_engine.png"))
             .dial(8, 24, true, E_RPM10, 10, 160, 140, 0, RPM.get(), TACHO.get(), v -> TACHO_TIP.get(v.num(E_RPM10, 10, 0)))
             .dial(80, 24, false, E_CHEST_KPA, 1000, 1.6, 1.32, 2, MPA.get(), CHEST.get(),
                     v -> CHEST_TIP.get(v.num(E_CHEST_KPA, 1000, 2)))
@@ -181,7 +178,6 @@ public final class BoilerPanels {
 
     /** Щит решётки: подача угля, обороты вала цепи, лампы, бункер. Фон — {@code grate_stoker.author.js}, {@code GST.paintGui}. */
     public static final PanelLayout STOKER = PanelLayout.builder("grate_stoker", 176, 104, S_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/grate_stoker.png"))
             .dial(8, 24, false, S_FEED_KGH, 1, 1500, Double.NaN, 0, KGH.get(), FEED_RATE.get(), null)
             .dial(64, 24, false, S_RPM10, 10, 2 * GrateStokerBlockEntity.NOMINAL_RPM, Double.NaN, 0, RPM.get(), CHAIN_SPEED.get(),
                     v -> CHAIN_SPEED_TIP.get(v.num(S_RPM10, 10, 0), PanelText.num(GrateStokerBlockEntity.NOMINAL_RPM, 0)))

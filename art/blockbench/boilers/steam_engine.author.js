@@ -59,44 +59,7 @@
   const ATLAS = { eng: { tex: 'steam_engine/fittings', size: 64, rects: A } };
   const mk = (particle) => Object.assign(new PCART.Model(MAT, ATLAS), { particle: particle || 'material/paint_green' });
 
-  // Local panel background, 240x206, drawn for BoilerPanels.ENGINE: a mahogany engine-room board with brass
-  // beading, brass rings behind the dials and a holder for the indicator card. Keep in step with the layout.
-  function guiEngine() {
-    const W = 240, H = 206, im = img(W, H), r = rng(321);
-    for (let y = 0; y < H; y++) {
-      const plank = Math.floor(y / 26), tone = [[92, 42, 26], [100, 46, 28], [86, 40, 24], [96, 44, 27]][plank % 4];
-      for (let x = 0; x < W; x++) {
-        let c = add(tone, Math.sin(x * 0.11 + plank * 1.7 + Math.sin(y * 0.3) * 0.6) * 7 + (r() - 0.5) * 6);
-        if (y % 26 === 25) c = add(c, -30);
-        put(im, x, y, c);
-      }
-    }
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    const ring = (cx, cy, r0, r1) => {
-      for (let y = cy - r1 - 1; y <= cy + r1 + 1; y++) for (let x = cx - r1 - 1; x <= cx + r1 + 1; x++) {
-        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
-        if (d >= r0 && d <= r1) put(im, x, y, add([176, 140, 74], (y < cy ? 24 : -24) * (d - r0) / (r1 - r0) + (r() - 0.5) * 8));
-        else if (d > r1 && d <= r1 + 1.5) put(im, x + 1, y + 1, [40, 18, 10]);
-      }
-    };
-    ring(40, 56, 32, 35);
-    ring(104, 48, 24, 26.5);
-    // shadow of the card holder and a brass clip above it
-    for (let y = 25; y < 86; y++) put(im, 232, y, [40, 18, 10]);
-    for (let x = 137; x < 233; x++) put(im, x, 85, [40, 18, 10]);
-    for (let y = 18; y < 25; y++) for (let x = 176; x < 192; x++) put(im, x, y, add([176, 140, 74], (y === 18 ? 30 : 0) + (r() - 0.5) * 8));
-    // shelf for the controls
-    for (let y = 184; y < H - 4; y++) for (let x = 4; x < W - 4; x++) put(im, x, y, add([60, 28, 16], (y === 184 ? 24 : 0) + (r() - 0.5) * 6));
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiEngine(), path.join(root, PCART.ASSETS, 'textures/gui/panel/steam_engine.png'));
-    return 1;
-  }
 
   function paint(root) {
     for (const n of Object.keys(T)) writePng(T[n](), path.join(root, TEX_REL, n + '.png'));
@@ -312,7 +275,6 @@
 
   window.SEN = {
     paint,
-    paintGui,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     exportAll: (root) => PCART.exportAll(root, 'boilers', BUILDS),
     preview: (root) => PCART.realize(root, preview(), 'steam_engine_preview'),

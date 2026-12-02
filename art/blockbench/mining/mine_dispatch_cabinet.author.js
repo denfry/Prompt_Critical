@@ -3,7 +3,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/mining/mine_dispatch_cabinet.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); MDC.paint('<repo>'); MDC.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); MDC.paint('<repo>')
 //   await MDC.exportAll('<repo>')
 //
 // 1x2x1 blocks, model x 0..16, y 0..32, z 0..16, front to the north. A floor-standing steel cabinet on a
@@ -107,34 +107,7 @@
     return m;
   }
 
-  // Dispatcher panel board for MinePanels.CABINET (230x156): rings behind the three gas dials, a niche for the
-  // sump glass, a lamp strip and a strip for the two read-outs.
-  function guiCabinet() {
-    const W = 230, H = 156, im = img(W, H), r = rng(1751);
-    grain(im, [58, 66, 76], 1752, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    const ring = (cx, cy, R) => { for (let a = 0; a < 360; a += 0.4) { const t = a * Math.PI / 180; put(im, cx + R * Math.cos(t), cy + R * Math.sin(t), [30, 36, 44]); put(im, cx + (R + 1) * Math.cos(t) + 0.5, cy + (R + 1) * Math.sin(t) + 0.5, [108, 120, 134]); } };
-    ring(40, 56, 34); ring(104, 48, 26); ring(160, 48, 26);
-    const plate = (x0, y0, x1, y1, base) => {
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const edge = x === x0 || y === y0 ? -22 : x === x1 - 1 || y === y1 - 1 ? 18 : 0;
-        put(im, x, y, add(base, edge + (r() - 0.5) * 4));
-      }
-    };
-    plate(198, 20, W - 6, 102, [46, 52, 60]);       // sump glass niche
-    plate(4 + 72, 84, 196, 118, [48, 56, 64]);       // lamp strip
-    plate(6, 100, 70, 118, [48, 56, 64]);            // link lamp
-    plate(6, 120, W - 6, 152, [40, 46, 52]);         // read-outs
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiCabinet(), path.join(root, PCART.ASSETS, 'textures/gui/panel/mine_dispatch_cabinet.png'));
-    return 1;
-  }
 
   const BUILDS = {
     mine_dispatch_cabinet: { model: () => cabinet(false) },
@@ -142,7 +115,7 @@
   };
 
   window.MDC = {
-    paint, paintGui,
+    paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     exportAll: (root) => PCART.exportAll(root, 'mining', BUILDS),
     preview(root) { return PCART.realize(root, cabinet(false).merge(cabinet(true), 20, 0, 0, 'a_'), 'mine_dispatch_cabinet_preview'); },

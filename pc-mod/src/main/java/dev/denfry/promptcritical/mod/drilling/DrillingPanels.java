@@ -235,9 +235,8 @@ public final class DrillingPanels {
             DRAWWORKS_STATUS = PanelText.tr("drill.drawworks_status", "Depth %s m · %s m/h", "Забой %s м · %s м/ч"),
             NO_CONSOLE = PanelText.tr("drill.no_console", "No driller's console within the rig", "Нет пульта бурильщика на буровой");
 
-    /** Насос реального масштаба на фоне mud_pump.png (oilfield_panels.author.js). */
+    /** Насос реального масштаба. */
     public static final PanelLayout PUMP_REAL = PanelLayout.builder("mud_pump_real", 220, 116, P_REAL_CHANNELS)
-            .art(dev.denfry.promptcritical.mod.PromptCritical.id("textures/gui/panel/mud_pump.png"))
             .dial(12, 26, false, P_SPP_X100, 100, 35, Well.BOP_RATED_PA / 1e6, 1, MPA.get(), DISCHARGE.get(), null)
             .readout(72, 40, 96, v -> SPM_LINE.get(v.raw(P_SPM), v.num(P_SHAFT_RPM10, 10, 0)), null)
             .lamp(72, 58, P_FLAGS, PF_RUNNING, LampColor.GREEN, RUNNING.get())
@@ -248,7 +247,6 @@ public final class DrillingPanels {
 
     /** Лебёдка реального масштаба на фоне drawworks.png: индикатор веса типа Martin-Decker. */
     public static final PanelLayout DRAWWORKS_REAL = PanelLayout.builder("drawworks_real", 220, 124, W_CHANNELS)
-            .art(dev.denfry.promptcritical.mod.PromptCritical.id("textures/gui/panel/drawworks.png"))
             .dial(12, 24, true, W_HOOK_T10, 10, 200, Double.NaN, 1, TONNES.get(), HOOK.get(), v -> HOOK_TIP.get())
             .bar(92, 40, 116, W_BLOCK_PERMIL, 1000, 1, 0xFF4A86C0, BLOCK.get(), v -> BLOCK_TIP.get())
             .lamp(92, 56, W_FLAGS, WF_BRAKE, LampColor.AMBER, BRAKE.get())

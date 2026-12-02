@@ -43,47 +43,10 @@
     bak: { tex: D + 'bakelite', P: 16 }, orng: { tex: 'm10ops/orange', P: 16 },
   };
   const mk = (p) => FUTK.mk(MATX, p);
-  // ---------------------------------------------------------------- panel boards (PanelLayout draws every element)
-  // Light-grey enamel board of the station box in a brass frame, recessed fields behind each group of elements.
-  function board(W, H, seed) {
-    const im = img(W, H), r = rng(seed), base = [176, 178, 172];
-    grain(im, base, seed + 1, 2, 4, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    const inset = (x0, y0, x1, y1, k = 20) => {
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const e = x === x0 || y === y0 ? -k : x === x1 - 1 || y === y1 - 1 ? k * 0.8 : 0;
-        put(im, x, y, add(add(base, -16), e + (r() - 0.5) * 3));
-      }
-    };
-    const screw = (x, y) => { put(im, x, y, [120, 122, 118]); put(im, x + 1, y, [210, 212, 206]); put(im, x, y + 1, [210, 212, 206]); put(im, x + 1, y + 1, [96, 98, 94]); };
-    for (const [x, y] of [[6, 6], [W - 8, 6], [6, H - 8], [W - 8, H - 8]]) screw(x, y);
-    return { im, inset };
-  }
   // Channel colours, EVAC .. CHEM_RAD, as tabs over the six channel keys.
   const CH = [[200, 40, 34], [232, 110, 30], [230, 230, 222], [60, 110, 180], [220, 180, 40], [130, 70, 150]];
-  function guiIntercom() {
-    const { im, inset } = board(232, 122, 61201);
-    inset(5, 20, 227, 43);
-    CH.forEach((c, i) => { for (let x = 9 + 36 * i; x < 41 + 36 * i; x++) { put(im, x, 21, c); put(im, x, 22, add(c, -40)); } });
-    inset(5, 40, 227, 79);
-    inset(5, 79, 227, 100);
-    for (let i = 0; i < 4; i++) for (let x = 9 + 54 * i; x < 57 + 54 * i; x++) put(im, x, 99, [[200, 40, 34], [232, 110, 30], [220, 180, 40], [60, 150, 70]][i]);
-    inset(5, 101, 227, 118);
-    return im;
-  }
-  function guiLoudspeaker() {
-    const { im, inset } = board(232, 60, 61211);
-    inset(5, 18, 227, 56);
-    return im;
-  }
   function paint(root) {
-    const path = require('path'), dir = path.join(root, PCART.ASSETS, 'textures/gui/panel');
-    PCART.writePng(guiIntercom(), path.join(dir, 'intercom_station.png'));
-    PCART.writePng(guiLoudspeaker(), path.join(dir, 'plant_loudspeaker.png'));
-    return FUTK.paintSet(root, D, T) + 2;
+    return FUTK.paintSet(root, D, T);
   }
   const MSG = [['red', 'evac'], ['orng', 'fire'], ['yel', 'gas'], ['green', 'clear']];
 

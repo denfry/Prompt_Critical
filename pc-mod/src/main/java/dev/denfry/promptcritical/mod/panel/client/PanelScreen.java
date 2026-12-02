@@ -14,6 +14,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.Slot;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -46,6 +47,7 @@ public final class PanelScreen extends AbstractContainerScreen<PanelMenu> {
     @Override
     protected void init() {
         super.init();
+        PanelArt.clearArtCache();
         fit = PanelFit.of(layout, font, title);
         Map<Integer, String> typed = new java.util.HashMap<>();
         for (Field f : fields) typed.put(f.spec().id(), f.box().getValue());
@@ -114,8 +116,9 @@ public final class PanelScreen extends AbstractContainerScreen<PanelMenu> {
         double dt = Math.min(0.25, (now - lastFrame) / 1000.0);
         lastFrame = now;
         int x = leftPos, y = topPos;
-        if (layout.art != null) {
-            PanelArt.art(g, layout.art, x, y, layout.width, layout.height);
+        ResourceLocation art = PanelArt.fieldArt(layout.id);
+        if (art != null) {
+            PanelArt.art(g, art, x, y, layout.width, layout.height);
             if (imageHeight > layout.height) PanelArt.background(g, x, y + layout.height, layout.width, imageHeight - layout.height);
         } else {
             PanelArt.background(g, x, y, layout.width, imageHeight);

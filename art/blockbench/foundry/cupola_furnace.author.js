@@ -2,7 +2,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/foundry/cupola_furnace.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); CUP.paint('<repo>'); CUP.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); CUP.paint('<repo>')
 //   build + save each model in turn (CUP.build / CUP.save)
 //
 // 1x3x1 blocks, model x 0..16, y -16..32 (the controller is the middle block), z 0..16, front to the north.
@@ -120,37 +120,12 @@
     return m;
   }
 
-  // Panel board for FoundryPanels.CUPOLA (200x150): rings behind the three dials, a strip for the lamps and a
-  // plate for the bars, the read-out and the two charge slots.
-  function guiCupola() {
-    const W = 200, H = 150, im = img(W, H), r = rng(1961);
-    grain(im, [66, 58, 54], 1962, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    const ring = (cx, cy, R) => { for (let a = 0; a < 360; a += 0.4) { const t = a * Math.PI / 180; put(im, cx + R * Math.cos(t), cy + R * Math.sin(t), [36, 30, 28]); put(im, cx + (R + 1) * Math.cos(t) + 0.5, cy + (R + 1) * Math.sin(t) + 0.5, [130, 112, 100]); } };
-    ring(40, 56, 34); ring(104, 48, 26); ring(164, 48, 26);
-    const plate = (x0, y0, x1, y1, base) => {
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const edge = x === x0 || y === y0 ? -22 : x === x1 - 1 || y === y1 - 1 ? 18 : 0;
-        put(im, x, y, add(base, edge + (r() - 0.5) * 4));
-      }
-    };
-    plate(76, 82, W - 6, 102, [54, 48, 44]);
-    plate(4 + 2, 106, W - 6, 146, [50, 44, 40]);
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiCupola(), path.join(root, PCART.ASSETS, 'textures/gui/panel/cupola_furnace.png'));
-    return 1;
-  }
 
   const BUILDS = { cupola_furnace: { model: () => cupola(false) }, cupola_furnace_lit: { model: () => cupola(true) } };
 
   window.CUP = {
-    paint, paintGui,
+    paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'foundry', id, BUILDS[id].java),
     preview(root) { return PCART.realize(root, cupola(false).merge(cupola(true), 20, 0, 0, 'l_'), 'cupola_preview'); },

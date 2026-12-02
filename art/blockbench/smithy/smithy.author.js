@@ -1,4 +1,4 @@
-// Hand stage of GDD 18 (§18.6.1–18.6.4, §18.7): bloomery, forge hearth, smithing anvil, their panel boards and the
+// Hand stage of GDD 18 (§18.6.1–18.6.4, §18.7): bloomery, forge hearth, smithing anvil and the
 // item icons of the workpiece, the smith's hammer and the shaft. Hand-authored for Blockbench / pcart_headless.
 //   node art/tools/pcart_headless.js <repo> smithy/smithy.author.js SMY --paint
 // All blocks 1x1x1, model x 0..16, y 0..16, z 0..16, front to the north.
@@ -639,20 +639,6 @@
     return m;
   }
 
-  // Panel boards 200xH in the style of the foundry boards: brass frame, dark plates under the bars and buttons.
-  function board(seed, plates, H = 150) {
-    const W = 200, im = img(W, H), r = rng(seed);
-    grain(im, [62, 54, 50], seed + 1, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    for (const [x0, y0, x1, y1] of plates) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const edge = x === x0 || y === y0 ? -22 : x === x1 - 1 || y === y1 - 1 ? 18 : 0;
-      put(im, x, y, add([50, 44, 40], edge + (r() - 0.5) * 4));
-    }
-    return im;
-  }
 
   // Bloomery board (pilot of the diegetic boards): the smith's oak board hung by the furnace, four planks of uneven
   // width under a hammered wrought-iron band, two slate tablets let into it behind the gauges and the read-out, the
@@ -662,124 +648,7 @@
   const IRON = [[20, 20, 22], [34, 34, 36], [50, 49, 50], [68, 66, 64], [90, 86, 82], [118, 112, 104]];
   const SLATE = [[26, 28, 32], [36, 39, 44], [46, 50, 56], [58, 62, 68], [72, 76, 82]];
   const GOAK = [[34, 24, 17], [48, 34, 24], [62, 45, 31], [77, 56, 38], [92, 68, 46], [108, 81, 55]];
-  function guiBloomery() {
-    const W = 200, H = 150, im = img(W, H), r = rng(5205), blot = PCART.vnoise(r, W, H, 24), ham = PCART.vnoise(r, W, H, 3);
-    const seams = [0, 37, 75, 112, 150], joints = [[1, 131], [3, 57]];
-    const knots = [[34, 22], [176, 94], [118, 130]];
-    for (let p = 0; p < 4; p++) {
-      const y0 = seams[p], y1 = seams[p + 1], row = [];
-      let t = 0;
-      for (let y = y0; y < y1; y++) { t += (r() - 0.5) * 1.1; t *= 0.75; row.push(t); }
-      const ph = r() * 6;
-      for (let y = y0; y < y1; y++) for (let x = 0; x < W; x++) {
-        let bend = Math.sin(x / 23 + ph) * 1.4 + Math.sin(x / 8 + ph * 2) * 0.5;
-        for (const [kx, ky] of knots) {
-          const kd = Math.hypot((x - kx) / 2.2, y - ky);
-          if (ky >= y0 && ky < y1 && kd < 7) bend += (y < ky ? -1 : 1) * (7 - kd) * 0.45;
-        }
-        let lv = 2.7 + row[wrap(y - y0 + bend, y1 - y0)] * 1.5 + (blot(x, y) - 0.5) * 1.2;
-        if (y === y0) lv = p ? 0 : lv;
-        else if (y === y0 + 1) lv += 1.3;
-        else if (y === y1 - 1) lv -= 1.2;
-        for (const [jp, jx] of joints) if (jp === p) { if (x === jx) lv = 0; else if (x === jx + 1) lv += 1.2; else if (Math.abs(x - jx) < 4) lv -= 0.6; }
-        for (const [kx, ky] of knots) { const kd = Math.hypot((x - kx) / 1.6, y - ky); if (kd < 1.3) lv = 0; else if (kd < 2.3) lv = Math.min(lv, 1.2); }
-        lv -= smooth(70, 0, y) * (0.8 + blot(x * 2, y) * 0.8);
-        put(im, x, y, ramp(GOAK, lv));
-      }
-    }
-    // shadow of the gauge on the planks (the gauge itself is drawn by the screen at 8,24, 64 px)
-    for (let y = 24; y < 92; y++) for (let x = 8; x < 76; x++) if (Math.hypot(x - 42.5, y - 58.5) < 32.5) put(im, x, y, add(PCART.get(im, x, y), -16));
-    const shade = (x0, y0, x1, y1, k) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) put(im, x, y, add(PCART.get(im, x, y), k)); };
-    // slate tablets let into the planks: dark rebate, shadow under the top and left rims, worn lip on the others,
-    // bedding streaks, old chalk wiped off in arcs
-    const tablet = (x0, y0, x1, y1, seed) => {
-      const q = rng(seed), bed = [];
-      for (let y = y0; y < y1; y++) bed.push((q() - 0.5) * 1.1);
-      for (let y = y0 - 1; y <= y1; y++) for (let x = x0 - 1; x <= x1; x++) {
-        if (y === y0 - 1 || y === y1 || x === x0 - 1 || x === x1) { put(im, x, y, GOAK[0]); continue; }
-        let lv = 2 + bed[wrap(y - y0 + Math.floor((x - x0) / 40), y1 - y0)] + (ham(x, y) - 0.5) * 0.6;
-        if (y === y0 || x === x0) lv = 0; else if (y === y0 + 1 || x === x0 + 1) lv = Math.min(lv, 1);
-        else if (y === y1 - 1 || x === x1 - 1) lv = 4;
-        put(im, x, y, ramp(SLATE, lv));
-      }
-      for (let i = 0; i < 5; i++) {
-        const cx = x0 + q() * (x1 - x0), cy = y0 + q() * (y1 - y0), rr = 10 + q() * 16, a0 = q() * 6;
-        for (let a = 0; a < 1.6; a += 0.03) {
-          const x = cx + Math.cos(a0 + a) * rr, y = cy + Math.sin(a0 + a) * rr * 0.5;
-          if (x > x0 + 2 && x < x1 - 2 && y > y0 + 2 && y < y1 - 2) put(im, x, y, mix(PCART.get(im, x, y), [176, 176, 170], 0.13));
-        }
-      }
-    };
-    tablet(80, 18, 194, 104, 5207);
-    tablet(7, 106, 193, 144, 5208);
-    // hammered iron band round the board
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d > 4) continue;
-      const lit = (y === d || x === d);
-      let lv = d === 0 ? 0 : d === 1 ? (lit ? 4 : 1) : d === 4 ? 1 : 2.4 + (ham(x, y) - 0.5) * 2.2;
-      let c = ramp(IRON, lv);
-      if (y > H - 6 && ham(x * 2, y) > 0.72) c = mix(c, [104, 60, 36], 0.6);
-      put(im, x, y, c);
-    }
-    shade(5, 5, W - 5, 6, -18); shade(5, 6, 6, H - 5, -18);
-    // rose-head nails where the band crosses a plank; iron clips holding the slates
-    const nail = (x, y) => {
-      put(im, x - 1, y - 1, IRON[5]); put(im, x, y - 1, IRON[4]); put(im, x + 1, y - 1, IRON[3]);
-      put(im, x - 1, y, IRON[4]); put(im, x, y, IRON[3]); put(im, x + 1, y, IRON[2]);
-      put(im, x - 1, y + 1, IRON[3]); put(im, x, y + 1, IRON[2]); put(im, x + 1, y + 1, IRON[0]);
-    };
-    for (let p = 0; p < 4; p++) { const y = Math.round((seams[p] + seams[p + 1]) / 2); nail(2, y); nail(W - 3, y); }
-    for (const x of [22, 58, 142, 178]) { nail(x, 2); nail(x, H - 3); }
-    const clip = (x0, y0) => {
-      for (let y = 0; y < 4; y++) for (let x = 0; x < 6; x++) put(im, x0 + x, y0 + y, ramp(IRON, y === 0 || x === 0 ? 4 : y === 3 || x === 5 ? 0 : 2));
-      put(im, x0 + 2, y0 + 1, IRON[5]);
-    };
-    clip(104, 16); clip(184, 16); clip(40, 141); clip(100, 141);
-    // the iron pan the bloom is dropped on, round the output slot (150,8): rim lit top left, scale and heat tint inside
-    for (let y = 5; y < 26; y++) for (let x = 145; x < 171; x++) {
-      const e = Math.min(x - 145, y - 5, 170 - x, 25 - y);
-      let c = e === 0 ? IRON[0] : e === 1 ? ((x === 146 || y === 6) ? IRON[4] : IRON[1]) : ramp(IRON, 1.6 + (ham(x, y) - 0.5) * 1.6);
-      if (e > 1 && ham(x * 2, y * 2) > 0.7) c = mix(c, [96, 64, 52], 0.6);
-      if (e === 2) c = mix(c, [110, 84, 60], 0.35);
-      put(im, x, y, c);
-    }
-    // plank box for ore and charcoal round the input slots (150,126) and (170,126)
-    for (let y = 121; y < 145; y++) for (let x = 145; x < 191; x++) {
-      const e = Math.min(x - 145, y - 121, 190 - x, 144 - y);
-      put(im, x, y, e < 3 ? ramp(GOAK, e === 0 ? 0 : (y === 122 || x === 146) ? 4.6 : 2.6 + (blot(x * 3, y) - 0.5) * 1.4) : add(CHAR[1], (ham(x, y) - 0.5) * 12));
-    }
-    put(im, 167, 121, GOAK[0]); for (let y = 122; y < 145; y++) put(im, 168, y, GOAK[y === 122 ? 4 : 2]);
-    nail(147, 123); nail(188, 123);
-    // chalk tallies of the heats on the top plank: groups of four and a stroke through, chalk patchy on the grain
-    const chalk = (x, y) => { if (r() > 0.2) put(im, x, y, mix(PCART.get(im, x, y), [214, 210, 196], 0.75)); };
-    let tx = 10;
-    for (const n of [5, 5, 5, 3]) {
-      for (let i = 0; i < Math.min(n, 4); i++) for (let y = 8 + (i & 1); y < 15; y++) chalk(tx + i * 3 + (y < 10 && i === 2 ? 1 : 0), y);
-      if (n === 5) for (let i = 0; i < 13; i++) chalk(tx - 1 + i, 13 - Math.floor(i / 3));
-      tx += 16;
-    }
-    return im;
-  }
 
-  function paintGui(root) {
-    const out = (n, im) => writePng(im, path.join(root, PCART.ASSETS, 'textures/gui/panel/' + n + '.png'));
-    out('bloomery', guiBloomery());
-    out('forge_hearth', board(5211, [[80, 18, 194, 84], [6, 88, 194, 120], [6, 122, 194, 146]]));
-    out('smithing_anvil', board(5221, [[6, 6, 194, 92], [6, 94, 194, 174], [6, 178, 194, 206]], 210));
-    out('draw_plate', board(5231, [[6, 6, 194, 94], [6, 96, 194, 120], [6, 122, 194, 146]]));
-    out('power_hammer', board(5241, [[6, 6, 194, 92], [6, 96, 194, 146]]));
-    out('crank_press', board(5251, [[6, 6, 194, 92], [6, 96, 194, 146]]));
-    out('wire_mill', board(5261, [[6, 6, 194, 96], [6, 98, 194, 146]]));
-    out('heating_furnace', board(5271, [[80, 18, 194, 84], [6, 88, 194, 120], [6, 122, 194, 146]]));
-    out('hardening_furnace', board(5281, [[80, 18, 194, 84], [6, 88, 194, 120], [6, 122, 194, 146]]));
-    out('sheet_mill', board(5291, [[6, 6, 194, 92], [6, 98, 194, 146]]));
-    out('notching_press', board(5301, [[6, 6, 194, 92], [6, 98, 194, 146]]));
-    out('winding_machine', board(5311, [[6, 6, 194, 92], [6, 98, 194, 146]]));
-    out('acetylene_generator', board(5321, [[6, 6, 194, 96], [6, 98, 194, 146]]));
-    out('welding_post', board(5331, [[6, 6, 194, 94], [6, 96, 194, 144], [6, 158, 194, 186]], 190));
-    return 14;
-  }
 
   // Item icons 16x16 and their item/generated models.
   function icon(draw) { const im = img(16, 16); draw(im); return im; }
@@ -878,7 +747,7 @@
   };
 
   window.SMY = {
-    paint(root) { return paint(root) + paintGui(root) + paintItems(root); }, paintGui, paintItems, BUILDS, ids: Object.keys(BUILDS),
+    paint(root) { return paint(root) + paintItems(root); }, paintItems, BUILDS, ids: Object.keys(BUILDS),
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'smithy', id, BUILDS[id].java),
     // синхронно через PCART.realize/save на момент вызова: headless-раннер подменяет их своими

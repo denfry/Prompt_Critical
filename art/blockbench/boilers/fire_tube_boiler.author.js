@@ -2,7 +2,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/boilers/fire_tube_boiler.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); FTB.paint('<repo>'); FTB.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); FTB.paint('<repo>')
 //   await FTB.exportAll('<repo>')        // every variant: .bbmodel + models/block JSON
 //   FTB.preview('<repo>', 'lit')         // whole boiler in one project, for looking only
 //
@@ -155,57 +155,7 @@
   const mk = () => Object.assign(new PCART.Model(MAT, { fit: { tex: 'fire_tube_boiler/fittings', size: 64, rects: A } }),
     { particle: 'fire_tube_boiler/plate' });
 
-  // Local panel background, 240x202, drawn for BoilerPanels.BOILER: instruments are drawn by the game on top,
-  // so this only holds the plate they are mounted on. Keep in step with the layout coordinates.
-  function guiBoiler() {
-    const W = 240, H = 202, im = img(W, H), r = rng(171), n = vnoise(r, W, H, 24);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      put(im, x, y, add([40, 43, 46], (n(x, y) - 0.5) * 8 + (r() - 0.5) * 5 + (1 - y / H) * 6));
-    }
-    const bevel = (x0, y0, w, h, base, hi, lo) => {
-      for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
-        let c = add(base, (r() - 0.5) * 6);
-        if (x === x0 || y === y0) c = add(base, hi);
-        if (x === x0 + w - 1 || y === y0 + h - 1) c = add(base, lo);
-        put(im, x, y, c);
-      }
-    };
-    const head = (x, y, base) => {
-      put(im, x, y, add(base, 60)); put(im, x + 1, y, add(base, 30));
-      put(im, x, y + 1, add(base, 18)); put(im, x + 1, y + 1, add(base, -18));
-      put(im, x + 2, y + 2, add(base, -14));
-    };
-    // flanged frame with a rivet row, like the angle ring of the end plate
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d === 0) put(im, x, y, [18, 19, 20]);
-      else if (d < 6) put(im, x, y, add([60, 64, 68], (d === 1 ? 18 : d === 5 ? -16 : 0) + (r() - 0.5) * 6));
-    }
-    for (let x = 8; x < W - 6; x += 10) { head(x, 2, [60, 64, 68]); head(x, H - 5, [60, 64, 68]); }
-    for (let y = 12; y < H - 8; y += 10) { head(2, y, [60, 64, 68]); head(W - 5, y, [60, 64, 68]); }
-    // cast-iron firing front around the peep hole, four studs
-    bevel(100, 19, 88, 70, [50, 52, 54], 14, -18);
-    for (const [x, y] of [[103, 22], [183, 22], [103, 84], [183, 84]]) head(x, y, [50, 52, 54]);
-    // shadows the instruments throw on the plate
-    for (let a = 0; a < 360; a += 1) {
-      const t = a * Math.PI / 180;
-      put(im, 40 + 33 * Math.cos(t) + 1, 56 + 33 * Math.sin(t) + 1, [24, 25, 26]);
-      put(im, 208 + 25 * Math.cos(t) + 1, 128 + 25 * Math.sin(t) + 1, [24, 25, 26]);
-    }
-    for (let y = 25; y < 89; y++) put(im, 223, y, [24, 25, 26]);
-    for (let x = 199; x < 223; x++) put(im, x, 89, [24, 25, 26]);
-    // brass mounting strip behind the gauge glass
-    bevel(79, 21, 18, 82, [138, 108, 58], 30, -34);
-    // cast-iron shelf for the stoking controls
-    bevel(6, 179, W - 12, H - 185, [52, 54, 56], 18, -20);
-    for (let x = 6; x < W - 6; x++) put(im, x, 178, [22, 23, 24]);
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiBoiler(), path.join(root, 'pc-mod/src/main/resources/assets/promptcritical/textures/gui/panel/fire_tube_boiler.png'));
-    return 1;
-  }
 
   function paint(root) {
     for (const n of Object.keys(T)) writePng(T[n](), path.join(root, TEX_REL, n + '.png'));
@@ -389,7 +339,6 @@
 
   window.FTB = {
     paint,
-    paintGui,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     async exportAll(root) {
       const out = await PCART.exportAll(root, 'boilers', BUILDS);

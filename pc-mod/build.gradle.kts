@@ -101,6 +101,10 @@ neoForge {
             providers.gradleProperty("quickPlay").orNull?.let { programArguments.addAll("--quickPlaySingleplayer", it) }
             // -PskipBodyScreen — плейтест через RPC: опорное тело без модального экрана выбора (FilmSession)
             if (providers.gradleProperty("skipBodyScreen").isPresent) systemProperty("promptcritical.skipBodyScreen", "true")
+            // -Ppcgui=dump,shots,quit [-PpcguiOnly=id,id] [-PpcguiLangs=ru_ru] — GuiCheck без ввода команд (арт щитов)
+            providers.gradleProperty("pcgui").orNull?.let { systemProperty("promptcritical.pcgui", it) }
+            providers.gradleProperty("pcguiOnly").orNull?.let { systemProperty("promptcritical.pcgui.only", it) }
+            providers.gradleProperty("pcguiLangs").orNull?.let { systemProperty("promptcritical.pcgui.langs", it) }
         }
         // ./gradlew :pc-mod:runFilm -PquickPlay=<мир> — съёмка роликов по film.json (FilmRecorder) в своём каталоге run-film
         register("film") {
@@ -121,6 +125,9 @@ neoForge {
             systemProperty("neoforge.enabledGameTestNamespaces", modId)
             // без потолка JVM берёт четверть ОЗУ; несколько параллельных прогонов на 16 ГБ выбивали машину
             jvmArgument("-Xmx2G")
+            // -PpanelDump — только выгрузить раскладки щитов в art/gui/layouts.json и выйти (PanelDump)
+            if (providers.gradleProperty("panelDump").isPresent)
+                systemProperty("promptcritical.panelDump", rootProject.file("art/gui/layouts.json").absolutePath)
         }
         register("data") {
             data()
@@ -363,3 +370,4 @@ val translationStatus by tasks.registering {
         }
     }
 }
+

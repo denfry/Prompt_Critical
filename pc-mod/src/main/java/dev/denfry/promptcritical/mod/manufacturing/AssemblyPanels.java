@@ -2,7 +2,6 @@ package dev.denfry.promptcritical.mod.manufacturing;
 
 import static dev.denfry.promptcritical.mod.panel.PanelText.tr;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText.Tr;
@@ -55,7 +54,6 @@ public final class AssemblyPanels {
     /** Раскладка — фон assembly_stand.author.js (арт 27): плита с Т-пазами 3×3, выход в латунном кольце. */
     static {
         PanelLayout.Builder b = PanelLayout.builder("assembly_stand", 220, 152, CHANNELS)
-                .art(PromptCritical.id("textures/gui/panel/assembly_stand.png"))
                 .button(4, 4, 14, BUTTON_PREV, PREV.get(), null)
                 .button(202, 4, 14, BUTTON_NEXT, NEXT.get(), null);
         for (int i = 0; i < AssemblyStandBlockEntity.POSITIONS; i++) {

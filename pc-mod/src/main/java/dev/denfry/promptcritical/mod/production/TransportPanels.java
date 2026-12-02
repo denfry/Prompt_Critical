@@ -1,6 +1,5 @@
 package dev.denfry.promptcritical.mod.production;
 
-import dev.denfry.promptcritical.mod.PromptCritical;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.mod.panel.PanelLayout.LampColor;
 import dev.denfry.promptcritical.mod.panel.PanelText;
@@ -8,9 +7,8 @@ import dev.denfry.promptcritical.mod.panel.PanelText.Tr;
 import java.util.List;
 
 /**
- * Местные щиты транспорта нефти (09 §9.8) на фонах art/blockbench/oil_production/oilfield_panels.author.js:
- * магистральный насос и путевой подогреватель — на общем фоне {@code mainline_pump.png} (два манометра или
- * термометра, полоса, строка, лампа и две кнопки), резервуар РВС-1000 — на {@code oil_tank.png}.
+ * Местные щиты транспорта нефти (09 §9.8): магистральный насос и путевой подогреватель (два манометра или
+ * термометра, полоса, строка, лампа и две кнопки), резервуар РВС-1000.
  */
 public final class TransportPanels {
     // насос
@@ -74,7 +72,6 @@ public final class TransportPanels {
             VAPOUR = PanelText.tr("oil.vapour", "Vapour", "Пары");
 
     public static final PanelLayout MAINLINE_PUMP = PanelLayout.builder("mainline_pump_real", 220, 130, P_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/mainline_pump.png"))
             .dial(12, 26, false, P_SUCTION_KPA, 1000, 1, Double.NaN, 2, PanelText.MPA.get(), SUCTION.get(),
                     v -> SUCTION_TIP.get(v.num(P_SUCTION_KPA, 1000, 2)))
             .dial(70, 26, false, P_DISCHARGE_KPA, 1000, 4, 3.4, 2, PanelText.MPA.get(), DISCHARGE.get(),
@@ -89,7 +86,6 @@ public final class TransportPanels {
             .noInventory().build();
 
     public static final PanelLayout LINE_HEATER = PanelLayout.builder("line_heater_real", 220, 130, H_CHANNELS)
-            .art(PromptCritical.id("textures/gui/panel/mainline_pump.png"))
             .dial(12, 26, false, H_IN_C10, 10, 120, Double.NaN, 0, PanelText.CELSIUS.get(), INLET.get(),
                     v -> INLET_TIP.get(v.num(H_IN_C10, 10, 1)))
             .dial(70, 26, false, H_OUT_C10, 10, 120, 90, 0, PanelText.CELSIUS.get(), OUTLET.get(),
@@ -111,7 +107,6 @@ public final class TransportPanels {
     /** Резервуар: уровень, вторая полоса — плавающая крыша или потери, строка температуры и лампа паров у клапана. */
     private static PanelLayout tank(String id, boolean floating) {
         PanelLayout.Builder b = PanelLayout.builder(id, 220, 100, T_CHANNELS)
-                .art(PromptCritical.id("textures/gui/panel/oil_tank.png"))
                 .bar(12, 36, 196, T_LEVEL_PERMIL, 10, 100, 0xFF5A4020, LEVEL.get(),
                         v -> LEVEL_TIP.get(v.num(T_LEVEL_CM, 100, 2), v.raw(T_VOLUME_M3)));
         if (floating) b.bar(12, 58, 196, T_LEVEL_PERMIL, 10, 100, 0xFF9AA0A8, ROOF.get(), v -> ROOF_TIP.get(v.num(T_LEVEL_CM, 100, 2)));

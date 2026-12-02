@@ -3,7 +3,7 @@
 // Load inside Blockbench desktop, after the shared toolkit:
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/lib/pcart.js', 'utf8'))
 //   eval(require('fs').readFileSync('<repo>/art/blockbench/foundry/crucible_furnace.author.js', 'utf8'))
-//   PCART.paintMaterials('<repo>'); CRF.paint('<repo>'); CRF.paintGui('<repo>')
+//   PCART.paintMaterials('<repo>'); CRF.paint('<repo>')
 //   build + save each model in turn (CRF.build / CRF.save)
 //
 // 1x1x1, model x 0..16, y 0..16, z 0..16, front to the north. A round firebrick-lined furnace in a steel
@@ -101,32 +101,7 @@
     return m;
   }
 
-  // Panel board for FoundryPanels.CRUCIBLE (200x150): ring behind the melt dial, plates for the lamps, the bars,
-  // the read-out and the slots.
-  function guiCrucible() {
-    const W = 200, H = 150, im = img(W, H), r = rng(2041);
-    grain(im, [66, 58, 54], 2042, 3, 5, 12);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = Math.min(x, y, W - 1 - x, H - 1 - y);
-      if (d < 4) put(im, x, y, add([170, 134, 70], (d === 0 ? -50 : d === 1 ? 30 : d === 3 ? -30 : 0) + (r() - 0.5) * 8));
-    }
-    for (let a = 0; a < 360; a += 0.4) { const t = a * Math.PI / 180; put(im, 40 + 34 * Math.cos(t), 56 + 34 * Math.sin(t), [36, 30, 28]); put(im, 40 + 35 * Math.cos(t) + 0.5, 56 + 35 * Math.sin(t) + 0.5, [130, 112, 100]); }
-    const plate = (x0, y0, x1, y1, base) => {
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const edge = x === x0 || y === y0 ? -22 : x === x1 - 1 || y === y1 - 1 ? 18 : 0;
-        put(im, x, y, add(base, edge + (r() - 0.5) * 4));
-      }
-    };
-    plate(80, 22, W - 6, 58, [54, 48, 44]);
-    plate(80, 64, W - 6, 112, [54, 48, 44]);
-    plate(6, 118, W - 6, 146, [50, 44, 40]);
-    return im;
-  }
 
-  function paintGui(root) {
-    writePng(guiCrucible(), path.join(root, PCART.ASSETS, 'textures/gui/panel/crucible_furnace.png'));
-    return 1;
-  }
 
   const BUILDS = {
     crucible_furnace: { model: () => furnace(false) },
@@ -135,7 +110,7 @@
   };
 
   window.CRF = {
-    paint, paintGui,
+    paint,
     build: (root, id) => PCART.realize(root, BUILDS[id].model(), id),
     save: (root, id) => PCART.save(root, 'foundry', id, BUILDS[id].java),
     preview(root) { return PCART.realize(root, furnace(true).merge(crucible(), 0, 0, 0, 'c_').merge(furnace(false), 20, 0, 0, 'u_'), 'crucible_preview'); },

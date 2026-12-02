@@ -25,6 +25,19 @@ node art/tools/pcslice_test.js                        // проверки нар
 - `preview/sheets/models_<категория>.png` — листы моделей по категориям.
 - `preview/sheets/textures_<область>.png` — текстуры блоков; `items.png`, `armor.png`, `fluids.png`.
 
+## Щиты машин (GUI)
+
+- Спрайты приборов (`textures/gui/sprites/panel/`): `python art/tools/gui_panel.py .` Рисуются вдвое детальнее GUI,
+  `.mcmeta` хранит логический размер: щитовые манометры, арматура ламп, бакелитовые кнопки, табло, стекло, слоты.
+- Фон поля каждой машины (`textures/gui/panel/<id>.png`, 2x): `python art/tools/gui_fields.py . [id ...]`. Материал
+  по прототипу, гнёзда под приборы, таблички под подписи, мнемосхема по ГОСТ 14202, знаки, заводская табличка.
+  Таблица машин в `groups()`. Экран берёт фон по имени щита (`PanelArt.fieldArt`), `.art()` в раскладках нет.
+- Геометрия раскладок для генератора: `./gradlew :pc-mod:runGameTestServer -PpanelDump` пишет `art/gui/layouts.json`.
+  Перевыгрузить после любой правки раскладки, затем перерисовать фоны.
+- Предпросмотр без игры: `python art/tools/gui_preview.py . <out.png> [id ...]`. В игре:
+  `./gradlew :pc-mod:runClient -PquickPlay=<мир> -Ppcgui=shots,quit -PpcguiOnly=<id,...>` пишет скриншоты в
+  `pc-mod/run/screenshots/pcgui/`.
+
 ## Где лежит
 
 ```
