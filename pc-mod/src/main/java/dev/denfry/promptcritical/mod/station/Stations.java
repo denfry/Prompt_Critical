@@ -152,6 +152,50 @@ public final class Stations {
         return check(p, level, pos, Permission.CONTROL, device(level, pos));
     }
 
+    /** Не-член станции жмёт её кнопку АЗ не чаще раза в 10 мин = 12 000 тиков (04d §4d.5.2). */
+    public static final long FOREIGN_SCRAM_WINDOW_TICKS = 10L * 60L * 20L;
+
+    /**
+     * Кнопка АЗ {@code scram_button} рукой (04d §4d.5.2): нажать может любой, это всегда безопасно. Станция — та, чей
+     * котёл сбрасывается (пульт {@code desk}), иначе та, где стоит кнопка. Член станции жмёт без ограничений, нажатие —
+     * запись INFO, как принятая команда (§4d.8.2). Не-член — не чаще раза в {@link #FOREIGN_SCRAM_WINDOW_TICKS} на
+     * станцию: нажатие — запись WARNING и уведомление членам станции в сети; повтор раньше срока — отказ с временем
+     * ожидания и запись {@code E_ACCESS} с прореживанием §4d.8.2.
+     *
+     * @return {@code true} — нажатие принято, сбрасывать
+     */
+    public static boolean allowScram(ServerPlayer p, ServerLevel level, BlockPos button, BlockPos desk) {
+        StationRegistry r = StationRegistry.of(level.getServer());
+        if (r == null) return true;
+        StationRecord s = r.at(level.dimension(), new ChunkPos(desk));
+        if (s == null) s = r.at(level.dimension(), new ChunkPos(button));
+        if (s == null) return true;
+        String device = device(level, button);
+        long tick = level.getGameTime();
+        if (s.isMember(p.getUUID(), teamOf(p))) {
+            r.append(new JournalEntry(0, tick, tick / 20.0, s.stationId(), actor(p), JournalAction.COMMAND, device,
+                    "scram button", Severity.INFO));
+            return true;
+        }
+        String key = "scram@" + s.stationId();
+        if (!r.foreignScrams.shouldLog(p.getUUID(), key, tick)) {
+            long wait = (r.foreignScrams.remainingTicks(p.getUUID(), key, tick) + 19) / 20; // с, вверх
+            p.displayClientMessage(StationText.msg("scram_wait", s.name(),
+                    String.format(Locale.ROOT, "%d:%02d", wait / 60, wait % 60)).withStyle(ChatFormatting.RED), true);
+            if (r.denials.shouldLog(p.getUUID(), device, tick))
+                r.append(new JournalEntry(0, tick, tick / 20.0, s.stationId(), actor(p), JournalAction.UNAUTHORIZED_ACCESS,
+                        device, "scram button again within 10 min", Severity.WARNING));
+            return false;
+        }
+        r.append(new JournalEntry(0, tick, tick / 20.0, s.stationId(), actor(p), JournalAction.COMMAND, device,
+                "scram button by a non-member", Severity.WARNING));
+        Component note = StationText.msg("scram_foreign", p.getGameProfile().getName(), s.name(), button.toShortString())
+                .withStyle(ChatFormatting.GOLD);
+        for (ServerPlayer m : level.getServer().getPlayerList().getPlayers())
+            if (s.isMember(m.getUUID(), teamOf(m))) m.sendSystemMessage(note);
+        return true;
+    }
+
     static String device(ServerLevel level, BlockPos pos) {
         return level.getBlockState(pos).getBlock().getDescriptionId().replaceFirst("^block\\.[a-z_]+\\.", "")
                 + "@" + pos.toShortString();

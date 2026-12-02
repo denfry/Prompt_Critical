@@ -52,6 +52,11 @@ public final class SoundLevel {
     /** Машина с дефектом подшипника: основной шум плюс слой подшипника (стадии 3–4 слышны, 1–2 — нет). */
     public static double machineLw(double shaftPowerW, RollingBearing bearing) {
         double run = machineLw(shaftPowerW);
-        return sum(run, run - 20 + 25 * bearing.h(3) + 10 * bearing.h(4));
+        return sum(run, run + bearingLayerDb(bearing.h(3), bearing.h(4)));
+    }
+
+    /** Слой {@code FAULT} подшипника относительно L_W машины, дБ: −20 + 25·h₃ + 10·h₄ (04a §4a.7.4). */
+    public static double bearingLayerDb(double h3, double h4) {
+        return -20 + 25 * h3 + 10 * h4;
     }
 }

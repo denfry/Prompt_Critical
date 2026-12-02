@@ -48,6 +48,8 @@ public final class StationRegistry extends SavedData {
     private final List<String> dimensions = new ArrayList<>();
     private final StationJournal journal;
     final AccessDenialLimiter denials = new AccessDenialLimiter();
+    /** Нажатия кнопки АЗ не-членами станции: одно на (игрок, станция) за 10 мин (04d §4d.5.2); до перезапуска сервера. */
+    final AccessDenialLimiter foreignScrams = new AccessDenialLimiter(Stations.FOREIGN_SCRAM_WINDOW_TICKS);
     final BlockSeriesAggregator blockSeries = new BlockSeriesAggregator();
     /** Кто поставил компьютер CC с этим id (04d §4d.9: права компьютера — права его владельца). */
     final Map<Integer, Placer> computers = new HashMap<>();

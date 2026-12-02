@@ -38,6 +38,10 @@ public final class StationText {
         m("computer.owned", "E_ACCESS: this computer is recorded as %s's", "E_ACCESS: этот компьютер записан за игроком %s");
         m("computer.bound", "Computer %s now acts with your station rights", "Компьютер %s теперь действует с вашими правами на станции");
         m("announce", "[Station %s] level %s event: %s", "[Станция %s] событие уровня %s: %s");
+        m("scram_wait", "You pressed the scram button of station %s not long ago: next press in %s",
+                "Вы недавно нажимали кнопку АЗ станции %s: снова можно через %s");
+        m("scram_foreign", "Outsider %s pressed the scram button of station %s at %s",
+                "Посторонний игрок %s нажал кнопку АЗ на станции %s, координаты %s");
     }
 
     private StationText() {

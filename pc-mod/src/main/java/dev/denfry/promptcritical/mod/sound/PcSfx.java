@@ -40,6 +40,11 @@ public enum PcSfx {
     RELAY_CLICK("relay_click", "Relay clicks", "Щёлкает реле"),
     /** Щелчок газоразрядного счётчика дозиметра: синтез ffmpeg, разряд 30 мс. */
     GEIGER_CLICK("geiger_click", "Dosimeter clicks", "Щёлкает дозиметр"),
+    /**
+     * Голос дефекта под стетоскопом механика (04a §4a.8.2): удары тел качения по раковине, звон корпуса 3–5 кГц, синтез
+     * ffmpeg (петля 2 с). Громкость — {@link dev.denfry.promptcritical.sim.acoustics.Stethoscope#defectDb}.
+     */
+    BEARING_FAULT("bearing_fault", "Bearing knocks", "Стучит подшипник"),
     ROOF_SUPPORT("roof_support", "Hydraulic support sets", "Шипит гидравлика крепи");
 
     public static final DeferredRegister<SoundEvent> SOUNDS = DeferredRegister.create(Registries.SOUND_EVENT, PromptCritical.MOD_ID);

@@ -1,5 +1,6 @@
 package dev.denfry.promptcritical.mod.gametest;
 
+import com.mojang.authlib.GameProfile;
 import dev.denfry.promptcritical.api.ApiEvent;
 import dev.denfry.promptcritical.api.PromptCriticalApi;
 import dev.denfry.promptcritical.api.SimulationAccess;
@@ -15,20 +16,34 @@ import dev.denfry.promptcritical.mod.reactor.PileScanner;
 import dev.denfry.promptcritical.mod.reactor.ReactorPanels;
 import dev.denfry.promptcritical.mod.registry.PcBlocks;
 import dev.denfry.promptcritical.mod.registry.PcItems;
+import dev.denfry.promptcritical.mod.station.StationRegistry;
+import dev.denfry.promptcritical.sim.core.Severity;
+import dev.denfry.promptcritical.sim.journal.Actor;
+import dev.denfry.promptcritical.sim.journal.JournalAction;
+import dev.denfry.promptcritical.sim.journal.JournalEntry;
+import dev.denfry.promptcritical.sim.journal.JournalFilter;
+import dev.denfry.promptcritical.sim.journal.StationRecord;
 import dev.denfry.promptcritical.sim.metallurgy.ElectrodeState;
 import dev.denfry.promptcritical.sim.reactor.GraphitePile;
 import dev.denfry.promptcritical.sim.reactor.PileLayout;
 import dev.denfry.promptcritical.sim.reactor.PileTrip;
 import dev.denfry.promptcritical.sim.reactor.PileUnit;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -195,6 +210,79 @@ public final class ReactorGameTests {
                 h.succeed();
             });
         });
+    }
+
+    /** Нажать кнопку рукой игрока, как это делает сервер по правому клику с пустой рукой. */
+    private static void pressByHand(GameTestHelper h, BlockPos button, Player who) {
+        BlockPos abs = h.absolutePos(button);
+        BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(abs), Direction.UP, abs, false);
+        h.getLevel().getBlockState(abs).useWithoutItem(h.getLevel(), who, hit);
+    }
+
+    private static List<JournalEntry> scramCommands(StationRegistry reg, UUID station) {
+        return reg.journal().query(station, JournalFilter.ALL, 100).stream()
+                .filter(e -> e.action() == JournalAction.COMMAND && e.target().startsWith("scram_button@")).toList();
+    }
+
+    /**
+     * Кнопка АЗ чужой станции (04d §4d.5.2): посторонний сбрасывает котёл, станция получает запись WARNING; второе его
+     * нажатие раньше 10 мин отклоняется (котёл не сбрасывается, в журнале E_ACCESS). Владелец жмёт без ограничений,
+     * каждое его нажатие — запись INFO.
+     */
+    @GameTest(template = LARGE, timeoutTicks = 400)
+    public static void foreignScramIsRateLimitedAndJournaled(GameTestHelper h) {
+        buildPile(h, false);
+        BlockPos button = new BlockPos(X0 + N + 2, Y0, Z0);
+        h.setBlock(button, PcBlocks.SCRAM_BUTTON.get().defaultBlockState());
+        StationRegistry reg = StationRegistry.of(h.getLevel().getServer());
+        UUID owner = UUID.nameUUIDFromBytes("pc-test-scram-owner".getBytes(StandardCharsets.UTF_8));
+        UUID station = UUID.randomUUID();
+        // станция на чанках пульта и кнопки: шаблон может лечь на границу чанков
+        reg.put(StationRecord.create(station, reg.uniqueName("gametest"), owner, reg.dimensionIndex(h.getLevel().dimension()),
+                        new ChunkPos(h.absolutePos(DESK)).toLong(), h.getLevel().getGameTime())
+                .withChunk(new ChunkPos(h.absolutePos(button)).toLong()));
+        Player visitor = FakePlayerFactory.get(h.getLevel(), new GameProfile(
+                UUID.nameUUIDFromBytes("pc-test-scram-visitor".getBytes(StandardCharsets.UTF_8)), "scram-visitor"));
+        Player boss = FakePlayerFactory.get(h.getLevel(), new GameProfile(owner, "scram-boss"));
+        GraphitePile[] p = new GraphitePile[1];
+        h.startSequence()
+                .thenIdle(30)
+                .thenExecute(() -> {
+                    p[0] = unit(h).pile();
+                    h.assertTrue(p[0].resetTrip() && !p[0].tripped(), "empty pile starts untripped, got " + p[0].trip());
+                    pressByHand(h, button, visitor);
+                })
+                .thenWaitUntil(() -> h.assertTrue(p[0].trip() == PileTrip.MANUAL, "outsider's press scrams, got " + p[0].trip()))
+                .thenExecute(() -> {
+                    List<JournalEntry> c = scramCommands(reg, station);
+                    h.assertTrue(c.size() == 1 && c.get(0).severity() == Severity.WARNING
+                            && c.get(0).actor() instanceof Actor.Player a && "scram-visitor".equals(a.nameAtTime()),
+                            "one WARNING for the outsider's press: " + c);
+                    h.assertTrue(p[0].resetTrip(), "pile resets after the scram");
+                    pressByHand(h, button, visitor);
+                })
+                .thenIdle(20)
+                .thenExecute(() -> {
+                    h.assertTrue(p[0].trip() != PileTrip.MANUAL, "second outsider press within 10 min refused, got " + p[0].trip());
+                    h.assertTrue(scramCommands(reg, station).size() == 1, "the refused press is not a command");
+                    h.assertTrue(reg.journal().query(station, JournalFilter.ALL, 100).stream().anyMatch(e ->
+                                    e.action() == JournalAction.UNAUTHORIZED_ACCESS && e.actor() instanceof Actor.Player a
+                                            && "scram-visitor".equals(a.nameAtTime())),
+                            "the refused press is an E_ACCESS entry");
+                    pressByHand(h, button, boss);
+                })
+                .thenWaitUntil(() -> h.assertTrue(p[0].trip() == PileTrip.MANUAL, "owner's press scrams, got " + p[0].trip()))
+                .thenExecute(() -> {
+                    h.assertTrue(p[0].resetTrip(), "pile resets again");
+                    pressByHand(h, button, boss);
+                })
+                .thenWaitUntil(() -> h.assertTrue(p[0].trip() == PileTrip.MANUAL, "owner's second press scrams too, got " + p[0].trip()))
+                .thenExecute(() -> {
+                    List<JournalEntry> own = scramCommands(reg, station).stream().filter(e -> e.severity() == Severity.INFO).toList();
+                    h.assertTrue(own.size() == 2, "both owner's presses journalled as INFO: " + own);
+                    reg.remove(station);
+                })
+                .thenSucceed();
     }
 
     @GameTest(template = LARGE, timeoutTicks = 100)

@@ -67,6 +67,24 @@ class StationJournalTest {
         assertThat(lim.shouldLog(ALICE, "panel@1,2,3", 1200)).isTrue();
     }
 
+    /** Кнопка АЗ чужой станции (04d §4d.5.2): не-член жмёт не чаще раза в 10 мин = 12 000 тиков, остаток виден. */
+    @Test
+    void foreignScramWindowReportsTheRemainingWait() {
+        AccessDenialLimiter lim = new AccessDenialLimiter(10L * 60L * 20L);
+        String key = "scram@" + A;
+        assertThat(lim.remainingTicks(ALICE, key, 0)).isZero();
+        assertThat(lim.shouldLog(ALICE, key, 100)).isTrue();
+        assertThat(lim.remainingTicks(ALICE, key, 100)).isEqualTo(12_000);
+        assertThat(lim.remainingTicks(ALICE, key, 6_100)).isEqualTo(6_000);
+        // отказ не сдвигает окно: время считается от последнего принятого нажатия
+        assertThat(lim.shouldLog(ALICE, key, 12_099)).isFalse();
+        assertThat(lim.remainingTicks(ALICE, key, 12_099)).isEqualTo(1);
+        assertThat(lim.remainingTicks(BOB, key, 12_099)).isZero();
+        assertThat(lim.remainingTicks(ALICE, key, 12_100)).isZero();
+        assertThat(lim.shouldLog(ALICE, key, 12_100)).isTrue();
+        assertThat(lim.remainingTicks(ALICE, key, 12_100)).isEqualTo(12_000);
+    }
+
     @Test
     void blockSeriesOfOnePlayerWithinTenSecondsIsOneEntry() {
         BlockSeriesAggregator agg = new BlockSeriesAggregator();
