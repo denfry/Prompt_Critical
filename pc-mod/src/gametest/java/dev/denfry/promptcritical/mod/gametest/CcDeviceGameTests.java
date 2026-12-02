@@ -249,27 +249,60 @@ public final class CcDeviceGameTests {
         BlockPos sis = new BlockPos(5, 1, 5);
         place(h, sis, PcBlocks.SIS_LOGIC.get());
         FakeComputer c = new FakeComputer(902);
+        IDynamicPeripheral[] dev = new IDynamicPeripheral[1];
         h.startSequence()
                 .thenWaitUntil(() -> h.assertTrue(((AutomationBlockEntity) h.getBlockEntity(sis)).unit() != null, "SIS twin"))
+                // без +24 В блок срабатывает сам (fail-safe, §3d.6.4) — это и есть срабатывание для регистратора
+                .thenWaitUntil(() -> h.assertTrue(((AutomationBlockEntity) h.getBlockEntity(sis)).unit().sis().tripped(),
+                        "an unpowered SIS trips"))
                 .thenExecute(() -> {
                     IDynamicPeripheral p = peripheral(h, sis);
+                    dev[0] = p;
                     h.assertTrue("pc_sis".equals(p.getType()), "type " + p.getType());
                     p.attach(c);
                     try {
                         Map<String, Object> st = (Map<String, Object>) call(p, c, "getState")[0];
                         h.assertTrue(st.containsKey("state") && st.containsKey("voting"), "state: " + st);
+                        h.assertTrue("MAIN".equals(st.get("firstOut")), "first out: " + st);
                         List<Map<String, Object>> causes = (List<Map<String, Object>>) call(p, c, "getCauses")[0];
                         h.assertTrue(!causes.isEmpty() && causes.get(0).containsKey("channels"), "causes: " + causes);
                         h.assertTrue(((List<?>) call(p, c, "listCommands")[0]).isEmpty(), "no commands on the SIS");
+                        // 03d §3d.14.2: МПС, следствия, регистратор событий, журнал проверок
+                        Map<String, Object> matrix = (Map<String, Object>) call(p, c, "getMatrix")[0];
+                        Map<String, Object> cells = (Map<String, Object>) matrix.get("cells");
+                        h.assertTrue("X".equals(((Map<String, Object>) cells.get("MAIN")).get("OUT1")), "matrix: " + matrix);
+                        List<Map<String, Object>> effects = (List<Map<String, Object>>) call(p, c, "getEffects")[0];
+                        h.assertTrue(effects.size() == 2 && "OUT1".equals(effects.get(0).get("id"))
+                                && Boolean.TRUE.equals(effects.get(0).get("demanded")) && Boolean.TRUE.equals(effects.get(0).get("confirmed")),
+                                "effects: " + effects);
+                        List<Map<String, Object>> log = (List<Map<String, Object>>) call(p, c, "getEventLog", 10.0)[0];
+                        h.assertTrue(!log.isEmpty() && "TRIP".equals(log.get(0).get("kind")) && "POWER_LOSS".equals(log.get(0).get("detail")),
+                                "event log: " + log);
+                        h.assertTrue(((List<?>) call(p, c, "getProofTests")[0]).isEmpty(), "no proof tests yet");
                     } catch (LuaException e) {
                         throw new net.minecraft.gametest.framework.GameTestAssertException(e.getMessage());
                     }
+                    expectError(h, p, c, "E_RANGE", "getEventLog", 257.0);
                     for (String m : List.of("reset", "setBypass", "requestTrip", "setSetpoint", "setMatrix"))
                         expectError(h, p, c, "E_HARDWARE_ONLY", m);
                     expectError(h, p, c, "E_HARDWARE_ONLY", "command", "automation.sis.bypass");
                     expectError(h, p, c, "E_RANGE", "writeCoil", 0.0, true);
-                    p.detach(c);
                 })
+                .thenIdle(3) // зонд событий запомнил регистратор: старые записи он не досылает
+                .thenExecute(() -> {
+                    // ключ байпаса и шаг 1 проверки — руками у шкафа; компьютер узнаёт о шаге событием pc_sis_test
+                    var logic = ((AutomationBlockEntity) h.getBlockEntity(sis)).unit().sis();
+                    logic.setBypass(true);
+                    logic.startProofTest();
+                })
+                .thenWaitUntil(() -> {
+                    List<Object[]> ev = c.named("pc_sis_test");
+                    h.assertTrue(!ev.isEmpty(), "proof test step event");
+                    Map<String, Object> pl = (Map<String, Object>) ev.get(0)[2];
+                    h.assertTrue(((Number) pl.get("step")).intValue() == 1 && "OK".equals(pl.get("result")) && "MAIN".equals(pl.get("sif")),
+                            "step 1: " + pl);
+                })
+                .thenExecute(() -> dev[0].detach(c))
                 .thenSucceed();
     }
 

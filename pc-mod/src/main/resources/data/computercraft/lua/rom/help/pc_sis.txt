@@ -1,8 +1,16 @@
 The safety logic solver has the type pc_sis. It is read only.
 
-getState() -> {state, tripped, bypasses, testing, power, voting, trips, proofTests, proofTestOverdue, cabinet}
-getCauses() -> {{id, state, voting, votes, channels = {A = {mA, q, state}, ...}, bypass}}
+getState() -> {state, firstOut, firstOutChannel, tripped, bypasses, testing, power, voting, trips, proofTests, proofTestOverdue, cabinet}
+getCauses() -> {{id, state, voting, votes, channels = {A = {mA, q, state = "OK" | "TRIP" | "FAULT"}, ...}, bypass}}
+getEffects() -> {{id = "OUT1" | "OUT2", target, contacts, action, demanded, confirmed, strokeTime}}
+getMatrix() -> {causes = {"MAIN"}, effects = {"OUT1", "OUT2"}, cells = {MAIN = {OUT1 = "X", OUT2 = "S"}}}
 getBypasses()  getPfd() -> {{sif, pfdAvg, pfdNow, silAchieved, architecture, sinceTestH, intervalH, overdue}}
+getEventLog(n) -> the last n (up to 256) events of the sequence of events recorder, oldest first:
+  {{seq, t, kind = "CHANNEL" | "TRIP" | "RESET" | "BYPASS" | "TEST" | "FAULT", cause, channel, value, detail, step, source}}
+getProofTests(n) -> the last n (up to 32) closed proof tests: {{sif, t, by, result, coverage, findings = {"AI2", ...}}}
 
+OUT1 is the relay 11-12-14, energized while the process may run: a trip drops it (X). OUT2 is the contact 21-24, it closes on a trip (S), a bypass or a failed channel. confirmed means the logic solver's own relay is where the trip wants it: in a bypass the trip is demanded but the output holds.
 reset, setBypass, requestTrip, setSetpoint and setMatrix always fail with E_HARDWARE_ONLY. To trip it from a program, wire a PLC output to its input.
-Events: pc_sis_trip, pc_sis_reset, pc_sis_bypass {on}, pc_sis_test_due {overdueS, pfdNow}.
+Events: pc_sis_trip {causes, firstOut, effects, source}, pc_sis_reset, pc_sis_bypass {on}, pc_sis_test_due {overdueS, pfdNow},
+pc_sis_cause {cause, channel, state, value} on every channel change, pc_sis_test {sif, step, result, coverage} on every proof test step,
+pc_sis_fault {element = "AI1".."AI3", kind = "LINE_OPEN" | "DD"} when a channel current leaves 3.6 to 20.8 mA.

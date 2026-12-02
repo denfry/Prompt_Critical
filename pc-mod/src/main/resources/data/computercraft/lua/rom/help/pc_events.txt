@@ -5,7 +5,7 @@ pc_command_result    {ticket, state, err}   state: DONE, REJECTED, SUPERSEDED, A
 pc_setpoint_crossed  {watchId, tag, direction = "HIGH" | "LOW" | "NORMAL", threshold, value}
 pc_scram, pc_scram_reset                    reactors
 pc_pump_state        {state, prev}          pumps, pumpjacks
-pc_sis_trip, pc_sis_reset, pc_sis_bypass, pc_sis_test_due
+pc_sis_trip, pc_sis_reset, pc_sis_bypass, pc_sis_test_due, pc_sis_cause, pc_sis_test, pc_sis_fault   help pc_sis
 pc_plc_mode, pc_plc_fault
 pc_event_overflow    {dropped = {[event] = n}}   more than 20 events a second from one device: some were dropped, read the state again
 

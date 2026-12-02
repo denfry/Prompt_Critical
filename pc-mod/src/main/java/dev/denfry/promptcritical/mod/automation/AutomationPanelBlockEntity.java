@@ -136,7 +136,7 @@ public class AutomationPanelBlockEntity extends AutomationBlockEntity implements
         switch (id) {
             case AutomationPanels.BUTTON_SIS_TEST -> {
                 if (sis.testing()) {
-                    sis.abortProofTest();
+                    sis.abortProofTest(player.getName().getString());
                     player.displayClientMessage(AutomationText.msg(AutomationText.SIS_PROOF_ABORTED), true);
                     return;
                 }
@@ -162,7 +162,7 @@ public class AutomationPanelBlockEntity extends AutomationBlockEntity implements
                 }
             }
             default -> {
-                r = sis.signProofTest(v, u.sisProofIntervalH());
+                r = sis.signProofTest(v, u.sisProofIntervalH(), player.getName().getString());
                 if (r == dev.denfry.promptcritical.sim.automation.sis.SisLogic.ProofResult.PASSED_ON_TIME) {
                     player.displayClientMessage(AutomationText.msg(AutomationText.SIS_PROOF_ON_TIME, player.getName())
                             .withStyle(net.minecraft.ChatFormatting.GREEN), false);
