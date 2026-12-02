@@ -15,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
  * <pre>
  * local grid = peripheral.find("pc_grid")
  * for _, isl in ipairs(grid.listIslands()) do print(isl.id, isl.freq, isl.pGen, isl.pLoad) end
+ * for _, isl in ipairs(grid.listIslands()) do if isl.lowInertia then print(isl.id, isl.inverterShare, isl.feShare) end end
  * local f = grid.getLoadForecast(18)   -- {hour, p, sigma}
  * </pre>
  */

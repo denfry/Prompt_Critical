@@ -2253,6 +2253,27 @@ public final class PowerGrid {
                 isl.machines.length, isl.fCoi, isl.rocof, isl.gen * sb, isl.load * sb, isl.loss * sb, inertia);
     }
 
+    /**
+     * Мощность всех источников острова, Вт (07 §7.7.1): синхронные машины в генераторном режиме и всё, что отдаёт в
+     * сеть нагрузкой с минусом (инверторы, FE-интерфейсы, ГАЭС в турбинном режиме) или асинхронной машиной со
+     * скольжением меньше нуля (ВЭУ). Обесточенный остров — 0.
+     */
+    public double islandSupplyW(int id) {
+        Island isl = islands[id];
+        if (!isl.energized) return 0;
+        double p = 0;
+        for (int i : isl.machines) p += Math.max(0, pe[i]);
+        for (int j : isl.loads) {
+            int b = lBus[j];
+            p += Math.max(0, -(vRe[b] * liRe[j] + vIm[b] * liIm[j]));
+        }
+        for (int j : isl.motors) {
+            int b = moBus[j];
+            p += Math.max(0, -(vRe[b] * moIRe[j] + vIm[b] * moIIm[j]));
+        }
+        return p * sb;
+    }
+
     public double busVoltagePu(BusId b) {
         int i = bus(b);
         return Math.hypot(vRe[i], vIm[i]);

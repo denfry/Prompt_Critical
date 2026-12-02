@@ -4,11 +4,13 @@ import dev.denfry.promptcritical.mod.binding.SimBindings;
 import dev.denfry.promptcritical.mod.binding.SimLevelBinding;
 import dev.denfry.promptcritical.mod.block.PcProperties;
 import dev.denfry.promptcritical.mod.blockentity.DeviceBlockEntity;
+import dev.denfry.promptcritical.mod.config.ServerConfig;
 import dev.denfry.promptcritical.mod.foundry.FoundryDevice;
 import dev.denfry.promptcritical.mod.panel.PanelHost;
 import dev.denfry.promptcritical.mod.panel.PanelLayout;
 import dev.denfry.promptcritical.sim.grid.GridSubsystem;
 import dev.denfry.promptcritical.sim.grid.IslandView;
+import dev.denfry.promptcritical.sim.grid.SourceMix;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -32,7 +34,9 @@ import org.jetbrains.annotations.Nullable;
  * Пульт диспетчера энергосистемы {@code grid_dispatch_center} (07 §7.6.6): видит все острова, шины и ветви сети
  * мира, их частоту, баланс и перетоки, и прогноз нагрузки. Режим он не планирует (P3): план генерации, АРЧМ, резервы
  * строит игрок — на щите и через CC-периферию {@code pc_grid} (§7.17.4). Тревога — остров вне 49,5–50,5 Гц или
- * обесточенный остров с шинами (блэкаут).
+ * обесточенный остров с шинами (блэкаут). Предупреждение «мала инерция» — в острове под напряжением экспорт FE и
+ * инверторы без синтетической инерции дают больше {@code grid.fe_max_share} его мощности (07 §7.7.1, 15 §15.9.3):
+ * это не запрет и не отключение, а знак, что частота при небалансе пойдёт круче.
  */
 public class GridDispatchCenterBlockEntity extends DeviceBlockEntity implements FoundryDevice, PanelHost {
     /** Диспетчерский щит и ЭВМ, Вт: прибор питается от розетки, щита или ИБП рядом, без питания не обновляет картину сети. */
@@ -41,6 +45,8 @@ public class GridDispatchCenterBlockEntity extends DeviceBlockEntity implements 
     public static final double FORECAST_SIGMA = 0.03;
     /** Полоса нормальной частоты для тревоги пульта, Гц. */
     static final double FREQ_BAND_HZ = 0.5;
+    /** {@code grid.fe_max_share} по умолчанию, пока серверный конфиг не загружен (07 §7.7.1). */
+    static final double DEFAULT_MAX_SHARE = 0.5;
     private int ticks;
 
     public GridDispatchCenterBlockEntity(BlockPos pos, BlockState state) {
@@ -73,6 +79,27 @@ public class GridDispatchCenterBlockEntity extends DeviceBlockEntity implements 
         return false;
     }
 
+    /** Предел доли инверторов без инерции в мощности острова, доля (07 §7.7.1 {@code grid.fe_max_share}). */
+    public static double maxInverterShare() {
+        return ServerConfig.SPEC.isLoaded() ? ServerConfig.GRID_FE_MAX_SHARE.get() : DEFAULT_MAX_SHARE;
+    }
+
+    /** Наибольшая доля инверторов без синтетической инерции среди островов под напряжением (15 §15.9.3). */
+    public double worstInverterShare() {
+        GridSubsystem g = grid();
+        if (g == null) return 0;
+        List<SourceMix> mixes = g.sourceMixes();
+        double worst = 0;
+        for (IslandView v : g.islandViews())
+            if (v.energized() && v.id() < mixes.size()) worst = Math.max(worst, mixes.get(v.id()).lowInertiaShare());
+        return worst;
+    }
+
+    /** Предупреждение диспетчеру, не отключение (07 §7.7.1): у острова под напряжением мало инерции. */
+    public boolean lowInertia() {
+        return worstInverterShare() > maxInverterShare();
+    }
+
     @Override
     public void tickDevice() {
         if (level == null || level.isClientSide || !dev.denfry.promptcritical.mod.grid.MachinePower.powered(level, worldPosition, POWER_W) || ++ticks % 20 != 0) return;
@@ -88,7 +115,9 @@ public class GridDispatchCenterBlockEntity extends DeviceBlockEntity implements 
         List<Map<String, Object>> out = new ArrayList<>();
         GridSubsystem g = grid();
         if (g == null) return out;
+        List<SourceMix> mixes = g.sourceMixes();
         for (IslandView v : g.islandViews()) {
+            SourceMix mix = v.id() < mixes.size() ? mixes.get(v.id()) : SourceMix.NONE;
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", v.id());
             m.put("freq", v.frequencyHz());
@@ -98,6 +127,10 @@ public class GridDispatchCenterBlockEntity extends DeviceBlockEntity implements 
             m.put("hSys", v.inertiaWs());
             m.put("buses", v.busCount());
             m.put("energized", v.energized());
+            // 07 §7.7.1 и 15 §15.9.3: доля экспорта FE и всех инверторов без синтетической инерции в мощности острова
+            m.put("feShare", mix.feShare());
+            m.put("inverterShare", mix.lowInertiaShare());
+            m.put("lowInertia", v.energized() && mix.lowInertia(maxInverterShare()));
             out.add(m);
         }
         return out;
@@ -115,6 +148,10 @@ public class GridDispatchCenterBlockEntity extends DeviceBlockEntity implements 
             m.put("ace", v.generationW() - v.loadW() - v.lossW());
             m.put("machines", v.machineCount());
             m.put("energized", v.energized());
+            List<SourceMix> mixes = g.sourceMixes();
+            SourceMix mix = id < mixes.size() ? mixes.get(id) : SourceMix.NONE;
+            m.put("feShare", mix.feShare());
+            m.put("inverterShare", mix.lowInertiaShare());
             return m;
         }
         return null;
@@ -208,7 +245,10 @@ public class GridDispatchCenterBlockEntity extends DeviceBlockEntity implements 
             out[GridDispatchPanels.ROCOF1000] = (int) Math.round(m.rocofHzPerS() * 1000);
         }
         out[GridDispatchPanels.FORECAST_KW] = (int) Math.round(g.contractedLoadW() * g.forecastFactor(g.hourOfDay()) / 1e3);
-        out[GridDispatchPanels.FLAGS] = alarm() ? 1 << GridDispatchPanels.F_ALARM : 0;
+        double share = worstInverterShare(), max = maxInverterShare();
+        out[GridDispatchPanels.SHARE_PCT] = (int) Math.round(share * 100);
+        out[GridDispatchPanels.MAX_SHARE_PCT] = (int) Math.round(max * 100);
+        out[GridDispatchPanels.FLAGS] = (alarm() ? 1 << GridDispatchPanels.F_ALARM : 0) | (share > max ? 1 << GridDispatchPanels.F_FE_SHARE : 0);
     }
 
     @Override

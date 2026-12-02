@@ -388,6 +388,38 @@ public final class GridSubsystem implements Subsystem, GridEventSink {
         return out;
     }
 
+    /**
+     * Источники островов по виду (07 §7.7.1, 15 §15.9.3), по номеру острова, как {@link #islandViews}. Экспорт —
+     * замеренная мощность в сеть ({@link PowerGrid#loadPowerW}), а не задание: отключённый окном шкаф не в счёте.
+     * Инвертор с синтетической инерцией ($H_{синт}$ &gt; 0) в долю без инерции не входит.
+     */
+    public java.util.List<SourceMix> sourceMixes() {
+        if (!ready()) return java.util.List.of();
+        int n = grid.islandCount();
+        double[] fe = new double[n], low = new double[n];
+        for (GridUnit u : units.values()) {
+            LoadId load;
+            boolean isFe;
+            if (u instanceof FeInterfaceUnit f) {
+                load = f.load;
+                isFe = true;
+            } else if (u instanceof InverterUnit v) {
+                if (v.source != null && v.source.syntheticH() > 0) continue;
+                load = v.load;
+                isFe = false;
+            } else continue;
+            BusId b = load == null ? null : buses.get(u.node(0));
+            if (b == null) continue;
+            int island = grid.islandOf(b);
+            double w = Math.max(0, -grid.loadPowerW(load));
+            if (isFe) fe[island] += w;
+            low[island] += w;
+        }
+        java.util.List<SourceMix> out = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) out.add(new SourceMix(fe[i], low[i], grid.islandSupplyW(i)));
+        return out;
+    }
+
     public java.util.List<BusInfo> busInfos() {
         java.util.List<BusInfo> out = new ArrayList<>();
         if (!ready()) return out;
