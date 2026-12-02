@@ -111,6 +111,11 @@ public final class CokeOvenBlockEntity extends BlockEntity implements DeviceHost
     private String problem = "";
     private PcProperties.OvenLook[] looks = new PcProperties.OvenLook[0];
     private boolean wallsHot;
+    /**
+     * SO₂ выдач, ещё не ушедший в трубу, кг: сероводород коксового газа сгорает в простенках обогрева, и его SO₂
+     * выходит с дымом батареи (14 §14.1.3), а не из двери камеры.
+     */
+    private double pushSo2Kg;
     private final GasBuffer gas = new GasBuffer(8_000, GasBuffer::isProcessGas, this::setChanged);
     private final MachineInventory firebox = new MachineInventory(new MachineInventory.Role[] {MachineInventory.Role.INPUT},
             (slot, s) -> s.is(IronworksTags.FIREBOX_FUEL), this::setChanged);
@@ -233,10 +238,12 @@ public final class CokeOvenBlockEntity extends BlockEntity implements DeviceHost
         else u.setGasSupply(null, 0);
         OpsActions.trial(level, this, bat.wallTempK() >= COKING_K && (u.gasSupplyNm3S() > 0 || u.fireboxW() > 0),
                 bat.wallTempK() / u.setpointK(), false);
-        // обогрев батареи — дымовая труба 60 м, ≈ 500 К (08 §8.4, 14 §14.1.3)
-        if (now % 20 == 0 && level instanceof net.minecraft.server.level.ServerLevel sl)
-            dev.denfry.promptcritical.mod.environment.AirQualityService.emit(sl, worldPosition.above(6), 60, 500, bat.heatingResult(),
+        // обогрев батареи — дымовая труба 60 м, ≈ 500 К (08 §8.4, 14 §14.1.3); с ним SO₂ выдач за секунду
+        if (now % 20 == 0 && level instanceof net.minecraft.server.level.ServerLevel sl) {
+            dev.denfry.promptcritical.mod.environment.AirQualityService.emit(sl, worldPosition.above(6), 60, 500, stackGas(bat),
                     "coke_battery@" + worldPosition.toShortString(), dev.denfry.promptcritical.sim.environment.EmissionLedger.Category.COKE_OVEN);
+            pushSo2Kg = 0;
+        }
         if (heat && u.fireboxHungry()) {
             ItemStack fuel = firebox.getStackInSlot(0);
             if (!fuel.isEmpty()) {
@@ -349,19 +356,40 @@ public final class CokeOvenBlockEntity extends BlockEntity implements DeviceHost
     }
 
     /**
-     * Выбросы выдачи по коэффициентам на т кокса (14 §14.1.3, датапак {@code emission_factors/coke_oven}): PM —
-     * пыль загрузки, выдачи и тушения у коксовой стороны; SO₂ — сероводород коксового газа, который сгорает без
-     * сероочистки (H₂S улавливания цех выбрасывает, а топливо обогрева и потребителей газа серы не несёт). NOx батареи
-     * считает модель горения обогрева, поэтому по т кокса он не добавляется. Масса выдачи уходит в журнал целиком
-     * (кг/с × 72 с учёта = кг); облако выдачи — над дверью, 10 м, 600 К [BALANCE].
+     * Выбросы выдачи по коэффициентам на т кокса (14 §14.1.3, датапак {@code emission_factors/coke_oven}). PM — пыль
+     * загрузки, выдачи и тушения у коксовой стороны: неорганизованный выброс над дверью, 10 м, 600 К [BALANCE], мимо
+     * газоочистки. SO₂ — сероводород коксового газа без сероочистки (H₂S улавливания цех выбрасывает, а газ потребителей
+     * серы в модели не несёт): он горит в простенках обогрева, поэтому копится в {@link #pushSo2Kg} и уходит трубой
+     * батареи. NOx батареи считает модель горения обогрева, по т кокса он не добавляется. Масса выдачи уходит в журнал
+     * целиком (кг/с × 72 с учёта = кг).
      */
     private void pushEmission(ServerLevel sl, CokeBattery.PushResult r, BlockPos door) {
-        double t = (r.cokeKg() + r.breezeKg()) / 1000 / 72;
-        if (!(t > 0)) return;
+        double tonnes = (r.cokeKg() + r.breezeKg()) / 1000;
+        if (!(tonnes > 0)) return;
         var ef = dev.denfry.promptcritical.mod.environment.EmissionFactors.get(dev.denfry.promptcritical.mod.environment.EmissionFactors.COKE_OVEN);
-        dev.denfry.promptcritical.mod.environment.AirQualityService.emit(sl, door.above(CokeBatteryShape.HEIGHT), 10, 600, 50,
-                ef.so2Kg() * t, 0, ef.pmKg() * t, 0, 0, "coke_push@" + worldPosition.toShortString(),
+        pushSo2Kg += ef.so2Kg() * tonnes;
+        setChanged();
+        dev.denfry.promptcritical.mod.environment.AirQualityService.emitFugitive(sl, door.above(CokeBatteryShape.HEIGHT), 10, 600, 50,
+                0, 0, ef.pmKg() * tonnes / 72, "coke_push@" + worldPosition.toShortString(),
                 dev.denfry.promptcritical.sim.environment.EmissionLedger.Category.COKE_OVEN);
+    }
+
+    /**
+     * Дым трубы за секунду: горение обогрева и SO₂ выдач, накопленный с прошлой секунды (кг / 72 с учёта = кг/с).
+     * Копия — результат горения принадлежит батарее. Без газа обогрева SO₂ уходит с минимальным расходом дыма.
+     */
+    private dev.denfry.promptcritical.sim.combustion.CombustionResult stackGas(CokeBattery bat) {
+        var burn = bat.heatingResult();
+        if (!(pushSo2Kg > 0)) return burn;
+        var r = new dev.denfry.promptcritical.sim.combustion.CombustionResult();
+        r.fluegasKgS = Math.max(1e-3, burn.fluegasKgS);
+        r.so2KgS = burn.so2KgS + pushSo2Kg / 72;
+        r.noxKgS = burn.noxKgS;
+        r.pmKgS = burn.pmKgS;
+        r.co2KgS = burn.co2KgS;
+        r.ch4KgS = burn.ch4KgS;
+        r.coKgS = burn.coKgS;
+        return r;
     }
 
     private void deliver(CokeBattery.PushResult r, BlockPos door, Direction out) {
@@ -694,6 +722,7 @@ public final class CokeOvenBlockEntity extends BlockEntity implements DeviceHost
         tag.putLongArray("oven_keys", ovenKeys);
         tag.put("gas", gas.save(registries));
         tag.put("firebox", firebox.save(registries));
+        tag.putDouble("push_so2_kg", pushSo2Kg);
     }
 
     @Override
@@ -703,5 +732,6 @@ public final class CokeOvenBlockEntity extends BlockEntity implements DeviceHost
         ovenKeys = tag.getLongArray("oven_keys");
         if (tag.contains("gas")) gas.load(registries, tag.getCompound("gas"));
         if (tag.contains("firebox")) firebox.load(registries, tag.getCompound("firebox"));
+        pushSo2Kg = tag.getDouble("push_so2_kg");
     }
 }

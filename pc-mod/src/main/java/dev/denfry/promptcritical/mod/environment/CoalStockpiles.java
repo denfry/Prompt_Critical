@@ -181,14 +181,17 @@ public final class CoalStockpiles {
         st.piles.keySet().removeIf(k -> !st.blocks.containsKey(k));
     }
 
-    /** Штабели, которые пылят: в слой A у земли и в учёт за секунду реального времени (72 с физ.). */
+    /**
+     * Штабели, которые пылят: в слой A у земли и в учёт за секунду реального времени (72 с физ.). Площадной источник
+     * без трубы — электрофильтр или скруббер рядом со складом его пыль не чистит.
+     */
     private static void emit(ServerLevel level) {
         State st = STATES.get(level.dimension());
         if (st == null) return;
         for (var e : st.piles.entrySet()) {
             Pile p = e.getValue();
             if (!(p.pmKgS() > 0)) continue;
-            AirQualityService.emit(level, p.top().above(), RELEASE_HEIGHT_M, p.airK(), CARRIER_KG_S, 0, 0, p.pmKgS(), 0, 0,
+            AirQualityService.emitFugitive(level, p.top().above(), RELEASE_HEIGHT_M, p.airK(), CARRIER_KG_S, 0, 0, p.pmKgS(),
                     sourceId(e.getKey()), EmissionLedger.Category.FUGITIVE);
         }
     }
