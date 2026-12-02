@@ -14,6 +14,10 @@ The [acetylene generator](item:promptcritical:acetylene_generator) lowers [calci
 
 Set the acetylene flow by thickness, 100–120 L/h per millimetre, with 1.05–1.25 volumes of oxygen per volume of acetylene for a neutral flame. Less oxygen carburises the seam, more oxidises it, and either way it comes out porous. A flame is slow: the welder moves it at about 12/s m/h, so a thick joint cannot be welded by gas.
 
+## Manipulator
+
+The [welding manipulator](item:promptcritical:welding_manipulator) is the post on automatic: a column with a boom set right against the post. It takes a pair of one steel and section from its four slots (two pieces of one stack are a pair too), clamps it on the post in 12 s, feeds electrodes, strikes the seam and puts the welded piece into its output for a funnel to take. The seam is the post's own: set the current or the flame at the post's panel or from a computer (help pc_welder). The drives take 1.5 kW from the 0.4 kV board and slow down when the board falls short. Run the cycle with the Auto button or a redstone signal. A failed or refused seam stops it until Auto is pressed again. Striking is hot work here too: next to flammable media the manipulator will not light the post without a HOT permit, and the refusal goes into the operations journal.
+
 ## Carbide
 
 Carbide is smelted in the [submerged arc furnace](item:promptcritical:submerged_arc_furnace) from two burnt lime and a coke in place of the quartz, at about 3 kWh per kilogram. CaO + 3C → CaC₂ + CO.

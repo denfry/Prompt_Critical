@@ -51,6 +51,9 @@ public final class SmithyBlockEntities {
             type("acetylene_generator", AcetyleneGeneratorBlockEntity::new, PcBlocks.ACETYLENE_GENERATOR);
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<WeldingPostBlockEntity>> WELDING_POST =
             type("welding_post", WeldingPostBlockEntity::new, PcBlocks.WELDING_POST);
+    /** Сварочный манипулятор — автоматическая ступень сварки (18 §18.7). */
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<WeldingManipulatorBlockEntity>> WELDING_MANIPULATOR =
+            type("welding_manipulator", WeldingManipulatorBlockEntity::new, PcBlocks.WELDING_MANIPULATOR);
 
     private SmithyBlockEntities() {
     }
@@ -60,7 +63,7 @@ public final class SmithyBlockEntities {
         for (var t : java.util.List.<BlockEntityType<?>>of(BLOOMERY.get(), FORGE_HEARTH.get(), SMITHING_ANVIL.get(), DRAW_PLATE.get(),
                 POWER_HAMMER.get(), CRANK_PRESS.get(), WIRE_MILL.get(), HEATING_FURNACE.get(), HARDENING_FURNACE.get(),
                 SHEET_MILL.get(), NOTCHING_PRESS.get(), WINDING_MACHINE.get(), ASSEMBLY_STAND.get(), ACETYLENE_GENERATOR.get(),
-                WELDING_POST.get()))
+                WELDING_POST.get(), WELDING_MANIPULATOR.get()))
             event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, cast(t),
                     (be, side) -> ((dev.denfry.promptcritical.mod.foundry.FoundryDevice) be).items(side));
         // бак закалочной печи: вода или масло трубами Create и вёдрами
