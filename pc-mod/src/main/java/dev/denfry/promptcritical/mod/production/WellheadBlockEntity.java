@@ -82,6 +82,8 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
     private boolean killing;
     @Nullable
     private double[] pendingWellState;
+    /** До конца рейса сваба, с модельного времени: канат спускают и поднимают {@link ProductionWell#SWAB_RUN_S}. */
+    private double swabBusyS;
     /**
      * Бак устья: вода для закачки (ППД) или раствор глушения — рассол NaCl 1200 кг/м³, пластовая вода 1030 кг/м³, вода
      * для ППД 1010 кг/м³ (09 §9.6.8). Насосный агрегат качает его в ствол со скоростью
@@ -358,7 +360,8 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
             // нагнетательная: сепаратор не нужен, вода — из бака устья
             open = masterOpen && tree;
             boolean produced = water.getFluid().is(dev.denfry.promptcritical.mod.registry.PcFluids.PRODUCED_WATER.source.get());
-            double rho = produced ? dev.denfry.promptcritical.sim.production.ProducingReservoir.WATER_KGM3 : 1010;
+            // плотность — по жидкости в баке: рассол после глушения тяжелее воды для ППД (1200 против 1010 кг/м³)
+            double rho = water.getFluid().isEmpty() ? 1010 : water.getFluid().getFluidType().getDensity();
             double v = well.inject(dt, open, injSetPa, rho, produced ? TSS_PRODUCED_WATER : TSS_INJECTION_WATER, water.getFluidAmount() / 1000.0);
             int mb = (int) Math.ceil(v * 1000 - 1e-9);
             if (mb > 0) water.drain(Math.min(mb, water.getFluidAmount()), net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction.EXECUTE);
@@ -367,8 +370,10 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
             if (ticks % 100 == 0) setChanged();
             return;
         }
-        // пока агрегат качает раствор, скважина закрыта на выкиде
-        open = masterOpen && tree && sep != null && sep.hasRoom() && !killing;
+        if (swabBusyS > 0) swabBusyS = Math.max(0, swabBusyS - dt);
+        // пока агрегат качает раствор, скважина закрыта на выкиде; открытому фонтану поставленная обратно арматура не
+        // поможет — потоку некуда идти, пока скважину не заглушат (стек — 09 §9.5.9)
+        open = masterOpen && tree && sep != null && sep.hasRoom() && !killing && well.mode() != ProductionWell.Mode.BLOWOUT;
         boolean killDone = killing && pumpKill(dt);
         // газлифтный газ — из газа сепаратора (замкнутый цикл: возвращается с продукцией)
         glActualStdM3s = 0;
@@ -380,9 +385,8 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
         }
         well.setGasInjectionStdM3s(glActualStdM3s);
         well.step(dt, open, spm, ThreePhaseSeparator.STANDARD.pressurePa());
-        // вынесенный раствор глушения уходит в сепаратор с водой
-        double returned = well.takeReturnedKillM3();
-        if (open && sep != null) sep.accept(well.oilM3s() * dt, well.waterM3s() * dt + returned, well.gasStdM3s() * dt, dt);
+        // вынесенный раствор глушения идёт в сепаратор водой
+        if (open && sep != null) sep.accept(well.oilM3s() * dt, well.waterM3s() * dt, well.gasStdM3s() * dt, dt);
         if (killDone) onKillDone(s);
         if (well.mode() == ProductionWell.Mode.BLOWOUT && ticks % 5 == 0) blowoutFx(s);
         if (open && sep != null && well.oilM3s() > 0)
@@ -418,8 +422,9 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
     }
 
     /**
-     * Кнопка «Глушение/сваб»: на заглушенной скважине — рейс сваба (освоение), иначе — пуск или остановка агрегата,
-     * который качает раствор из бака устья в ствол. Раствор легче, чем нужно пласту, не качают: столб его не удержит.
+     * Кнопка «Глушение/сваб»: на заглушенной скважине или заглохшей с раствором в стволе — рейс сваба (освоение, полчаса
+     * модельного времени на рейс), иначе — пуск или остановка агрегата, который качает раствор из бака устья в ствол.
+     * Раствор легче, чем нужно пласту, не качают: столб его не удержит.
      */
     public void killOrSwab(@Nullable Player player) {
         if (well == null || well.mode() == ProductionWell.Mode.ABANDONED) return;
@@ -433,8 +438,13 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
             setChanged();
             return;
         }
-        if (well.mode() == ProductionWell.Mode.KILLED) {
+        if (well.swabbable()) {
+            if (swabBusyS > 0) {
+                tell(player, ProductionText.msg("swab_busy", ProductionText.num(Math.ceil(swabBusyS / 60), 0)));
+                return;
+            }
             double v = well.swab();
+            swabBusyS = ProductionWell.SWAB_RUN_S;
             SeparatorBlockEntity sep = nearest(SeparatorBlockEntity.class, SEPARATOR_RADIUS);
             if (sep != null) sep.accept(0, v, 0, ProductionWell.SWAB_RUN_S);
             level.playSound(null, worldPosition, SoundEvents.CHAIN_PLACE, SoundSource.BLOCKS, 1.0f, 0.4f);
@@ -609,6 +619,12 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
             case ProductionPanels.WB_CHOKE_UP -> well.setChoke64(well.choke64() + CHOKE_STEP);
             case ProductionPanels.WB_VALVE -> masterOpen = !masterOpen;
             case ProductionPanels.WB_INJECT -> {
+                // открытый фонтан закачкой не прекращают, ликвидированная скважина закрыта навсегда (09 §9.6.8)
+                ProductionWell.Mode m = well.mode();
+                if (m == ProductionWell.Mode.BLOWOUT || m == ProductionWell.Mode.ABANDONED) {
+                    player.displayClientMessage(ProductionText.msg(m == ProductionWell.Mode.BLOWOUT ? "inject_blowout" : "inject_abandoned"), true);
+                    return;
+                }
                 setInjector(!injector);
                 player.displayClientMessage(injector ? ProductionText.msg("injector_on", ProductionText.num(injSetPa / 1e6, 1))
                         : ProductionText.msg("injector_off"), true);
@@ -718,6 +734,7 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
             tag.putLongArray("well_state", toBits(well.exportWellState()));
         }
         tag.putBoolean("killing", killing);
+        tag.putDouble("swab_s", swabBusyS);
         tag.putDouble("echo_s", echoS);
         tag.putDouble("gl_set", glSetStdM3s);
         tag.putBoolean("injector", injector);
@@ -755,6 +772,7 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
             }
         }
         killing = tag.getBoolean("killing");
+        swabBusyS = tag.getDouble("swab_s");
         echoS = tag.getDouble("echo_s");
         glSetStdM3s = tag.getDouble("gl_set");
         injector = tag.getBoolean("injector");

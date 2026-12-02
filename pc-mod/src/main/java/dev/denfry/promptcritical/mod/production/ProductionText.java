@@ -78,6 +78,11 @@ public final class ProductionText {
                 "Ствол полон, но столб даёт лишь %s МПа против пластовых %s МПа: нужен раствор %s кг/м³");
         put("swabbed", "Swab run: %s m³ lifted; the column is %s m, %s MPa against the pay's %s MPa",
                 "Рейс сваба: поднято %s м³; столб %s м, %s МПа против пластовых %s МПа");
+        put("swab_busy", "The swab is still in the hole: the run ends in %s min", "Сваб ещё в скважине: рейс закончится через %s мин");
+        put("inject_blowout", "A well blowing out is not put on injection: kill it through the wellhead first",
+                "Скважину с открытым фонтаном под закачку не переводят: сначала заглушите её через колонную головку");
+        put("inject_abandoned", "An abandoned well takes no injection: the cement plug is there for good",
+                "Ликвидированную скважину под закачку не переводят: цементный мост стоит навсегда");
         put("blowout", "BLOWOUT: the Christmas tree came off a live well and oil flows uncontrolled. Kill it through the wellhead",
                 "ОТКРЫТЫЙ ФОНТАН: с живой скважины сорвана арматура, нефть идёт неуправляемо. Глушите через колонную головку");
         put("needs_cement", "Abandonment needs %s bags of Portland cement: a plug over %s m of casing",

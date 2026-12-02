@@ -62,7 +62,7 @@ class ProductionWellTest {
 
     /**
      * АВПД ≈ 19,6 МПа на 1500 м: рассол NaCl 1200 кг/м³ даёт 17,8 МПа и пласт не держит — на устье остаётся давление,
-     * открытая скважина выносит раствор и фонтанирует; нужен рассол CaCl₂ 1390 кг/м³.
+     * открытая скважина фонтанирует, но сначала выносит раствор, водой и без нефти; нужен рассол CaCl₂ 1390 кг/м³.
      */
     @Test
     void lightBrineDoesNotHoldAnOverpressuredPay() {
@@ -78,9 +78,22 @@ class ProductionWellTest {
         assertThat(w.wellheadPa()).isCloseTo(pr - NACL * G * w.reservoir().datumM(), within(1e3));
         assertThat(w.workoverAllowed()).isFalse();
         w.step(1, true, 0, SEP);
-        assertThat(w.takeReturnedKillM3()).isCloseTo(bore, within(1e-9));
-        assertThat(w.killM3()).isZero();
         assertThat(w.mode()).isEqualTo(ProductionWell.Mode.FLOWING);
+        assertThat(w.oilM3s()).isZero();
+        assertThat(w.waterM3s()).isPositive();
+        assertThat(w.killM3()).isCloseTo(bore - w.waterM3s(), within(1e-9));
+        double returned = w.waterM3s();
+        for (int i = 0; i < 100_000 && w.killM3() > 0; i++) {
+            w.step(60, true, 0, SEP);
+            assertThat(w.mode()).isEqualTo(ProductionWell.Mode.FLOWING);
+            assertThat(w.oilM3s()).isZero();
+            returned += w.waterM3s() * 60;
+        }
+        assertThat(w.killM3()).isZero();
+        assertThat(returned).isCloseTo(bore, within(1e-6));
+        w.step(1, true, 0, SEP);
+        assertThat(w.mode()).isEqualTo(ProductionWell.Mode.FLOWING);
+        assertThat(w.oilM3s()).isPositive();
 
         ProductionWell heavy = well(1500, 12_800);
         heavy.pumpKill(CACL2, heavy.boreVolumeM3());
@@ -90,8 +103,9 @@ class ProductionWellTest {
 
     /**
      * Освоение пласта с пониженным давлением, заглушенного пластовой водой: рейс сваба выносит столб в НКТ над свабом;
-     * качалка откачивает раствор, пока его столб держит пласт (нефти нет), потом остаток выходит с притоком и
-     * качается нефть. Весь раствор возвращается.
+     * качалка откачивает весь раствор (нефти нет, пока он в стволе), потом качается нефть. Весь раствор возвращается.
+     * Пласт 9,4 МПа под рассолом 1200 кг/м³: после трёх рейсов 762 м раствора (≈ 9 МПа) пласт уже не держат, но с
+     * нефтью над ними и давлением сепаратора столб тяжелее — скважина стоит, сваб продолжают, пока она не пойдёт сама.
      */
     @Test
     void swabAndPumpjackUnloadTheKillColumn() {
@@ -106,28 +120,69 @@ class ProductionWellTest {
         w.step(1, true, 0, SEP);
         assertThat(w.mode()).isEqualTo(ProductionWell.Mode.KILLED);
 
-        double lifted = 0, returned = 0;
+        double lifted = 0;
         for (int i = 0; i < 2000 && w.killM3() > 0; i++) {
             double before = w.killM3();
             w.step(60, true, 8, SEP);
-            double back = w.takeReturnedKillM3();
-            returned += back;
-            if (back == 0) {
-                assertThat(w.mode()).isEqualTo(ProductionWell.Mode.PUMPING);
-                assertThat(w.oilM3s()).isZero();
-                assertThat(w.card()).isNotNull();
-                assertThat(w.workoverAllowed()).isFalse();
-                assertThat(w.waterM3s() * 60).isCloseTo(before - w.killM3(), within(1e-9));
-                lifted += w.waterM3s() * 60;
-            }
+            assertThat(w.mode()).isEqualTo(ProductionWell.Mode.PUMPING);
+            assertThat(w.oilM3s()).isZero();
+            assertThat(w.card()).isNotNull();
+            assertThat(w.workoverAllowed()).isFalse();
+            assertThat(w.waterM3s() * 60).isCloseTo(before - w.killM3(), within(1e-9));
+            lifted += w.waterM3s() * 60;
         }
         assertThat(w.killM3()).isZero();
         assertThat(w.gearboxBroken()).isFalse();
-        assertThat(lifted).isPositive();
-        assertThat(run + lifted + returned).isCloseTo(bore, within(1e-6));
+        assertThat(run + lifted).isCloseTo(bore, within(1e-6));
         w.step(60, true, 8, SEP);
         assertThat(w.mode()).isEqualTo(ProductionWell.Mode.PUMPING);
         assertThat(w.oilM3s()).isPositive();
+
+        ProductionWell part = well(900, 10_200);
+        double pr = part.reservoir().pressurePa(), full = part.boreVolumeM3();
+        part.pumpKill(NACL, full);
+        part.step(1, true, 0, SEP);
+        assertThat(part.mode()).isEqualTo(ProductionWell.Mode.KILLED);
+        double swabbed = 0;
+        for (int i = 0; i < 3; i++) {
+            swabbed += part.swab();
+            part.step(1, true, 0, SEP);
+        }
+        assertThat(part.killColumnM()).isCloseTo(762, within(1.0));
+        assertThat(part.killHeadPa()).isLessThan(pr);
+        assertThat(part.mode()).isEqualTo(ProductionWell.Mode.DEAD);
+        assertThat(part.oilM3s()).isZero();
+        assertThat(part.waterM3s()).isZero();
+        assertThat(part.killM3()).isCloseTo(full - swabbed, within(1e-9));
+        assertThat(part.workoverAllowed()).isFalse();
+        // заглохшая скважина без арматуры не фонтанирует (09 §9.6.8: из DEAD в BLOWOUT перехода нет)
+        assertThat(part.loseWellhead()).isFalse();
+        part.step(1, false, 0, SEP);
+        assertThat(part.wellheadPa()).isLessThanOrEqualTo(SEP);
+        part.step(1, true, 0, SEP);
+        assertThat(part.mode()).isEqualTo(ProductionWell.Mode.DEAD);
+        int runs = 3;
+        while (part.mode() == ProductionWell.Mode.DEAD && runs < 40) {
+            assertThat(part.swabbable()).isTrue();
+            swabbed += part.swab();
+            runs++;
+            part.step(1, true, 0, SEP);
+        }
+        assertThat(part.mode()).isEqualTo(ProductionWell.Mode.FLOWING);
+        assertThat(part.killM3()).isPositive();
+        assertThat(part.swabbable()).isFalse();
+        assertThat(part.oilM3s()).isZero();
+        double out = part.waterM3s();
+        for (int i = 0; i < 100_000 && part.killM3() > 0; i++) {
+            part.step(60, true, 0, SEP);
+            assertThat(part.oilM3s()).isZero();
+            out += part.waterM3s() * 60;
+        }
+        assertThat(part.killM3()).isZero();
+        assertThat(swabbed + out).isCloseTo(full, within(1e-6));
+        part.step(60, true, 0, SEP);
+        assertThat(part.mode()).isEqualTo(ProductionWell.Mode.FLOWING);
+        assertThat(part.oilM3s()).isPositive();
     }
 
     /** Газлифт выносит раствор: газ 0,3 нм³/с оттесняет раствор до клапана на 600 м, 200 нм³ газа на 1 м³ раствора. */
@@ -162,6 +217,13 @@ class ProductionWellTest {
         assertThat(w.wellheadPa()).isZero();
         assertThat(w.workoverAllowed()).isFalse();
         assertThat(w.abandon()).isFalse();
+        // перевод под закачку фонтан не прекращает
+        assertThat(w.inject(1, true, 5e6, 1010, 2, 10)).isZero();
+        assertThat(w.mode()).isEqualTo(ProductionWell.Mode.BLOWOUT);
+        assertThat(w.inject(1, false, 5e6, 1010, 2, 10)).isZero();
+        assertThat(w.mode()).isEqualTo(ProductionWell.Mode.BLOWOUT);
+        w.step(1, false, 0, SEP);
+        assertThat(w.mode()).isEqualTo(ProductionWell.Mode.BLOWOUT);
         w.pumpKill(CACL2, w.boreVolumeM3());
         w.step(1, false, 0, SEP);
         assertThat(w.mode()).isEqualTo(ProductionWell.Mode.KILLED);

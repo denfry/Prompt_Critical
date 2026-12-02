@@ -34,8 +34,9 @@ import dev.denfry.promptcritical.sim.drilling.Trap;
  * <p><b>Автомат состояний</b> (09 §9.6.8): глушение {@link #pumpKill} заполняет ствол (НКТ изнутри и затрубье до
  * середины перфорации) раствором; когда его столб ρ_гл·g·h не меньше пластового давления, скважина {@code KILLED} —
  * притока нет, и только тогда разрешён подъём НКТ и штанг ({@link #workoverAllowed}). Освоение: качалка или газлифт
- * выносят раствор, свабирование ({@link #swab}) снимает его рейсами; как только столб легче пласта, остаток раствора
- * выходит с первым притоком [допущение]. Сорванная арматура на скважине с давлением на устье — открытый фонтан
+ * выносят раствор, свабирование ({@link #swab}) снимает его рейсами. Раствор выходит первым, водой, раньше нефти; сама
+ * скважина начинает фонтан, только когда весь статический столб — раствор и пластовая жидкость над ним — легче пласта
+ * за вычетом давления сепаратора. Сорванная арматура на скважине с давлением на устье — открытый фонтан
  * {@code BLOWOUT} ({@link #loseWellhead}): поток через колонну без штуцера, выход — только глушением (стек — §9.5.9).
  * Ликвидация ({@link #abandon}) — цементный мост на 20 м выше перфорации; {@code ABANDONED} конечное.
  */
@@ -91,8 +92,8 @@ public final class ProductionWell {
     /** Открытый фонтан без арматуры: «штуцер» — вся колонна 130,6 мм, в 1/64″. */
     static final double OPEN_HOLE_CHOKE64 = CASING_ID_M / 0.0254 * 64;
 
-    /** Раствор глушения в стволе: объём, м³, и плотность, кг/м³; вынесенный с притоком остаток, м³. */
-    private double killM3, killKgM3, returnedKillM3;
+    /** Раствор глушения в стволе: объём, м³, и плотность, кг/м³. */
+    private double killM3, killKgM3;
 
     public ProductionWell(ProducingReservoir reservoir) {
         this.reservoir = reservoir;
@@ -134,7 +135,7 @@ public final class ProductionWell {
             return;
         }
         if (killHolds(ipr)) {
-            killed(dt, open, spm, ipr, separatorPa);
+            unload(dt, open, spm, ipr, wc, gor, depth, separatorPa, true);
             return;
         }
         if (mode == Mode.BLOWOUT) {
@@ -149,9 +150,9 @@ public final class ProductionWell {
             return;
         }
         if (killM3 > 0) {
-            // столб легче пласта: приток выносит остаток раствора [допущение — сразу, с первым притоком]
-            returnedKillM3 += killM3;
-            killM3 = killKgM3 = 0;
+            // столб раствора уже легче пласта, но раствор ещё в стволе: он выходит первым
+            unload(dt, true, spm, ipr, wc, gor, depth, separatorPa, false);
+            return;
         }
         if (spm <= 0 && injStdM3s > 0 && !valves.isEmpty() && gasLift(ipr, wc, gor, depth, separatorPa)) {
             waterM3s = oilM3s * wc / (1 - wc);
@@ -226,6 +227,8 @@ public final class ProductionWell {
      * воды на устье, м³. Возвращает закачанный объём, м³.
      */
     public double inject(double dt, boolean open, double wellheadPa, double waterKgM3, double tssMgL, double availableM3) {
+        // открытый фонтан закачкой не прекращают: выход из него — только глушение или превентор (09 §9.6.8)
+        if (mode == Mode.BLOWOUT) return 0;
         card = null;
         oilM3s = waterM3s = gasStdM3s = 0;
         injM3s = 0;
@@ -341,19 +344,20 @@ public final class ProductionWell {
         return v;
     }
 
-    /** Рейс сваба на заглушенной скважине: выносит столб в НКТ над свабом. Возвращает поднятый раствор, м³. */
+    /**
+     * Сваб идёт в ствол с раствором, где нет потока: на заглушенной скважине и на заглохшей, у которой столб раствора уже
+     * не держит пласт, но вместе с жидкостью над ним ещё тяжелее пласта за вычетом давления сепаратора.
+     */
+    public boolean swabbable() {
+        return killM3 > 0 && (mode == Mode.KILLED || mode == Mode.DEAD);
+    }
+
+    /** Рейс сваба: выносит столб в НКТ над свабом. Возвращает поднятый раствор, м³. */
     public double swab() {
-        if (mode != Mode.KILLED) return 0;
+        if (!swabbable()) return 0;
         double v = Math.min(killM3, Math.PI / 4 * Tubing.DIAMETER_M * Tubing.DIAMETER_M * SWAB_SUBMERGENCE_M);
         killM3 -= v;
         if (killM3 <= 1e-9) killM3 = killKgM3 = 0;
-        return v;
-    }
-
-    /** Раствор, вынесенный притоком с прошлого вызова, м³ (идёт в сепаратор как вода). */
-    public double takeReturnedKillM3() {
-        double v = returnedKillM3;
-        returnedKillM3 = 0;
         return v;
     }
 
@@ -364,10 +368,11 @@ public final class ProductionWell {
 
     /**
      * Потеря герметичности устья (сорвана фонтанная арматура): открытый фонтан, если скважина фонтанирует или на
-     * закрытом устье есть давление; заглушенная или заглохшая скважина не фонтанирует (09 §9.6.8).
+     * закрытом устье есть давление; заглушенная или заглохшая скважина не фонтанирует (09 §9.6.8: из {@code DEAD}
+     * перехода в {@code BLOWOUT} нет — даже если её держит только противодавление сепаратора).
      */
     public boolean loseWellhead() {
-        if (mode == Mode.ABANDONED || mode == Mode.BLOWOUT || mode == Mode.INJECTING) return false;
+        if (mode == Mode.ABANDONED || mode == Mode.BLOWOUT || mode == Mode.INJECTING || mode == Mode.DEAD) return false;
         Inflow ipr = reservoir.inflow();
         if (killHolds(ipr) || mode != Mode.FLOWING && shutInWellheadPa(ipr) <= 0) return false;
         mode = Mode.BLOWOUT;
@@ -392,15 +397,22 @@ public final class ProductionWell {
     }
 
     /**
-     * Заглушенная скважина: притока нет, забой держит столб раствора. Включённая качалка или газлифт выносят раствор
-     * (09 §9.6.8: «соотв.»), без них — {@code KILLED}.
+     * Раствор глушения в стволе. Пока его столб держит пласт ({@code holds}), притока нет: включённая качалка или
+     * газлифт выносят раствор (09 §9.6.8: «соотв.»), без них — {@code KILLED}. Когда столб раствора уже легче пласта,
+     * остаток всё равно выходит первым, водой, раньше любой нефти: качалка — подачей насоса, газлифт — по
+     * {@link #UNLOAD_GLR}, а без них приток вытесняет раствор, только если весь статический столб (раствор и пластовая
+     * жидкость над ним) на открытом устье легче пласта. Дебит вытеснения — по IPR при этом столбе, не больше, чем через
+     * штуцер без раствора; иначе {@code DEAD} — нужны ещё рейсы сваба, качалка или газ. Пластовая жидкость, занявшая
+     * место раствора, в стволе и остаётся, отбор из залежи не считается — как и при задавке [допущение: объём ствола,
+     * ~11 м³, мал против залежи].
      */
-    private void killed(double dt, boolean open, double spm, Inflow ipr, double separatorPa) {
+    private void unload(double dt, boolean open, double spm, Inflow ipr, double wc, double gor, double depth, double separatorPa,
+            boolean holds) {
         oilM3s = waterM3s = gasStdM3s = 0;
         wellheadPa = 0;
-        pwfPa = Math.max(ipr.reservoirPa(), killHeadPa());
+        pwfPa = holds ? Math.max(ipr.reservoirPa(), killHeadPa()) : Math.min(ipr.reservoirPa(), separatorPa + staticColumnPa(ipr));
         lift = GasLift.Point.NONE;
-        double depth = reservoir.datumM(), top = depth - killColumnM(), lifted = 0;
+        double top = depth - killColumnM(), lifted = 0;
         if (open && spm > 0) {
             mode = Mode.PUMPING;
             // насос откачивает раствор из затрубья: на приёме — столб раствора над ним
@@ -418,11 +430,22 @@ public final class ProductionWell {
             mode = Mode.GAS_LIFT;
             lifted = injStdM3s / UNLOAD_GLR * dt;
             gasStdM3s = injStdM3s;
+        } else if (!holds) {
+            // приток снизу вытесняет раствор наверх: забой — статический столб плюс давление сепаратора
+            double q = ipr.rateM3s(separatorPa + staticColumnPa(ipr));
+            if (q > 0) q = Math.min(q, Tubing.flowingRateM3s(ipr, gor, wc, depth, choke64, separatorPa));
+            mode = q > 0 ? Mode.FLOWING : Mode.DEAD;
+            if (q > 0) {
+                pwfPa = ipr.pwfAtPa(q);
+                wellheadPa = separatorPa;
+                lifted = q / (1 - wc) * dt;
+            }
         } else {
             mode = Mode.KILLED;
         }
         lifted = Math.min(Math.max(0, lifted), killM3);
         killM3 -= lifted;
+        if (killM3 <= 0) killM3 = killKgM3 = 0;
         if (dt > 0) waterM3s = lifted / dt;
     }
 

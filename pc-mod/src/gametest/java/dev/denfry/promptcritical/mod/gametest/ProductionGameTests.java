@@ -240,7 +240,7 @@ public final class ProductionGameTests {
     /**
      * 09 §9.6.8: подъём штанг — только на заглушенной скважине. С оборванными штангами насосная штанга не принимается,
      * пока рассол из бака устья не заполнит ствол и столб не перевесит пласт; потом ремонт идёт, а рейс сваба
-     * поднимает 0,6 м³ раствора.
+     * поднимает 0,6 м³ раствора и полчаса занимает скважину.
      */
     @GameTest(template = LARGE, timeoutTicks = 900)
     public static void workoverRequiresKill(GameTestHelper h) {
@@ -264,9 +264,10 @@ public final class ProductionGameTests {
                     h.assertTrue(w.killing(), "kill pump running");
                 })
                 .thenWaitUntil(() -> {
+                    // KILLED наступает, когда столб перевесил пласт (~620 м из 910), а агрегат доливает ствол до конца
                     WellheadBlockEntity w = h.getBlockEntity(WELL);
-                    h.assertTrue(w.well().mode() == ProductionWell.Mode.KILLED, "killed: " + w.well().mode() + ", "
-                            + w.well().killM3() + " of " + w.well().boreVolumeM3() + " m3");
+                    h.assertTrue(w.well().mode() == ProductionWell.Mode.KILLED && !w.killing(), "killed and topped up: "
+                            + w.well().mode() + ", " + w.well().killM3() + " of " + w.well().boreVolumeM3() + " m3");
                 })
                 .thenExecute(() -> {
                     WellheadBlockEntity w = h.getBlockEntity(WELL);
@@ -277,17 +278,21 @@ public final class ProductionGameTests {
                     double before = w.well().killM3();
                     w.onPanelButton(p, ProductionPanels.WB_KILL);
                     h.assertTrue(Math.abs(before - w.well().killM3() - 0.604) < 0.001, "swab run lifts 0.6 m3");
+                    double after = w.well().killM3();
+                    w.onPanelButton(p, ProductionPanels.WB_KILL);
+                    h.assertTrue(w.well().killM3() == after, "next run waits for the swab to come out");
                 })
                 .thenSucceed();
     }
 
     /**
-     * 09 §9.6.8: снятая с фонтанирующей скважины арматура — открытый фонтан; рассол через колонную головку глушит его,
-     * заглушенную скважину ликвидируют цементом.
+     * 09 §9.6.8: снятая с фонтанирующей скважины арматура — открытый фонтан; поставленная обратно арматура и перевод под
+     * закачку его не прекращают, рассол через колонную головку глушит его, заглушенную скважину ликвидируют цементом.
      */
     @GameTest(template = LARGE, timeoutTicks = 1200)
     public static void treeOffALiveWellBlowsOutUntilKilled(GameTestHelper h) {
         FakePlayer p = new FakePlayer(h.getLevel(), new GameProfile(UUID.randomUUID(), "pc_blowout"));
+        double[] sepOil = new double[1];
         h.startSequence()
                 .thenExecute(() -> completeWell(h, oilTrap(h, 11_000), p))
                 .thenWaitUntil(() -> h.assertTrue(((WellheadBlockEntity) h.getBlockEntity(WELL)).well().mode() == ProductionWell.Mode.FLOWING,
@@ -296,6 +301,24 @@ public final class ProductionGameTests {
                 .thenWaitUntil(() -> {
                     WellheadBlockEntity w = h.getBlockEntity(WELL);
                     h.assertTrue(w.well().mode() == ProductionWell.Mode.BLOWOUT && w.well().oilM3s() > 0, "blowout: " + w.well().mode());
+                })
+                .thenExecute(() -> {
+                    // арматуру ставят обратно: потоку всё равно некуда идти, сепаратор ничего не получает
+                    var facing = BlockStateProperties.HORIZONTAL_FACING;
+                    h.setBlock(WELL.above(), PcBlocks.CHRISTMAS_TREE.get().defaultBlockState().setValue(facing, Direction.NORTH));
+                    sepOil[0] = ((SeparatorBlockEntity) h.getBlockEntity(SEPARATOR)).oil().amount();
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    w.onPanelButton(p, ProductionPanels.WB_INJECT);
+                    h.assertFalse(w.injector(), "a blowout is not put on injection");
+                })
+                .thenIdle(25)
+                .thenExecute(() -> {
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    h.assertTrue(w.well().mode() == ProductionWell.Mode.BLOWOUT && w.well().oilM3s() > 0, "still blowing out: " + w.well().mode());
+                    h.assertFalse(w.open(), "tree back on a blowout stays closed");
+                    h.assertFalse(h.getBlockState(WELL.above()).getValue(BlockStateProperties.OPEN), "tree shows closed");
+                    double oil = ((SeparatorBlockEntity) h.getBlockEntity(SEPARATOR)).oil().amount();
+                    h.assertTrue(oil == sepOil[0], "separator gets nothing from a blowout: " + sepOil[0] + " -> " + oil);
                 })
                 .thenExecute(() -> {
                     WellheadBlockEntity w = h.getBlockEntity(WELL);
