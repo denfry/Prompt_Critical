@@ -32,6 +32,9 @@ public class PlantLoudspeakerBlockEntity extends DeviceBlockEntity implements Fo
 
     private int zone = 1, ticks, activePriority = Integer.MAX_VALUE;
     private long activeUntil;
+    /** Канал сообщения в эфире; {@code null} — рупор ещё не звучал. */
+    @Nullable
+    private PaChannel activeChannel;
     private boolean powered = true;
     @Nullable
     private UUID team;
@@ -86,10 +89,24 @@ public class PlantLoudspeakerBlockEntity extends DeviceBlockEntity implements Fo
         return now < activeUntil && activePriority < priority;
     }
 
-    void play(int priority, long until) {
+    void play(PaChannel channel, long until) {
         long now = level == null ? 0 : level.getGameTime();
-        if (now >= activeUntil || priority <= activePriority) activePriority = priority;
+        if (now >= activeUntil || channel.priority <= activePriority) {
+            activePriority = channel.priority;
+            activeChannel = channel;
+        }
         activeUntil = Math.max(activeUntil, until);
+    }
+
+    /** Канал, который рупор передаёт в момент {@code now}; {@code null} — эфир свободен. */
+    @Nullable
+    PaChannel onAir(long now) {
+        return now < activeUntil ? activeChannel : null;
+    }
+
+    /** Время мира, до которого звучит текущее сообщение. */
+    long activeUntil() {
+        return activeUntil;
     }
 
     // ------------------------------------------------------------------ щит
