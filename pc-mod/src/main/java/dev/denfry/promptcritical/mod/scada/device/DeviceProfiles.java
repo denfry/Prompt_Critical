@@ -375,6 +375,7 @@ public final class DeviceProfiles {
             m.put("perfBottom", r.perfTopM() + r.perforatedM());
             m.put("pumpDepth", well.pumpDepthM());
             m.put("tubingId", dev.denfry.promptcritical.sim.production.Tubing.DIAMETER_M);
+            m.put("casingId", dev.denfry.promptcritical.sim.production.ProductionWell.CASING_ID_M);
         }
         List<Map<String, Object>> vs = new ArrayList<>();
         for (var v : w.gasLiftValves()) {
@@ -399,13 +400,32 @@ public final class DeviceProfiles {
         return m;
     }
 
-    /** События скважины 09 §9.13.1: {@code pc_well_fluid_level} после замера эхолотом и {@code pc_well_rod_part}. */
+    /** Стадия скважины для Lua по 09 §9.6.8: насосная — {@code ROD_PUMP}; {@code null} — скважина не перфорирована. */
+    static String wellStage(dev.denfry.promptcritical.mod.production.WellheadBlockEntity w) {
+        if (w.well() == null) return null;
+        var mode = w.well().mode();
+        return mode == dev.denfry.promptcritical.sim.production.ProductionWell.Mode.PUMPING ? "ROD_PUMP" : mode.name();
+    }
+
+    /**
+     * События скважины 09 §9.13.1: {@code pc_well_state {stage, prev}} при смене стадии (§9.6.8),
+     * {@code pc_well_fluid_level} после замера эхолотом и {@code pc_well_rod_part}.
+     */
     static final class WellEvents implements DeviceProfile.Probe {
         private int echoes = -1, parts = -1;
+        private String stage;
 
         @Override
         public void tick(BlockEntity be, DeviceRuntime.Snapshot s, DeviceProfile.Emitter out) {
             var w = (dev.denfry.promptcritical.mod.production.WellheadBlockEntity) be;
+            String now = wellStage(w);
+            if (stage != null && now != null && !now.equals(stage)) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("stage", now);
+                m.put("prev", stage);
+                out.emit("pc_well_state", m);
+            }
+            if (now != null) stage = now;
             if (echoes >= 0 && w.echoCount() != echoes) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("level", w.echoLevelM());

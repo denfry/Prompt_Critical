@@ -36,8 +36,8 @@ public final class ProductionText {
 
     static {
         // ШГН 09 §9.6.5
-        put("rod_part", "Sucker rods parted at %s m: the load fell to the rods above. Fish them and replace the rod (sucker rod on the wellhead)",
-                "Обрыв штанг на %s м: нагрузка упала до веса штанг выше обрыва. Ловильные работы и замена штанги (штанга на устье)");
+        put("rod_part", "Sucker rods parted at %s m: the load fell to the rods above. Kill the well, then fish them and replace the rod (sucker rod on the wellhead)",
+                "Обрыв штанг на %s м: нагрузка упала до веса штанг выше обрыва. Заглушите скважину, затем ловильные работы и замена штанги (штанга на устье)");
         put("rods_fixed", "Rod string fished and repaired", "Колонна штанг извлечена и отремонтирована");
         put("pump_replaced", "Downhole pump replaced: new valves", "Глубинный насос заменён: новые клапаны");
         put("gearbox_fixed", "Gearbox repaired: new gears", "Редуктор отремонтирован: новые шестерни");
@@ -54,6 +54,38 @@ public final class ProductionText {
         put("mode.injecting", "water injection", "нагнетательная (ППД)");
         put("injector_on", "Injector: water from the pipes goes into the pay at %s MPa on the head", "Нагнетательная: вода из труб уходит в пласт при %s МПа на устье");
         put("injector_off", "Back to production", "Снова добывающая");
+    }
+
+    static {
+        // автомат состояний скважины 09 §9.6.8: глушение, освоение, открытый фонтан, ликвидация
+        put("mode.killed", "killed: workover allowed", "заглушена: ремонт разрешён");
+        put("mode.abandoned", "abandoned", "ликвидирована");
+        put("mode.blowout", "BLOWOUT", "открытый фонтан");
+        put("kill_first", "The well is not killed: pump kill fluid before pulling the string",
+                "Скважина не заглушена: перед подъёмом колонны закачайте раствор глушения");
+        put("kill_no_fluid", "Pipe kill fluid into the wellhead first: %s m³ fills the bore, at least %s kg/m³ (brine, produced or injection water)",
+                "Сначала подайте в устье трубами раствор глушения: %s м³ на ствол, не легче %s кг/м³ (рассол, пластовая вода или вода для ППД)");
+        put("kill_too_light", "The fluid in the tank, %s kg/m³, is too light: the pay needs at least %s kg/m³ against %s MPa",
+                "Раствор в баке, %s кг/м³, слишком лёгкий: пласту нужно не меньше %s кг/м³ против %s МПа");
+        put("kill_started", "Killing: %s m³ of %s kg/m³ fluid go into the bore at %s l/s, the well stays shut in meanwhile",
+                "Глушение: %s м³ раствора %s кг/м³ идут в ствол по %s л/с, скважина пока закрыта");
+        put("kill_stopped", "Kill pump stopped: %s of %s m³ in the bore", "Агрегат остановлен: в стволе %s из %s м³ раствора");
+        put("kill_injector", "An injector is not killed from here: turn it back to production first",
+                "Нагнетательную так не глушат: сначала переведите её в добывающие");
+        put("well_killed", "Well killed: %s m³ of %s kg/m³ hold %s MPa against the pay's %s MPa. Workover allowed",
+                "Скважина заглушена: %s м³ раствора %s кг/м³ дают %s МПа против пластовых %s МПа. Ремонт разрешён");
+        put("kill_failed", "The bore is full, but the column gives only %s MPa against the pay's %s MPa: kill fluid of %s kg/m³ is needed",
+                "Ствол полон, но столб даёт лишь %s МПа против пластовых %s МПа: нужен раствор %s кг/м³");
+        put("swabbed", "Swab run: %s m³ lifted; the column is %s m, %s MPa against the pay's %s MPa",
+                "Рейс сваба: поднято %s м³; столб %s м, %s МПа против пластовых %s МПа");
+        put("blowout", "BLOWOUT: the Christmas tree came off a live well and oil flows uncontrolled. Kill it through the wellhead",
+                "ОТКРЫТЫЙ ФОНТАН: с живой скважины сорвана арматура, нефть идёт неуправляемо. Глушите через колонную головку");
+        put("needs_cement", "Abandonment needs %s bags of Portland cement: a plug over %s m of casing",
+                "Для ликвидации нужно %s мешков портландцемента: мост на %s м колонны");
+        put("abandon_live", "Only a shut-in, dead or killed well can be plugged: close the master valve or kill it first",
+                "Цементировать можно только закрытую, заглохшую или заглушенную скважину: закройте задвижку или заглушите её");
+        put("abandoned", "Well abandoned: %s bags of cement set a plug up to %s m and the casing is capped",
+                "Скважина ликвидирована: %s мешков цемента — мост до %s м, колонна заглушена");
     }
 
     private ProductionText() {

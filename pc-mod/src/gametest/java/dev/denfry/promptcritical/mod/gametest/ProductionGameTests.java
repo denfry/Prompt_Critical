@@ -238,6 +238,94 @@ public final class ProductionGameTests {
     }
 
     /**
+     * 09 §9.6.8: подъём штанг — только на заглушенной скважине. С оборванными штангами насосная штанга не принимается,
+     * пока рассол из бака устья не заполнит ствол и столб не перевесит пласт; потом ремонт идёт, а рейс сваба
+     * поднимает 0,6 м³ раствора.
+     */
+    @GameTest(template = LARGE, timeoutTicks = 900)
+    public static void workoverRequiresKill(GameTestHelper h) {
+        FakePlayer p = new FakePlayer(h.getLevel(), new GameProfile(UUID.randomUUID(), "pc_workover"));
+        h.startSequence()
+                .thenExecute(() -> completeWell(h, oilTrap(h, 8_000), p))
+                .thenWaitUntil(() -> h.assertTrue(((WellheadBlockEntity) h.getBlockEntity(WELL)).well().mode() == ProductionWell.Mode.DEAD,
+                        "dead well"))
+                .thenExecute(() -> {
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    // обрыв штанг на 300 м
+                    w.well().restorePumpState(new double[] {Double.NaN, 0, 300, 0});
+                    w.useItem(p, InteractionHand.MAIN_HAND, new ItemStack(PcItems.SUCKER_ROD.get()));
+                    h.assertTrue(w.well().rodPartDepthM() == 300, "rods are not pulled from a live well");
+                    w.onPanelButton(p, ProductionPanels.WB_KILL);
+                    h.assertFalse(w.killing(), "no kill without fluid in the tank");
+                    w.fluids(Direction.UP).fill(new FluidStack(PcFluids.BRINE.source.get(), WellheadBlockEntity.WATER_MB),
+                            IFluidHandler.FluidAction.EXECUTE);
+                    h.assertTrue(w.well().killDensityNeededKgM3() < 1200, "brine outweighs the pay: " + w.well().killDensityNeededKgM3());
+                    w.onPanelButton(p, ProductionPanels.WB_KILL);
+                    h.assertTrue(w.killing(), "kill pump running");
+                })
+                .thenWaitUntil(() -> {
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    h.assertTrue(w.well().mode() == ProductionWell.Mode.KILLED, "killed: " + w.well().mode() + ", "
+                            + w.well().killM3() + " of " + w.well().boreVolumeM3() + " m3");
+                })
+                .thenExecute(() -> {
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    h.assertFalse(w.killing(), "pump stops with the bore full");
+                    h.assertTrue(w.waterTank().getFluidAmount() < WellheadBlockEntity.WATER_MB - 10_000, "brine went down the hole");
+                    w.useItem(p, InteractionHand.MAIN_HAND, new ItemStack(PcItems.SUCKER_ROD.get()));
+                    h.assertTrue(Double.isNaN(w.well().rodPartDepthM()), "rods fished on the killed well");
+                    double before = w.well().killM3();
+                    w.onPanelButton(p, ProductionPanels.WB_KILL);
+                    h.assertTrue(Math.abs(before - w.well().killM3() - 0.604) < 0.001, "swab run lifts 0.6 m3");
+                })
+                .thenSucceed();
+    }
+
+    /**
+     * 09 §9.6.8: снятая с фонтанирующей скважины арматура — открытый фонтан; рассол через колонную головку глушит его,
+     * заглушенную скважину ликвидируют цементом.
+     */
+    @GameTest(template = LARGE, timeoutTicks = 1200)
+    public static void treeOffALiveWellBlowsOutUntilKilled(GameTestHelper h) {
+        FakePlayer p = new FakePlayer(h.getLevel(), new GameProfile(UUID.randomUUID(), "pc_blowout"));
+        h.startSequence()
+                .thenExecute(() -> completeWell(h, oilTrap(h, 11_000), p))
+                .thenWaitUntil(() -> h.assertTrue(((WellheadBlockEntity) h.getBlockEntity(WELL)).well().mode() == ProductionWell.Mode.FLOWING,
+                        "flowing"))
+                .thenExecute(() -> h.setBlock(WELL.above(), net.minecraft.world.level.block.Blocks.AIR))
+                .thenWaitUntil(() -> {
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    h.assertTrue(w.well().mode() == ProductionWell.Mode.BLOWOUT && w.well().oilM3s() > 0, "blowout: " + w.well().mode());
+                })
+                .thenExecute(() -> {
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    w.useItem(p, InteractionHand.MAIN_HAND, new ItemStack(PcItems.PORTLAND_CEMENT.get(), 64));
+                    h.assertTrue(w.well().mode() == ProductionWell.Mode.BLOWOUT, "no cement on a flowing well");
+                    w.fluids(Direction.UP).fill(new FluidStack(PcFluids.BRINE.source.get(), WellheadBlockEntity.WATER_MB),
+                            IFluidHandler.FluidAction.EXECUTE);
+                    h.assertTrue(w.well().killDensityNeededKgM3() < 1200, "brine outweighs the pay: " + w.well().killDensityNeededKgM3());
+                    w.onPanelButton(p, ProductionPanels.WB_KILL);
+                    h.assertTrue(w.killing(), "kill pump running");
+                })
+                .thenWaitUntil(() -> h.assertTrue(((WellheadBlockEntity) h.getBlockEntity(WELL)).well().mode() == ProductionWell.Mode.KILLED,
+                        "blowout killed"))
+                .thenExecute(() -> {
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    ItemStack cement = new ItemStack(PcItems.PORTLAND_CEMENT.get(), 64);
+                    w.useItem(p, InteractionHand.MAIN_HAND, cement);
+                    h.assertTrue(w.well().mode() == ProductionWell.Mode.ABANDONED, "abandoned");
+                    int bags = (int) Math.ceil(w.well().abandonCementKg() / WellheadBlockEntity.CEMENT_BAG_KG);
+                    h.assertTrue(cement.getCount() == 64 - bags, "cement used: " + (64 - cement.getCount()) + " of " + bags);
+                })
+                .thenIdle(5)
+                .thenExecute(() -> {
+                    WellheadBlockEntity w = h.getBlockEntity(WELL);
+                    h.assertTrue(w.well().mode() == ProductionWell.Mode.ABANDONED && w.well().oilM3s() == 0, "stays abandoned");
+                })
+                .thenSucceed();
+    }
+
+    /**
      * 09 §9.4.6: две скважины на одной ловушке тянут из одного «бака»; вторую переводят под закачку воды — давление
      * залежи растёт для обеих, закачка видна в компенсации отбора.
      */

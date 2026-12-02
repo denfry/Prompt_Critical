@@ -19,11 +19,13 @@ public final class ProductionPanels {
             W_LEVEL_M = W_CB_KN10 + 3, W_ECHO_MS = W_CB_KN10 + 4, W_LEAK_PCT = W_CB_KN10 + 5, W_GAS_PCT = W_CB_KN10 + 6,
             W_GL_INJ_X100 = W_CB_KN10 + 7, W_GL_DEPTH_M = W_CB_KN10 + 8, W_GL_CSG_X100 = W_CB_KN10 + 9, W_GL_VALVES = W_CB_KN10 + 10,
             W_INJ_SET_X10 = W_CB_KN10 + 11, W_INJ_M3D10 = W_CB_KN10 + 12, W_VRR_X100 = W_CB_KN10 + 13, W_SKIN_X10 = W_CB_KN10 + 14,
-            W_WATER_PERMIL = W_CB_KN10 + 15, W_CHANNELS = W_CB_KN10 + 16;
+            W_WATER_PERMIL = W_CB_KN10 + 15, W_KILL_M3X10 = W_CB_KN10 + 16, W_BORE_M3X10 = W_CB_KN10 + 17, W_KILL_KGM3 = W_CB_KN10 + 18,
+            W_KILL_HEAD_X100 = W_CB_KN10 + 19, W_KILL_NEED_KGM3 = W_CB_KN10 + 20, W_CHANNELS = W_CB_KN10 + 21;
     public static final int WF_OPEN = 0, WF_PUMPING = 1, WF_TREE = 2, WF_SEPARATOR = 3, WF_ROD_PART = 4, WF_GEARBOX = 5,
-            WF_GAS_LIFT = 6, WF_GL_STUCK = 7, WF_INJECTOR = 8, WF_FRACTURING = 9;
+            WF_GAS_LIFT = 6, WF_GL_STUCK = 7, WF_INJECTOR = 8, WF_FRACTURING = 9, WF_KILLED = 10, WF_BLOWOUT = 11, WF_ABANDONED = 12,
+            WF_KILLING = 13;
     public static final int WB_CHOKE_DOWN = 0, WB_CHOKE_UP = 1, WB_VALVE = 2, WB_CB_DOWN = 3, WB_CB_UP = 4, WB_ECHO = 5,
-            WB_GL_DOWN = 6, WB_GL_UP = 7, WB_INJECT = 8, WB_INJ_DOWN = 9, WB_INJ_UP = 10;
+            WB_GL_DOWN = 6, WB_GL_UP = 7, WB_INJECT = 8, WB_INJ_DOWN = 9, WB_INJ_UP = 10, WB_KILL = 11;
     // сепаратор
     public static final int S_OIL_PERMIL = 0, S_WATER_PERMIL = 1, S_GAS_PERMIL = 2, S_BSW_X100 = 3, S_RET_S = 4, S_FLARE_M3H = 5,
             S_FLAGS = 6, S_CHANNELS = 7;
@@ -85,6 +87,16 @@ public final class ProductionPanels {
             FRACTURING = PanelText.tr("prod.fracturing", "Fracturing", "ГРП"),
             INJ = PanelText.tr("prod.inj", "Injection %s MPa on the head · %s m³/d · VRR %s · skin %s · water tank %s %%",
                     "Закачка %s МПа на устье · %s м³/сут · компенсация %s · скин %s · бак воды %s %%"),
+            KILL = PanelText.tr("prod.kill", "Kill/swab", "Глуш/сваб"),
+            KILL_TIP = PanelText.tr("prod.kill_tip",
+                    "Start or stop the pump unit that fills the bore with kill fluid from the wellhead tank, 10 l/s; on a killed well, one swab run lifts 0.6 m³",
+                    "Пустить или остановить агрегат: раствор глушения из бака устья в ствол, 10 л/с; на заглушенной скважине — рейс сваба, 0,6 м³"),
+            KILLED = PanelText.tr("prod.killed", "Killed", "Заглуш."),
+            KILLING = PanelText.tr("prod.killing", "Kill pump", "Агрегат"),
+            BLOWOUT = PanelText.tr("prod.blowout", "Blowout", "Фонтан"),
+            ABANDONED = PanelText.tr("prod.abandoned", "Abandoned", "Ликвид."),
+            KILL_LINE = PanelText.tr("prod.kill_line", "Kill fluid %s of %s m³ · %s kg/m³ · column %s MPa · pay needs %s kg/m³ · tank %s %%",
+                    "Раствор %s из %s м³ · %s кг/м³ · столб %s МПа · пласту нужно %s кг/м³ · бак %s %%"),
             LEVEL = PanelText.tr("prod.level", "Echo %s s: fluid level %s m", "Эхо %s с: уровень жидкости %s м"),
             WELL = PanelText.tr("prod.well", "Choke %s/64″ · water cut %s %% · GOR %s m³/m³",
                     "Штуцер %s/64″ · обводнённость %s %% · газовый фактор %s м³/м³"),
@@ -148,6 +160,12 @@ public final class ProductionPanels {
             .lamp(296, 24, W_FLAGS, WF_INJECTOR, LampColor.AMBER, INJECTOR.get())
             .lamp(296, 40, W_FLAGS, WF_FRACTURING, LampColor.RED, FRACTURING.get())
             .lamp(236, 88, W_FLAGS, WF_GAS_LIFT, LampColor.GREEN, GL_LAMP.get())
+            // автомат состояний 09 §9.6.8: глушение, фонтан, ликвидация
+            .button(302, 154, 46, WB_KILL, KILL.get(), KILL_TIP.get())
+            .lamp(164, 68, W_FLAGS, WF_KILLING, LampColor.AMBER, KILLING.get())
+            .lamp(296, 56, W_FLAGS, WF_KILLED, LampColor.GREEN, KILLED.get())
+            .lamp(296, 72, W_FLAGS, WF_BLOWOUT, LampColor.RED, BLOWOUT.get())
+            .lamp(296, 88, W_FLAGS, WF_ABANDONED, LampColor.WHITE, ABANDONED.get())
 
             .readout(8, 172, 336, v -> WELL.get(v.raw(W_CHOKE), v.num(W_WC_PERMIL, 10, 0), v.raw(W_GOR)), null)
             .readout(8, 185, 336, v -> PUMP.get(v.num(W_CB_KN10, 10, 1), v.num(W_TORQUE_KNM10, 10, 1), v.raw(W_GOODMAN_PCT),
@@ -155,8 +173,12 @@ public final class ProductionPanels {
             .readout(8, 198, 336, v -> LEVEL.get(PanelText.num(v.raw(W_ECHO_MS) / 1000.0, 2), v.raw(W_LEVEL_M)), null)
             .readout(8, 211, 336, v -> GL.get(PanelText.num(v.raw(W_GL_INJ_X100) / 100.0, 2), v.raw(W_GL_VALVES), v.raw(W_GL_DEPTH_M),
                     v.num(W_GL_CSG_X100, 100, 2)), null)
-            .readout(8, 224, 336, v -> INJ.get(v.num(W_INJ_SET_X10, 10, 1), v.num(W_INJ_M3D10, 10, 1), v.num(W_VRR_X100, 100, 2),
-                    v.num(W_SKIN_X10, 10, 1), v.num(W_WATER_PERMIL, 10, 0)), null)
+            // нижняя строка: закачка и компенсация, а пока добывающую глушат или в стволе раствор — раствор глушения
+            .readout(8, 224, 336, v -> v.bit(W_FLAGS, WF_INJECTOR) || !v.bit(W_FLAGS, WF_KILLING) && v.raw(W_KILL_M3X10) == 0
+                    ? INJ.get(v.num(W_INJ_SET_X10, 10, 1), v.num(W_INJ_M3D10, 10, 1), v.num(W_VRR_X100, 100, 2), v.num(W_SKIN_X10, 10, 1),
+                            v.num(W_WATER_PERMIL, 10, 0))
+                    : KILL_LINE.get(v.num(W_KILL_M3X10, 10, 1), v.num(W_BORE_M3X10, 10, 1), v.raw(W_KILL_KGM3), v.num(W_KILL_HEAD_X100, 100, 2),
+                            v.raw(W_KILL_NEED_KGM3), v.num(W_WATER_PERMIL, 10, 0)), null)
             .noInventory().build();
 
     public static final PanelLayout SEPARATOR_PANEL = PanelLayout.builder("three_phase_separator", 240, 120, S_CHANNELS)

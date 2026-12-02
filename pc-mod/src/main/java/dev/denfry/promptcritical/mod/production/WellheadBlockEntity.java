@@ -78,9 +78,19 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
     private boolean injector;
     private double injSetPa = INJ_DEFAULT_PA;
     private double pendingSkin = Double.NaN;
+    /** Глушение 09 §9.6.8: агрегат качает раствор из бака в ствол; сохранённое состояние ствола до восстановления. */
+    private boolean killing;
+    @Nullable
+    private double[] pendingWellState;
+    /**
+     * Бак устья: вода для закачки (ППД) или раствор глушения — рассол NaCl 1200 кг/м³, пластовая вода 1030 кг/м³, вода
+     * для ППД 1010 кг/м³ (09 §9.6.8). Насосный агрегат качает его в ствол со скоростью
+     * {@link ProductionWell#KILL_RATE_M3S}.
+     */
     private final net.neoforged.neoforge.fluids.capability.templates.FluidTank water = new net.neoforged.neoforge.fluids.capability.templates.FluidTank(
             WATER_MB, fs -> fs.is(dev.denfry.promptcritical.mod.registry.PcFluids.INJECTION_WATER.source.get())
-                    || fs.is(dev.denfry.promptcritical.mod.registry.PcFluids.PRODUCED_WATER.source.get())) {
+                    || fs.is(dev.denfry.promptcritical.mod.registry.PcFluids.PRODUCED_WATER.source.get())
+                    || fs.is(dev.denfry.promptcritical.mod.registry.PcFluids.BRINE.source.get())) {
         @Override
         protected void onContentsChanged() {
             setChanged();
@@ -145,12 +155,23 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
     public boolean accepts(ItemStack stack) {
         return stack.is(PcItems.SEAMLESS_PIPE.get()) || stack.is(PcItems.SEISMIC_CHARGE.get()) || stack.is(PcItems.SUCKER_ROD.get())
                 || stack.is(PcItems.DOWNHOLE_ROD_PUMP.get()) || stack.is(com.simibubi.create.AllBlocks.LARGE_COGWHEEL.get().asItem())
-                || stack.is(PcItems.GAS_LIFT_VALVE.get());
+                || stack.is(PcItems.GAS_LIFT_VALVE.get()) || stack.is(PcItems.PORTLAND_CEMENT.get());
     }
 
-    /** Газлифтный клапан — в НКТ; с Shift — подъём НКТ: все клапаны обратно игроку. */
+    /**
+     * Подъём НКТ и штанг — только на заглушенной скважине (09 §9.6.8): ремонт под давлением на устье запрещён нарядом-
+     * допуском. {@code false} — отказ, игроку сказано почему.
+     */
+    private boolean workoverAllowed(Player player) {
+        if (well == null || well.workoverAllowed()) return true;
+        player.displayClientMessage(ProductionText.msg("kill_first"), true);
+        return false;
+    }
+
+    /** Газлифтный клапан — в НКТ канатной техникой; с Shift — подъём НКТ: все клапаны обратно игроку. */
     private ItemInteractionResult installValve(Player player, ItemStack stack) {
         if (player.isShiftKeyDown()) {
+            if (!workoverAllowed(player)) return ItemInteractionResult.CONSUME;
             int n = valves.size();
             for (var v : valves) {
                 ItemStack back = new ItemStack(PcItems.GAS_LIFT_VALVE.get());
@@ -193,9 +214,14 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
         return glSetStdM3s;
     }
 
-    /** Ремонт ШГН (09 §9.6.5): штанга — после обрыва, насос — новый клапан, большая шестерня — зубья редуктора. */
+    /**
+     * Ремонт ШГН (09 §9.6.5): штанга — после обрыва, насос — новый клапан, большая шестерня — зубья редуктора. Штанги и
+     * насос поднимают из скважины — только заглушенной (§9.6.8); редуктор на поверхности чинят без глушения.
+     */
     private ItemInteractionResult repair(Player player, ItemStack stack) {
         if (well == null) return ItemInteractionResult.CONSUME;
+        boolean downhole = stack.is(PcItems.SUCKER_ROD.get()) && !Double.isNaN(well.rodPartDepthM()) || stack.is(PcItems.DOWNHOLE_ROD_PUMP.get());
+        if (downhole && !workoverAllowed(player)) return ItemInteractionResult.CONSUME;
         String done = null;
         if (stack.is(PcItems.SUCKER_ROD.get()) && !Double.isNaN(well.rodPartDepthM())) {
             well.repairRods();
@@ -215,11 +241,45 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
         return ItemInteractionResult.SUCCESS;
     }
 
+    /** Мешок портландцемента, кг (как в цементировании отходов). */
+    public static final double CEMENT_BAG_KG = 50;
+
+    /**
+     * Ликвидация (09 §9.6.8): цементный мост от подошвы перфорации до 20 м выше кровли и заглушка — из закрытой,
+     * заглохшей или заглушенной скважины. Цемент — мешками портландцемента в руке.
+     */
+    private ItemInteractionResult abandon(Player player, ItemStack stack) {
+        if (well == null) return ItemInteractionResult.CONSUME;
+        if (well.mode() == ProductionWell.Mode.ABANDONED) {
+            player.displayClientMessage(ProductionText.msg("mode.abandoned"), true);
+            return ItemInteractionResult.CONSUME;
+        }
+        int bags = (int) Math.ceil(well.abandonCementKg() / CEMENT_BAG_KG);
+        if (!player.getAbilities().instabuild && stack.getCount() < bags) {
+            player.displayClientMessage(ProductionText.msg("needs_cement", bags,
+                    ProductionText.num(well.reservoir().perforatedM() + ProductionWell.PLUG_ABOVE_PERFS_M, 0)), true);
+            return ItemInteractionResult.CONSUME;
+        }
+        if (!well.abandon()) {
+            player.displayClientMessage(ProductionText.msg("abandon_live"), true);
+            return ItemInteractionResult.CONSUME;
+        }
+        if (!player.getAbilities().instabuild) stack.shrink(bags);
+        killing = false;
+        masterOpen = false;
+        level.playSound(null, worldPosition, SoundEvents.STONE_PLACE, SoundSource.BLOCKS, 1.0f, 0.6f);
+        player.displayClientMessage(ProductionText.msg("abandoned", bags,
+                ProductionText.num(well.reservoir().perfTopM() - ProductionWell.PLUG_ABOVE_PERFS_M, 0)), true);
+        setChanged();
+        return ItemInteractionResult.SUCCESS;
+    }
+
     @Override
     public ItemInteractionResult useItem(Player player, InteractionHand hand, ItemStack stack) {
         if (stack.is(PcItems.GAS_LIFT_VALVE.get())) return installValve(player, stack);
         if (stack.is(PcItems.SUCKER_ROD.get()) || stack.is(PcItems.DOWNHOLE_ROD_PUMP.get())
                 || stack.is(com.simibubi.create.AllBlocks.LARGE_COGWHEEL.get().asItem())) return repair(player, stack);
+        if (stack.is(PcItems.PORTLAND_CEMENT.get())) return abandon(player, stack);
         DrilledWells.Bore b = bore();
         if (b == null) {
             player.displayClientMessage(ProductionText.msg("no_bore"), true);
@@ -275,7 +335,20 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
         if (well == null) return;
         ticks++;
         BlockState above = level.getBlockState(worldPosition.above());
+        boolean hadTree = tree;
         tree = above.is(PcBlocks.CHRISTMAS_TREE.get());
+        // сорвали арматуру со скважины под давлением — открытый фонтан (09 §9.6.8)
+        if (hadTree && !tree && !injector && well.loseWellhead()) onBlowout(s);
+        if (well.mode() == ProductionWell.Mode.ABANDONED) {
+            open = killing = false;
+            spm = glActualStdM3s = 0;
+            well.step(0, false, 0, ThreePhaseSeparator.STANDARD.pressurePa());
+            PumpjackBlockEntity idle = nearest(PumpjackBlockEntity.class, PumpjackBlockEntity.RADIUS);
+            if (idle != null) idle.load(0);
+            if (tree && ticks % 10 == 0 && above.getValue(BlockStateProperties.OPEN))
+                level.setBlock(worldPosition.above(), above.setValue(BlockStateProperties.OPEN, false), Block.UPDATE_ALL);
+            return;
+        }
         SeparatorBlockEntity sep = nearest(SeparatorBlockEntity.class, SEPARATOR_RADIUS);
         separator = sep != null;
         PumpjackBlockEntity jack = nearest(PumpjackBlockEntity.class, PumpjackBlockEntity.RADIUS);
@@ -294,7 +367,9 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
             if (ticks % 100 == 0) setChanged();
             return;
         }
-        open = masterOpen && tree && sep != null && sep.hasRoom();
+        // пока агрегат качает раствор, скважина закрыта на выкиде
+        open = masterOpen && tree && sep != null && sep.hasRoom() && !killing;
+        boolean killDone = killing && pumpKill(dt);
         // газлифтный газ — из газа сепаратора (замкнутый цикл: возвращается с продукцией)
         glActualStdM3s = 0;
         if (glSetStdM3s > 0 && sep != null && !valves.isEmpty() && spm <= 0) {
@@ -305,7 +380,11 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
         }
         well.setGasInjectionStdM3s(glActualStdM3s);
         well.step(dt, open, spm, ThreePhaseSeparator.STANDARD.pressurePa());
-        if (open && sep != null) sep.accept(well.oilM3s() * dt, well.waterM3s() * dt, well.gasStdM3s() * dt, dt);
+        // вынесенный раствор глушения уходит в сепаратор с водой
+        double returned = well.takeReturnedKillM3();
+        if (open && sep != null) sep.accept(well.oilM3s() * dt, well.waterM3s() * dt + returned, well.gasStdM3s() * dt, dt);
+        if (killDone) onKillDone(s);
+        if (well.mode() == ProductionWell.Mode.BLOWOUT && ticks % 5 == 0) blowoutFx(s);
         if (open && sep != null && well.oilM3s() > 0)
             dev.denfry.promptcritical.mod.content.SimAchievements.once(this, dev.denfry.promptcritical.mod.content.SimAchievements.FIRST_OIL,
                     "oil_m3s", well.oilM3s());
@@ -330,6 +409,106 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
         RodPumpDynamics.DynoCard c = well.card();
         if (c == null || spm <= 0) return 0;
         return Math.max(c.rodPowerW(), well.peakTorqueNm() * spm * 2 * Math.PI / 60) / 0.9;
+    }
+
+    // --- глушение, освоение и открытый фонтан 09 §9.6.8 ---
+
+    public boolean killing() {
+        return killing;
+    }
+
+    /**
+     * Кнопка «Глушение/сваб»: на заглушенной скважине — рейс сваба (освоение), иначе — пуск или остановка агрегата,
+     * который качает раствор из бака устья в ствол. Раствор легче, чем нужно пласту, не качают: столб его не удержит.
+     */
+    public void killOrSwab(@Nullable Player player) {
+        if (well == null || well.mode() == ProductionWell.Mode.ABANDONED) return;
+        if (injector) {
+            tell(player, ProductionText.msg("kill_injector"));
+            return;
+        }
+        if (killing) {
+            killing = false;
+            tell(player, ProductionText.msg("kill_stopped", ProductionText.num(well.killM3(), 1), ProductionText.num(well.boreVolumeM3(), 1)));
+            setChanged();
+            return;
+        }
+        if (well.mode() == ProductionWell.Mode.KILLED) {
+            double v = well.swab();
+            SeparatorBlockEntity sep = nearest(SeparatorBlockEntity.class, SEPARATOR_RADIUS);
+            if (sep != null) sep.accept(0, v, 0, ProductionWell.SWAB_RUN_S);
+            level.playSound(null, worldPosition, SoundEvents.CHAIN_PLACE, SoundSource.BLOCKS, 1.0f, 0.4f);
+            tell(player, ProductionText.msg("swabbed", ProductionText.num(v, 2), ProductionText.num(well.killColumnM(), 0),
+                    ProductionText.num(well.killHeadPa() / 1e6, 2), ProductionText.num(well.reservoir().pressurePa() / 1e6, 2)));
+            setChanged();
+            return;
+        }
+        net.neoforged.neoforge.fluids.FluidStack f = water.getFluid();
+        double need = well.killDensityNeededKgM3();
+        if (f.isEmpty()) {
+            tell(player, ProductionText.msg("kill_no_fluid", ProductionText.num(well.boreVolumeM3(), 1), ProductionText.num(Math.ceil(need), 0)));
+            return;
+        }
+        int rho = f.getFluidType().getDensity();
+        if (rho < need) {
+            tell(player, ProductionText.msg("kill_too_light", rho, ProductionText.num(Math.ceil(need), 0),
+                    ProductionText.num(well.reservoir().pressurePa() / 1e6, 2)));
+            return;
+        }
+        killing = true;
+        tell(player, ProductionText.msg("kill_started", ProductionText.num(well.boreVolumeM3() - well.killM3(), 1), rho,
+                ProductionText.num(ProductionWell.KILL_RATE_M3S * 1000, 0)));
+        setChanged();
+    }
+
+    private static void tell(@Nullable Player player, net.minecraft.network.chat.Component msg) {
+        if (player != null) player.displayClientMessage(msg, true);
+    }
+
+    /** Агрегат качает раствор из бака; {@code true} — ствол полон. Пустой бак — ждёт подвоза по трубам. */
+    private boolean pumpKill(double dt) {
+        net.neoforged.neoforge.fluids.FluidStack f = water.getFluid();
+        if (f.isEmpty()) return false;
+        double want = Math.min(ProductionWell.KILL_RATE_M3S * dt, water.getFluidAmount() / 1000.0);
+        double took = well.pumpKill(f.getFluidType().getDensity(), want);
+        int mb = (int) Math.ceil(took * 1000 - 1e-9);
+        if (mb > 0) water.drain(Math.min(mb, water.getFluidAmount()), net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction.EXECUTE);
+        if (well.killM3() < well.boreVolumeM3() - 1e-9) return false;
+        killing = false;
+        setChanged();
+        return true;
+    }
+
+    /** Ствол полон: столб держит пласт — скважина заглушена, иначе раствор лёгкий (пласт поднялся, раствор смешан). */
+    private void onKillDone(ServerLevel s) {
+        Player p = s.getNearestPlayer(worldPosition.getX(), worldPosition.getY(), worldPosition.getZ(), 32, false);
+        if (p == null) return;
+        if (well.mode() == ProductionWell.Mode.KILLED)
+            p.displayClientMessage(ProductionText.msg("well_killed", ProductionText.num(well.killM3(), 1), ProductionText.num(well.killKgM3(), 0),
+                    ProductionText.num(well.killHeadPa() / 1e6, 2), ProductionText.num(well.reservoir().pressurePa() / 1e6, 2)), true);
+        else
+            p.displayClientMessage(ProductionText.msg("kill_failed", ProductionText.num(well.killHeadPa() / 1e6, 2),
+                    ProductionText.num(well.reservoir().pressurePa() / 1e6, 2), ProductionText.num(Math.ceil(well.killDensityNeededKgM3()), 0))
+                    .withStyle(ChatFormatting.RED), false);
+    }
+
+    /** Открытый фонтан: тревога всем в 64 блоках и удар струи. */
+    private void onBlowout(ServerLevel s) {
+        killing = false;
+        for (Player p : s.players())
+            if (p.distanceToSqr(worldPosition.getCenter()) < 64 * 64)
+                p.displayClientMessage(ProductionText.msg("blowout").withStyle(ChatFormatting.RED, ChatFormatting.BOLD), false);
+        s.playSound(null, worldPosition, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS, 1.5f, 0.5f);
+        setChanged();
+    }
+
+    /** Струя нефти и газа из колонны; шипение раз в две секунды. */
+    private void blowoutFx(ServerLevel s) {
+        s.sendParticles(net.minecraft.core.particles.ParticleTypes.SQUID_INK, worldPosition.getX() + 0.5, worldPosition.getY() + 1.5,
+                worldPosition.getZ() + 0.5, 12, 0.15, 2.0, 0.15, 0.3);
+        s.sendParticles(net.minecraft.core.particles.ParticleTypes.CLOUD, worldPosition.getX() + 0.5, worldPosition.getY() + 4,
+                worldPosition.getZ() + 0.5, 4, 0.6, 1.0, 0.6, 0.05);
+        if (ticks % 40 == 0) s.playSound(null, worldPosition, SoundEvents.FIRE_EXTINGUISH, SoundSource.BLOCKS, 1.5f, 0.5f);
     }
 
     /** Замер эхолотом (09 §9.6.5); {@code false} — скважина не на насосе. */
@@ -389,7 +568,9 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
         well.setGasLiftValves(valves);
         well.restorePumpState(pendingPump);
         if (!Double.isNaN(pendingSkin)) well.setInjectionSkin(pendingSkin);
+        well.restoreWellState(pendingWellState);
         pendingPump = null;
+        pendingWellState = null;
     }
 
     @Override
@@ -409,8 +590,10 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
                     : r == null ? ProductionText.msg("no_oil") : ProductionText.msg("needs_charges", (int) Math.ceil(r.perforatedM())), true);
             return InteractionResult.SUCCESS;
         }
-        var mode = !tree ? ProductionText.msg("missing_tree") : !separator ? ProductionText.msg("missing_separator")
-                : ProductionText.msg("mode." + well.mode().name().toLowerCase(Locale.ROOT));
+        ProductionWell.Mode m = well.mode();
+        boolean sticky = m == ProductionWell.Mode.KILLED || m == ProductionWell.Mode.BLOWOUT || m == ProductionWell.Mode.ABANDONED;
+        var mode = sticky ? ProductionText.msg("mode." + m.name().toLowerCase(Locale.ROOT)) : !tree ? ProductionText.msg("missing_tree")
+                : !separator ? ProductionText.msg("missing_separator") : ProductionText.msg("mode." + m.name().toLowerCase(Locale.ROOT));
         player.displayClientMessage(ProductionText.msg("status", mode, ProductionText.num(well.oilM3s() * 86_400, 1),
                 ProductionText.num(well.reservoir().waterCut() * 100, 0), ProductionText.num(well.reservoir().gasOilRatio(), 0),
                 ProductionText.num(well.wellheadPa() / 1e6, 2), ProductionText.num(well.reservoir().pressurePa() / 1e6, 2))
@@ -440,6 +623,7 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
                 if (echo()) player.displayClientMessage(ProductionText.msg("echo", ProductionText.num(echoS, 2),
                         ProductionText.num(echoLevelM, 0)), true);
             }
+            case ProductionPanels.WB_KILL -> killOrSwab(player);
             default -> {
             }
         }
@@ -507,6 +691,15 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
         out[ProductionPanels.W_SKIN_X10] = (int) Math.round(well.injectionSkin() * 10);
         out[ProductionPanels.W_WATER_PERMIL] = (int) Math.round(1000.0 * water.getFluidAmount() / WATER_MB);
         if (well.mode() == ProductionWell.Mode.GAS_LIFT && well.gasLiftPoint().stuckHigh()) f |= 1 << ProductionPanels.WF_GL_STUCK;
+        if (well.mode() == ProductionWell.Mode.KILLED) f |= 1 << ProductionPanels.WF_KILLED;
+        if (well.mode() == ProductionWell.Mode.BLOWOUT) f |= 1 << ProductionPanels.WF_BLOWOUT;
+        if (well.mode() == ProductionWell.Mode.ABANDONED) f |= 1 << ProductionPanels.WF_ABANDONED;
+        if (killing) f |= 1 << ProductionPanels.WF_KILLING;
+        out[ProductionPanels.W_KILL_M3X10] = (int) Math.round(well.killM3() * 10);
+        out[ProductionPanels.W_BORE_M3X10] = (int) Math.round(well.boreVolumeM3() * 10);
+        out[ProductionPanels.W_KILL_KGM3] = (int) Math.round(well.killKgM3());
+        out[ProductionPanels.W_KILL_HEAD_X100] = (int) Math.round(well.killHeadPa() / 1e4);
+        out[ProductionPanels.W_KILL_NEED_KGM3] = (int) Math.ceil(well.killDensityNeededKgM3());
         out[ProductionPanels.W_FLAGS] = f;
     }
 
@@ -522,7 +715,9 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
             tag.putLongArray("reservoir", bits);
             tag.putInt("choke", well.choke64());
             tag.putLongArray("pump", toBits(well.exportPumpState()));
+            tag.putLongArray("well_state", toBits(well.exportWellState()));
         }
+        tag.putBoolean("killing", killing);
         tag.putDouble("echo_s", echoS);
         tag.putDouble("gl_set", glSetStdM3s);
         tag.putBoolean("injector", injector);
@@ -553,7 +748,13 @@ public final class WellheadBlockEntity extends DeviceBlockEntity implements Foun
                 pendingPump = new double[pb.length];
                 for (int i = 0; i < pb.length; i++) pendingPump[i] = Double.longBitsToDouble(pb[i]);
             }
+            if (tag.contains("well_state")) {
+                long[] wb = tag.getLongArray("well_state");
+                pendingWellState = new double[wb.length];
+                for (int i = 0; i < wb.length; i++) pendingWellState[i] = Double.longBitsToDouble(wb[i]);
+            }
         }
+        killing = tag.getBoolean("killing");
         echoS = tag.getDouble("echo_s");
         glSetStdM3s = tag.getDouble("gl_set");
         injector = tag.getBoolean("injector");
