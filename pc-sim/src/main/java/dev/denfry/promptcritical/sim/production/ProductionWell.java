@@ -30,9 +30,17 @@ import dev.denfry.promptcritical.sim.drilling.Trap;
  * <p><b>Нагнетательная</b> (09 §9.4.6): та же скважина с отрицательным дебитом — {@link #inject}: q = J_нагн·(p_заб −
  * p̄), p_заб = p_устья + ρ_в·g·H (трение в НКТ не учитывается [допущение]); выше давления гидроразрыва — трещины
  * ({@link ProducingReservoir#inject}); взвесь в воде растит скин.
+ *
+ * <p><b>Автомат состояний</b> (09 §9.6.8): глушение {@link #pumpKill} заполняет ствол (НКТ изнутри и затрубье до
+ * середины перфорации) раствором; когда его столб ρ_гл·g·h не меньше пластового давления, скважина {@code KILLED} —
+ * притока нет, и только тогда разрешён подъём НКТ и штанг ({@link #workoverAllowed}). Освоение: качалка или газлифт
+ * выносят раствор, свабирование ({@link #swab}) снимает его рейсами; как только столб легче пласта, остаток раствора
+ * выходит с первым притоком [допущение]. Сорванная арматура на скважине с давлением на устье — открытый фонтан
+ * {@code BLOWOUT} ({@link #loseWellhead}): поток через колонну без штуцера, выход — только глушением (стек — §9.5.9).
+ * Ликвидация ({@link #abandon}) — цементный мост на 20 м выше перфорации; {@code ABANDONED} конечное.
  */
 public final class ProductionWell {
-    public enum Mode { SHUT_IN, FLOWING, DEAD, PUMPING, GAS_LIFT, INJECTING }
+    public enum Mode { SHUT_IN, FLOWING, DEAD, PUMPING, GAS_LIFT, INJECTING, KILLED, ABANDONED, BLOWOUT }
 
     public static final double PUMP_ABOVE_PERFS_M = 30, MIN_INTAKE_PA = 0.3e6;
     public static final int MIN_CHOKE = 4, MAX_CHOKE = 64;
@@ -63,6 +71,28 @@ public final class ProductionWell {
     private int liftAge;
     private double injSkin = ProducingReservoir.SKIN, injM3s;
     private boolean fracturing;
+
+    /** Эксплуатационная колонна 146×7,7 мм (ГОСТ 632-80): внутренний диаметр, м. */
+    public static final double CASING_ID_M = 0.1306;
+    /** Наружный диаметр НКТ 73 мм (2⅞″, ГОСТ 633-80; внутренний — {@link Tubing#DIAMETER_M}), м. */
+    public static final double TUBING_OD_M = 0.073;
+    /** Подача насосного агрегата при глушении, м³/с: ЦА-320М даёт 1,4–23 л/с [BALANCE]. */
+    public static final double KILL_RATE_M3S = 0.010;
+    /** Сваб на канате уходит под уровень на 200 м (обычно 100–300 м) и выносит столб в НКТ над собой за рейс. */
+    public static final double SWAB_SUBMERGENCE_M = 200;
+    /** Рейс сваба на ~1 км: спуск и подъём каната по 1 м/с, с, — время, за которое раствор приходит на поверхность. */
+    public static final double SWAB_RUN_S = 1800;
+    /** Газ на вынос раствора глушения газлифтом, нм³/м³ (≈ 1100 фут³/барр) [BALANCE]. */
+    public static final double UNLOAD_GLR = 200;
+    /** Цементный мост — на 20 м выше верхних отверстий перфорации (РД 08-492-02), с запасом 20 %. */
+    public static final double PLUG_ABOVE_PERFS_M = 20, CEMENT_EXCESS = 1.2;
+    /** Сухого цемента в 1 м³ раствора при В/Ц = 0,5 (1/(1/3150 + 0,5/1000), плотность 1,84 г/см³), кг. */
+    public static final double CEMENT_KG_PER_M3 = 1224;
+    /** Открытый фонтан без арматуры: «штуцер» — вся колонна 130,6 мм, в 1/64″. */
+    static final double OPEN_HOLE_CHOKE64 = CASING_ID_M / 0.0254 * 64;
+
+    /** Раствор глушения в стволе: объём, м³, и плотность, кг/м³; вынесенный с притоком остаток, м³. */
+    private double killM3, killKgM3, returnedKillM3;
 
     public ProductionWell(ProducingReservoir reservoir) {
         this.reservoir = reservoir;
@@ -96,12 +126,32 @@ public final class ProductionWell {
         fluidLoadN = 0;
         fillage = 0;
         peakTorqueNm = goodman = 0;
+        if (mode == Mode.ABANDONED) {
+            oilM3s = waterM3s = gasStdM3s = 0;
+            pwfPa = ipr.reservoirPa();
+            wellheadPa = 0;
+            card = null;
+            return;
+        }
+        if (killHolds(ipr)) {
+            killed(dt, open, spm, ipr, separatorPa);
+            return;
+        }
+        if (mode == Mode.BLOWOUT) {
+            blowout(dt, ipr, wc, gor, depth);
+            return;
+        }
         if (!open) {
             mode = Mode.SHUT_IN;
             oilM3s = waterM3s = gasStdM3s = 0;
             pwfPa = ipr.reservoirPa();
-            wellheadPa = Math.max(0, pwfPa - (Tubing.bottomholePa(0, 0, gor, wc, depth, ipr.bubblePointPa())));
+            wellheadPa = shutInWellheadPa(ipr);
             return;
+        }
+        if (killM3 > 0) {
+            // столб легче пласта: приток выносит остаток раствора [допущение — сразу, с первым притоком]
+            returnedKillM3 += killM3;
+            killM3 = killKgM3 = 0;
         }
         if (spm <= 0 && injStdM3s > 0 && !valves.isEmpty() && gasLift(ipr, wc, gor, depth, separatorPa)) {
             waterM3s = oilM3s * wc / (1 - wc);
@@ -181,6 +231,11 @@ public final class ProductionWell {
         injM3s = 0;
         fracturing = false;
         double pr = reservoir.pressurePa(), depth = reservoir.datumM();
+        if (mode == Mode.ABANDONED) {
+            pwfPa = pr;
+            this.wellheadPa = 0;
+            return 0;
+        }
         if (!open) {
             mode = Mode.SHUT_IN;
             pwfPa = pr;
@@ -218,6 +273,195 @@ public final class ProductionWell {
     /** Закачка идёт выше давления гидроразрыва. */
     public boolean fracturing() {
         return fracturing;
+    }
+
+    // --- автомат состояний 09 §9.6.8: глушение, освоение, фонтан, ликвидация ---
+
+    /** Сечение ствола для раствора: НКТ изнутри плюс затрубье между НКТ и колонной, м². */
+    public static double boreAreaM2() {
+        return Math.PI / 4 * (CASING_ID_M * CASING_ID_M - TUBING_OD_M * TUBING_OD_M + Tubing.DIAMETER_M * Tubing.DIAMETER_M);
+    }
+
+    /** Объём ствола до середины перфорации — столько раствора нужно на глушение, м³. */
+    public double boreVolumeM3() {
+        return boreAreaM2() * reservoir.datumM();
+    }
+
+    /** Раствор глушения в стволе, м³. */
+    public double killM3() {
+        return killM3;
+    }
+
+    /** Плотность раствора в стволе, кг/м³ (0 — раствора нет). */
+    public double killKgM3() {
+        return killKgM3;
+    }
+
+    /** Высота столба раствора над серединой перфорации, м. */
+    public double killColumnM() {
+        return Math.min(reservoir.datumM(), killM3 / boreAreaM2());
+    }
+
+    /** Гидростатическое давление столба раствора ρ_гл·g·h на середине перфорации, Па. */
+    public double killHeadPa() {
+        return killKgM3 * Tubing.G * killColumnM();
+    }
+
+    /** Наименьшая плотность раствора, который полным стволом держит пласт: p̄/(g·H), кг/м³. */
+    public double killDensityNeededKgM3() {
+        return reservoir.pressurePa() / (Tubing.G * reservoir.datumM());
+    }
+
+    private boolean killHolds(Inflow ipr) {
+        return killM3 > 0 && killHeadPa() >= ipr.reservoirPa();
+    }
+
+    /** Статическое давление на забое: раствор и над ним столб пластовой жидкости без потока, Па. */
+    private double staticColumnPa(Inflow ipr) {
+        double depth = reservoir.datumM();
+        double fluid = Tubing.bottomholePa(0, 0, reservoir.gasOilRatio(), reservoir.waterCut(), depth, ipr.bubblePointPa());
+        return fluid * (1 - killColumnM() / depth) + killHeadPa();
+    }
+
+    /** Давление на закрытом устье: пласт минус статический столб, Па. */
+    private double shutInWellheadPa(Inflow ipr) {
+        return Math.max(0, ipr.reservoirPa() - staticColumnPa(ipr));
+    }
+
+    /**
+     * Закачать раствор глушения: {@code m3} плотностью {@code kgM3} задавкой в ствол (пластовый флюид уходит обратно в
+     * пласт [допущение]). Разные растворы смешиваются по объёму. Возвращает принятый объём, м³: ствол полон — 0.
+     */
+    public double pumpKill(double kgM3, double m3) {
+        if (mode == Mode.ABANDONED || !(kgM3 > 0) || !(m3 > 0)) return 0;
+        double v = Math.min(m3, Math.max(0, boreVolumeM3() - killM3));
+        if (v <= 0) return 0;
+        killKgM3 = (killKgM3 * killM3 + kgM3 * v) / (killM3 + v);
+        killM3 += v;
+        return v;
+    }
+
+    /** Рейс сваба на заглушенной скважине: выносит столб в НКТ над свабом. Возвращает поднятый раствор, м³. */
+    public double swab() {
+        if (mode != Mode.KILLED) return 0;
+        double v = Math.min(killM3, Math.PI / 4 * Tubing.DIAMETER_M * Tubing.DIAMETER_M * SWAB_SUBMERGENCE_M);
+        killM3 -= v;
+        if (killM3 <= 1e-9) killM3 = killKgM3 = 0;
+        return v;
+    }
+
+    /** Раствор, вынесенный притоком с прошлого вызова, м³ (идёт в сепаратор как вода). */
+    public double takeReturnedKillM3() {
+        double v = returnedKillM3;
+        returnedKillM3 = 0;
+        return v;
+    }
+
+    /** Подъём НКТ и штанг, смена насоса: только на заглушенной скважине (09 §9.6.8). */
+    public boolean workoverAllowed() {
+        return mode == Mode.KILLED;
+    }
+
+    /**
+     * Потеря герметичности устья (сорвана фонтанная арматура): открытый фонтан, если скважина фонтанирует или на
+     * закрытом устье есть давление; заглушенная или заглохшая скважина не фонтанирует (09 §9.6.8).
+     */
+    public boolean loseWellhead() {
+        if (mode == Mode.ABANDONED || mode == Mode.BLOWOUT || mode == Mode.INJECTING) return false;
+        Inflow ipr = reservoir.inflow();
+        if (killHolds(ipr) || mode != Mode.FLOWING && shutInWellheadPa(ipr) <= 0) return false;
+        mode = Mode.BLOWOUT;
+        card = null;
+        return true;
+    }
+
+    /** Сухой цемент на мост от подошвы перфорации до 20 м выше кровли, с запасом 20 %, кг. */
+    public double abandonCementKg() {
+        double area = Math.PI / 4 * CASING_ID_M * CASING_ID_M;
+        return area * (reservoir.perforatedM() + PLUG_ABOVE_PERFS_M) * CEMENT_EXCESS * CEMENT_KG_PER_M3;
+    }
+
+    /** Ликвидация: цементный мост и заглушка. Из закрытой, заглохшей или заглушенной скважины (09 §9.6.8). */
+    public boolean abandon() {
+        if (mode != Mode.SHUT_IN && mode != Mode.DEAD && mode != Mode.KILLED) return false;
+        mode = Mode.ABANDONED;
+        oilM3s = waterM3s = gasStdM3s = injM3s = 0;
+        wellheadPa = 0;
+        card = null;
+        return true;
+    }
+
+    /**
+     * Заглушенная скважина: притока нет, забой держит столб раствора. Включённая качалка или газлифт выносят раствор
+     * (09 §9.6.8: «соотв.»), без них — {@code KILLED}.
+     */
+    private void killed(double dt, boolean open, double spm, Inflow ipr, double separatorPa) {
+        oilM3s = waterM3s = gasStdM3s = 0;
+        wellheadPa = 0;
+        pwfPa = Math.max(ipr.reservoirPa(), killHeadPa());
+        lift = GasLift.Point.NONE;
+        double depth = reservoir.datumM(), top = depth - killColumnM(), lifted = 0;
+        if (open && spm > 0) {
+            mode = Mode.PUMPING;
+            // насос откачивает раствор из затрубья: на приёме — столб раствора над ним
+            double l = pumpDepthM(), leak = valveLeak();
+            double discharge = separatorPa + killKgM3 * Tubing.G * l;
+            double intake = Math.max(MIN_INTAKE_PA, killKgM3 * Tubing.G * (l - top));
+            fluidLoadN = BeamPump.PLUNGER_AREA_M2 * Math.max(0, discharge - intake);
+            intakePa = intake;
+            gasFraction = 0;
+            fillage = 1;
+            card = cachedCard(spm, l, killKgM3, discharge, intake, 1, leak);
+            mechanics(dt, spm, separatorPa);
+            lifted = BeamPump.displacementM3s(spm, BeamPump.strokeM() - BeamPump.rodStretchM(fluidLoadN, l)) * (1 - leak / 2) * dt;
+        } else if (open && spm <= 0 && injStdM3s > 0 && unloadsByGas(separatorPa, depth, top)) {
+            mode = Mode.GAS_LIFT;
+            lifted = injStdM3s / UNLOAD_GLR * dt;
+            gasStdM3s = injStdM3s;
+        } else {
+            mode = Mode.KILLED;
+        }
+        lifted = Math.min(Math.max(0, lifted), killM3);
+        killM3 -= lifted;
+        if (dt > 0) waterM3s = lifted / dt;
+    }
+
+    /** Газ под давлением пуска оттесняет раствор в затрубье до верхнего клапана (как при пуске, §9.6.4). */
+    private boolean unloadsByGas(double separatorPa, double depth, double fluidTopM) {
+        java.util.List<GasLift.Valve> vs = GasLift.usable(valves, depth);
+        if (vs.isEmpty()) return false;
+        double z0 = vs.getFirst().depthM();
+        return GasLift.casingAtDepthPa(GasLift.KICKOFF_PA, z0, depth)
+                > separatorPa + killKgM3 * Tubing.G * Math.max(0, z0 - fluidTopM) + GasLift.VALVE_DP_PA;
+    }
+
+    /** Открытый фонтан: поток по НКТ на атмосферу без штуцера; иссяк — {@code DEAD}. */
+    private void blowout(double dt, Inflow ipr, double wc, double gor, double depth) {
+        double q = Tubing.flowingRateM3s(ipr, gor, wc, depth, OPEN_HOLE_CHOKE64, 0);
+        wellheadPa = 0;
+        if (q <= 0) {
+            mode = Mode.DEAD;
+            oilM3s = waterM3s = gasStdM3s = 0;
+            pwfPa = ipr.reservoirPa();
+            return;
+        }
+        oilM3s = q;
+        waterM3s = q * wc / (1 - wc);
+        gasStdM3s = q * gor;
+        pwfPa = ipr.pwfAtPa(q);
+        reservoir.produce(q, dt);
+    }
+
+    /** Раствор, его плотность и необратимое состояние (1 — ликвидирована, 2 — фонтан) для сохранения. */
+    public double[] exportWellState() {
+        return new double[] {killM3, killKgM3, mode == Mode.ABANDONED ? 1 : mode == Mode.BLOWOUT ? 2 : 0};
+    }
+
+    public void restoreWellState(double[] s) {
+        if (s == null || s.length != 3) return;
+        killM3 = Double.isFinite(s[0]) ? Math.clamp(s[0], 0, boreVolumeM3()) : 0;
+        killKgM3 = killM3 > 0 && Double.isFinite(s[1]) ? Math.max(0, s[1]) : 0;
+        mode = s[2] == 1 ? Mode.ABANDONED : s[2] == 2 ? Mode.BLOWOUT : killHolds(reservoir.inflow()) ? Mode.KILLED : Mode.SHUT_IN;
     }
 
     /** Газлифт: {@code true}, если скважина работает через клапан. */
