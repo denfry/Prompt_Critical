@@ -129,6 +129,9 @@ public final class WeldingManipulatorBlockEntity extends SmithyDevice {
             else fault = last;
         }
         state = step(post, mode, enabled);
+        // приводы тянут 1,5 кВт, только пока подают пару (или ждут питания для подачи): иначе снять заявку со щита сразу,
+        // а не через 3 с устаревания, чтобы к удару дуги трансформатор поста не делил щит с остановленными приводами
+        if (state != ManipulatorState.LOADING && state != ManipulatorState.NO_POWER) MachinePower.supply(level, worldPosition, 0);
         setChanged();
     }
 
@@ -167,6 +170,10 @@ public final class WeldingManipulatorBlockEntity extends SmithyDevice {
         if (handlingS < HANDLING_S) return ManipulatorState.LOADING;
         handlingS = 0;
         feedElectrodes(post);
+        // сначала — может ли пост зажечь вообще: без электрода, газа или с негодной парой нет и огневых работ, и
+        // решение по наряду с записью в журнал и пробой атмосферы (13 §13.2.5) не нужно, а отказ — настоящий;
+        // start(null) откажет по той же причине без наряда и покажет её и на щите поста
+        if (post.readiness() != Result.NONE) return stop(post.start(null));
         if (!HotWorks.automatic((ServerLevel) level, post.getBlockPos(), mode, "welding manipulator")) return stop(Result.REFUSED);
         Result r = post.start(null);
         if (r != Result.NONE) return stop(r);

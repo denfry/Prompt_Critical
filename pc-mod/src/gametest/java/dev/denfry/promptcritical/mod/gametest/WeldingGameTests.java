@@ -172,28 +172,36 @@ public final class WeldingGameTests {
         });
     }
 
+    /**
+     * Пропан в баке у поста — горючее в 11 м (13 §13.2.5), и ни одного действующего наряда HOT над постом: огневые работы
+     * при {@code ENFORCED} запрещены.
+     */
+    private static void propaneAndNoHotPermit(GameTestHelper h) {
+        IFluidHandler cap = h.getLevel().getCapability(Capabilities.FluidHandler.BLOCK, h.absolutePos(TANK), null);
+        h.assertTrue(cap != null && cap.fill(new FluidStack(PcFluids.PROPANE.source.get(), 1000), IFluidHandler.FluidAction.EXECUTE) > 0,
+                "propane in the tank");
+        BlockPos at = h.absolutePos(POST);
+        h.assertTrue(Permits.flammableNear(h.getLevel(), at, PermitRegistry.HOT_WORK_RADIUS_M), "propane within 11 m of the post");
+        // мир GameTest хранит наряды между прогонами: закрыть оставшийся наряд HOT над постом, если он есть
+        PermitRegistry reg = Permits.registry(h.getLevel());
+        long now = Permits.tick(h.getLevel());
+        for (int i = 0; i < 4; i++) {
+            PermitRegistry.Permit stale = reg.activeCovering(PermitType.HOT, Lockouts.key(at));
+            if (stale == null) break;
+            reg.addWork(stale.id(), stale.requiredWorkS());
+            reg.complete(stale.id(), now);
+            reg.close(stale.id(), false, now);
+        }
+        h.assertTrue(reg.activeCovering(PermitType.HOT, Lockouts.key(at)) == null, "no active HOT permit over the post");
+    }
+
     @GameTest(template = SMALL, timeoutTicks = 100, batch = "weld_manipulator_permit_alone")
     public static void manipulatorRefusesNearFlammablesWithoutPermit(GameTestHelper h) {
         h.setBlock(TANK, com.simibubi.create.AllBlocks.FLUID_TANK.getDefaultState());
         WeldingManipulatorBlockEntity m = manipulator(h);
         WeldingPostBlockEntity p = h.getBlockEntity(POST);
         h.runAfterDelay(2, () -> {
-            IFluidHandler cap = h.getLevel().getCapability(Capabilities.FluidHandler.BLOCK, h.absolutePos(TANK), null);
-            h.assertTrue(cap != null && cap.fill(new FluidStack(PcFluids.PROPANE.source.get(), 1000), IFluidHandler.FluidAction.EXECUTE) > 0,
-                    "propane in the tank");
-            BlockPos at = h.absolutePos(POST);
-            h.assertTrue(Permits.flammableNear(h.getLevel(), at, PermitRegistry.HOT_WORK_RADIUS_M), "propane within 11 m of the post");
-            // мир GameTest хранит наряды между прогонами: закрыть оставшийся наряд HOT над постом, если он есть
-            PermitRegistry reg = Permits.registry(h.getLevel());
-            long now = Permits.tick(h.getLevel());
-            for (int i = 0; i < 4; i++) {
-                PermitRegistry.Permit stale = reg.activeCovering(PermitType.HOT, Lockouts.key(at));
-                if (stale == null) break;
-                reg.addWork(stale.id(), stale.requiredWorkS());
-                reg.complete(stale.id(), now);
-                reg.close(stale.id(), false, now);
-            }
-            h.assertTrue(reg.activeCovering(PermitType.HOT, Lockouts.key(at)) == null, "no active HOT permit over the post");
+            propaneAndNoHotPermit(h);
             Workpiece bar = Workpiece.bar(iron(), Workpiece.Section.SQUARE, 0.008, 0.008, 0.1, 293.15);
             long t = h.getLevel().getGameTime();
             m.panelItems().setStackInSlot(0, Smithy.stack(bar, t));
@@ -207,6 +215,36 @@ public final class WeldingGameTests {
             h.assertFalse(p.panelItems().getStackInSlot(0).isEmpty() || p.panelItems().getStackInSlot(1).isEmpty(),
                     "the pair waits on the table");
             h.assertTrue(m.panelItems().getStackInSlot(WeldingManipulatorBlockEntity.OUTPUT_SLOT).isEmpty() && m.seams() == 0, "nothing welded");
+            h.succeed();
+        });
+    }
+
+    /**
+     * Без электродов дугу не зажечь, значит и огневых работ нет: манипулятор останавливается с настоящей причиной
+     * {@code NO_ELECTRODE}, а не с отказом по наряду, хотя рядом пропан, наряда нет и принуждение {@code ENFORCED}.
+     */
+    @GameTest(template = SMALL, timeoutTicks = 100, batch = "weld_manipulator_permit_alone")
+    public static void manipulatorWithoutElectrodesStopsOnThemBeforeThePermitCheck(GameTestHelper h) {
+        h.setBlock(TANK, com.simibubi.create.AllBlocks.FLUID_TANK.getDefaultState());
+        WeldingManipulatorBlockEntity m = manipulator(h);
+        WeldingPostBlockEntity p = h.getBlockEntity(POST);
+        h.runAfterDelay(2, () -> {
+            propaneAndNoHotPermit(h);
+            h.assertTrue(p.mode() == WeldingPostBlockEntity.Mode.ARC, "the post is in arc mode");
+            Workpiece bar = Workpiece.bar(iron(), Workpiece.Section.SQUARE, 0.008, 0.008, 0.1, 293.15);
+            long t = h.getLevel().getGameTime();
+            m.panelItems().setStackInSlot(0, Smithy.stack(bar, t));
+            m.panelItems().setStackInSlot(1, Smithy.stack(bar, t));
+            m.setAuto(true);
+            m.runSeconds((int) Math.ceil(WeldingManipulatorBlockEntity.HANDLING_S) + 1, PermitEnforcement.ENFORCED);
+            h.assertTrue(m.fault() == Result.NO_ELECTRODE && m.lastResult() == Result.NO_ELECTRODE,
+                    "stops on the missing electrode, not on the permit, got " + m.fault());
+            h.assertTrue(m.state() == ManipulatorState.FAULT, "the cycle stops, got " + m.state());
+            h.assertTrue(p.readiness() == Result.NO_ELECTRODE && p.lastResult() == Result.NO_ELECTRODE,
+                    "the post is not ready and shows why, got " + p.readiness() + " " + p.lastResult());
+            h.assertFalse(p.welding(), "no arc struck");
+            h.assertFalse(p.panelItems().getStackInSlot(0).isEmpty() || p.panelItems().getStackInSlot(1).isEmpty(),
+                    "the pair waits on the table");
             h.succeed();
         });
     }

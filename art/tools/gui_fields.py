@@ -102,7 +102,7 @@ def groups():
     # станки: станочная зелёная эмаль
     put("machine_lathe milling_machine shaping_machine surface_grinder drill_press electrode_extruder hydrotest_bench",
         mat="cabinet", color="6011", env="oil", medium="power", sym="motor")
-    put("welding_post acetylene_generator pipe_welder", mat="cabinet", color="6011", env="soot", medium="gas", sym="vessel")
+    put("welding_post welding_manipulator acetylene_generator pipe_welder", mat="cabinet", color="6011", env="soot", medium="gas", sym="vessel")
     put("electric_motor", mat="cabinet", color="5012", env="oil", medium="power", sym="motor")
     # химия, металлургия цветных, топливный цикл: шкафы в эмали
     chem = ("acid_plant acid_concentrator ammonia_converter amine_unit chlor_alkali_cell chlorine_liquefier claus_unit "

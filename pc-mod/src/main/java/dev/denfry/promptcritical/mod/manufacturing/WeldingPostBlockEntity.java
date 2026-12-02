@@ -142,24 +142,36 @@ public final class WeldingPostBlockEntity extends SmithyDevice {
     }
 
     /**
+     * Готов ли пост зажечь дугу или пламя: два куска, годные в стык, электрод у дуги, ацетилен и кислород у пламени.
+     * Без побочных действий — автоматика спрашивает это до решения по наряду HOT (13 §13.2.5), чтобы не записывать
+     * огневые работы и не брать пробу атмосферы, когда шов всё равно не начнётся.
+     *
+     * @return причина отказа или {@link Result#NONE}
+     */
+    public Result readiness() {
+        Workpiece a = piece(0), b = piece(1);
+        if (a == null || b == null) return Result.NO_PIECES;
+        if (Welding.join(a, b, Welding.Joint.SOUND).piece() == null) return Result.MISMATCH;
+        if (mode == Mode.ARC && inv.getStackInSlot(2).isEmpty()) return Result.NO_ELECTRODE;
+        if (mode == Mode.GAS && (acetyleneAtHand() <= 0 || oxygen.exact() <= 0)) return Result.NO_GAS;
+        return Result.NONE;
+    }
+
+    /**
      * Начать шов. {@code null} у игрока — GameTest и автоматика: без проверки наряда. Возвращает итог отказа или
      * {@link Result#NONE}, если шов пошёл.
      */
     public Result start(@Nullable Player player) {
         if (welding) return Result.NONE;
-        Workpiece a = piece(0), b = piece(1);
-        Result refuse = null;
-        if (a == null || b == null) refuse = Result.NO_PIECES;
-        else if (Welding.join(a, b, Welding.Joint.SOUND).piece() == null) refuse = Result.MISMATCH;
-        else if (mode == Mode.ARC && inv.getStackInSlot(2).isEmpty()) refuse = Result.NO_ELECTRODE;
-        else if (mode == Mode.GAS && (acetyleneAtHand() <= 0 || oxygen.exact() <= 0)) refuse = Result.NO_GAS;
-        else if (player instanceof ServerPlayer sp && !dev.denfry.promptcritical.mod.ops.HotWorks.attempt(sp, worldPosition,
-                dev.denfry.promptcritical.mod.ops.Permits.enforcement(), false)) refuse = Result.REFUSED;
-        if (refuse != null) {
+        Result refuse = readiness();
+        if (refuse == Result.NONE && player instanceof ServerPlayer sp && !dev.denfry.promptcritical.mod.ops.HotWorks.attempt(sp,
+                worldPosition, dev.denfry.promptcritical.mod.ops.Permits.enforcement(), false)) refuse = Result.REFUSED;
+        if (refuse != Result.NONE) {
             finish(refuse);
             if (player != null) player.displayClientMessage(ManufacturingText.msg("weld.refused." + refuse.name().toLowerCase(java.util.Locale.ROOT)), true);
             return refuse;
         }
+        Workpiece a = piece(0);
         double t = a.aM(), l = a.bM();
         totalS = mode == Mode.ARC ? Welding.arcPasses(t) * l / speedMs() : Welding.gasSeconds(t, l);
         doneS = energyJ = gasNm3 = 0;
