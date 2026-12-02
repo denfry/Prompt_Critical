@@ -350,7 +350,7 @@ public final class PcBlocks {
     public static final DeferredBlock<PcDeviceBlock> SOLAR_TRACKER_DRIVE = device("solar_tracker_drive", machine(), Spec.facing(PcProperties.RUNNING),
             KineticMachineBlock.with(ShaftSide.BACK, dev.denfry.promptcritical.mod.grid.SolarTrackerDriveBlockEntity::new));
     public static final DeferredBlock<DecorBlock> GRID_BATTERY_RACK = decor("grid_battery_rack", sheet(MapColor.COLOR_GRAY),
-            Spec.facing().footprint(FP_TALL2), 1, 0, 1, 15, 16, 15);   // стеллаж 1 × 2 × 1 по модели, верх — часть
+            Spec.facing().footprint(FP_TALL2), 1, 0, 1, 15, 30, 15);   // стеллаж 1 × 2 × 1 по модели (30 px), верх — часть
     /**
      * Молниезащита (07 §7.15.1): стержень заземлителя 3 м ⌀ 16 мм — под основанием опоры (до трёх блоков вниз, в
      * квадрате 3 × 3), сопротивление по грунту вокруг; ОПН (вентильный разрядник I1) — вплотную к трансформатору.

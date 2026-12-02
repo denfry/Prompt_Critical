@@ -73,7 +73,7 @@ public final class DecorGameTests {
         assertLeaf(h, door.above(), 2, 14);
         assertLeaf(h, door.east().above(), 2, 14);
 
-        h.destroyBlock(door);
+        h.getLevel().destroyBlock(h.absolutePos(door), true);
         h.assertBlockPresent(Blocks.AIR, door);
         for (BlockPos c : cells) h.assertBlockPresent(Blocks.AIR, c);
         h.assertItemEntityCountIs(PcBlocks.BLAST_DOOR_DECOR.get().asItem(), door, 2.0, 1);
