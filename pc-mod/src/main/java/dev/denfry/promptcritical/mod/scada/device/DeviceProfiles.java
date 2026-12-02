@@ -55,6 +55,7 @@ import org.jetbrains.annotations.Nullable;
  * <li>{@code pc_ops} (13 §13.3.4): пульт ГГС — {@code page(channel, zone, text)}, {@code announce(message, zone)}
  * ({@link PaProfile}).</li>
  * <li>{@code pc_well}, {@code pc_drilling} (09): фонтанная арматура, станок-качалка, пульт бурильщика.</li>
+ * <li>{@code pc_welder} (18 §18.7, автоматическая ступень): сварочный манипулятор — режим поста рядом и цикл.</li>
  * <li>Остальные типы 00 §0.7.2 — по классам машин в {@link #GENERIC}; методы — общие.</li>
  * </ul>
  * Свои периферии уже есть у шлюза ({@code pc_rtu}), историана, двойника, биржи, MES и пульта диспетчера сети — они не
@@ -194,6 +195,8 @@ public final class DeviceProfiles {
                         return t -> ((dev.denfry.promptcritical.mod.drilling.DrillersConsoleBlockEntity) t).openComponent(comp, null);
                     }).build());
             case "GasolineBlenderBlockEntity" -> CACHE.computeIfAbsent(simple, k -> blender());
+            // автоматическая ступень сварки (18 §18.7): режим поста и цикл манипулятора
+            case "WeldingManipulatorBlockEntity" -> CACHE.computeIfAbsent(simple, k -> welder());
             // ГГС (13 §13.3.4): сообщение и текстовый вызов от пульта
             case "IntercomStationBlockEntity" -> CACHE.computeIfAbsent(simple, k -> PaProfile.build());
             // электросеть (07 §7.17.1–7.17.3): свои методы поверх общих
@@ -234,6 +237,43 @@ public final class DeviceProfiles {
                 })
                 .button("toggleGrade", dev.denfry.promptcritical.mod.refinery.ConversionPanels.B_UP2)
                 .button("calibrateAnalyzer", dev.denfry.promptcritical.mod.refinery.ConversionPanels.B_ACTION).build();
+    }
+
+    /**
+     * Сварочный манипулятор (18 §18.7: на автоматическом уровне режимы ручного щита доступны периферией CC):
+     * {@code pc_welder} — {@code setArc(amps, mmPerS)}, {@code setGas(litresPerHour, oxygenRatio)} задают режим поста
+     * рядом, {@code setAuto(on)} включает цикл, {@code getWeld()} — режим, цикл и счёт швов. Пока шов идёт, режим не
+     * меняют ({@code E_BUSY}), как и на щите поста.
+     */
+    private static DeviceProfile welder() {
+        return DeviceProfile.builder("pc_welder", "MANIPULATOR")
+                .button("toggleAuto", dev.denfry.promptcritical.mod.manufacturing.WeldingPanels.BUTTON_M_AUTO)
+                .command("setAuto", a -> {
+                    boolean on = LuaArgs.bool(a, 0);
+                    return be -> ((dev.denfry.promptcritical.mod.manufacturing.WeldingManipulatorBlockEntity) be).setAuto(on);
+                })
+                .command("setArc", a -> {
+                    int amps = LuaArgs.integer(a, 0, dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity.AMPS_MIN,
+                            dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity.AMPS_MAX);
+                    double speed = LuaArgs.finite(a, 1);
+                    if (speed < 1 || speed > 8) throw new DeviceException(DeviceException.RANGE, "travel speed outside 1…8 mm/s");
+                    return be -> {
+                        if (!((dev.denfry.promptcritical.mod.manufacturing.WeldingManipulatorBlockEntity) be).setArc(amps, speed))
+                            throw new DeviceException(DeviceException.BUSY, "no idle welding post next to the manipulator");
+                    };
+                })
+                .command("setGas", a -> {
+                    int flow = LuaArgs.integer(a, 0, dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity.FLOW_MIN,
+                            dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity.FLOW_MAX);
+                    double beta = LuaArgs.finite(a, 1);
+                    if (beta < 0.6 || beta > 2.0) throw new DeviceException(DeviceException.RANGE, "oxygen to acetylene outside 0.6…2.0");
+                    return be -> {
+                        if (!((dev.denfry.promptcritical.mod.manufacturing.WeldingManipulatorBlockEntity) be).setGas(flow, beta))
+                            throw new DeviceException(DeviceException.BUSY, "no idle welding post next to the manipulator");
+                    };
+                })
+                .read("getWeld", 4, (b, s, a) -> ((dev.denfry.promptcritical.mod.manufacturing.WeldingManipulatorBlockEntity) b).weldState())
+                .build();
     }
 
     /** Элемент стека ПВО по имени 09 §9.13.2: {@code "ANNULAR"}, {@code "PIPE_RAM"}, {@code "BLIND_RAM"}, {@code "SHEAR_RAM"}. */

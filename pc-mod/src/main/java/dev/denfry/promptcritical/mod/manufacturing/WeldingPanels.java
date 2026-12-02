@@ -20,6 +20,14 @@ public final class WeldingPanels {
     public static final int WF_PIECES = 0, WF_WELDING = 1, WF_ELECTRODE = 2, WF_GAS = 3;
     public static final int BUTTON_MODE = 0, BUTTON_A_DOWN = 1, BUTTON_A_UP = 2, BUTTON_B_DOWN = 3, BUTTON_B_UP = 4,
             BUTTON_WELD = 5;
+    // сварочный манипулятор: каналы 1–6 — режим соседнего поста под теми же номерами, что у поста
+    public static final int M_STATE = 7, M_SEAMS = 8, M_HANDLING = 9, M_LAST = 10, M_LOF = 11, M_POR = 12, M_FAULT = 13,
+            M_POWER_PCT = 14, M_CHANNELS = 15;
+    public static final int MF_AUTO = 0, MF_RUN = 1, MF_NO_PAIR = 2, MF_FAULT = 3;
+    public static final int BUTTON_M_AUTO = 0;
+
+    /** Что делает манипулятор; порядок — канал {@link #M_STATE}. */
+    public enum ManipulatorState { OFF, IDLE, NO_POST, NO_PAIR, NO_POWER, LOADING, WELDING, OUTPUT_FULL, FAULT }
 
     /** Итог последней сварки; порядок — канал {@link #W_RESULT}. */
     public enum Result { NONE, SOUND, DEFECTS, MISMATCH, NO_PIECES, NO_ELECTRODE, NO_POWER, NO_GAS, ELECTRODE_OUT, GAS_OUT, REFUSED }
@@ -75,6 +83,28 @@ public final class WeldingPanels {
             PanelText.tr("weld.result.electrode_out", "electrodes ran out mid-seam", "электроды кончились посреди шва"),
             PanelText.tr("weld.result.gas_out", "the flame went out mid-seam", "пламя погасло посреди шва"),
             PanelText.tr("weld.result.refused", "hot work refused without a permit", "огневые работы запрещены без наряда")};
+    private static final Tr[] STATES = {
+            PanelText.tr("weld.manip.off", "Off: press Auto or give a redstone signal", "Отключён: нажмите «Автомат» или подайте сигнал редстоуна"),
+            PanelText.tr("weld.manip.idle", "Waiting", "Ожидание"),
+            PanelText.tr("weld.manip.no_post", "No welding post next to the manipulator", "Рядом с манипулятором нет сварочного поста"),
+            PanelText.tr("weld.manip.no_pair", "No matching pair of pieces", "Нет пары подходящих заготовок"),
+            PanelText.tr("weld.manip.no_power", "The drives get no power from the 0.4 kV board", "Приводам нет питания от щита 0,4 кВ"),
+            PanelText.tr("weld.manip.loading", "Clamping a pair and bringing up the head", "Зажимает пару и подводит головку"),
+            PanelText.tr("weld.manip.welding", "Welding a seam", "Варит шов"),
+            PanelText.tr("weld.manip.output_full", "Output full: take the welded pieces", "Выход занят: заберите сваренные куски"),
+            PanelText.tr("weld.manip.fault", "Stopped: %s. Press Auto to restart", "Остановлен: %s. Нажмите «Автомат», чтобы перезапустить")};
+    private static final Tr M_SEAMS_LINE = PanelText.tr("weld.manip.seams", "Seams welded: %s", "Сварено швов: %s"),
+            M_HANDLING_BAR = PanelText.tr("weld.manip.handling", "Handling", "Подача"),
+            M_DRIVE = PanelText.tr("weld.manip.drive", "Column and boom drives %s kW from the 0.4 kV board · got %s %%",
+                    "Приводы колонны и стрелы %s кВт от щита 0,4 кВ · получили %s %%"),
+            M_AUTO = PanelText.tr("weld.manip.auto", "Auto", "Автомат"),
+            M_AUTO_TIP = PanelText.tr("weld.manip.auto_tip",
+                    "Switch the automatic cycle: take a matching pair, strike the seam, put the welded piece out. A redstone signal also runs it. Striking is hot work: near flammable media it needs a HOT permit over the post",
+                    "Включить автоматический цикл: взять подходящую пару, начать шов, выдать сваренный кусок. Сигнал редстоуна тоже запускает цикл. Начало шва — огневые работы: рядом с горючей средой нужен наряд HOT на пост"),
+            M_RUN = PanelText.tr("weld.manip.run", "Run", "Работа"),
+            M_NO_PAIR = PanelText.tr("weld.manip.no_pair_lamp", "No pair", "Нет пары"),
+            M_FAULT_LAMP = PanelText.tr("weld.manip.fault_lamp", "Fault", "Авария"),
+            M_OUT_SLOT = PanelText.tr("weld.manip.out_slot", "Welded piece", "Сваренный кусок");
 
     private WeldingPanels() {
     }
@@ -115,6 +145,33 @@ public final class WeldingPanels {
             .slot(170, 166, 2, s -> s.is(ManufacturingItems.WELDING_ELECTRODE.get()), ELECTRODE_SLOT.get())
             .build();
 
+    /** Сварочный манипулятор (18 §18.7, автоматическая ступень): режим поста, цикл подачи, итог шва. */
+    public static final PanelLayout MANIPULATOR = PanelLayout.builder("welding_manipulator", 200, 172, M_CHANNELS)
+            .readout(8, 8, 184, WeldingPanels::manipulatorState, null)
+            .readout(8, 22, 184, WeldingPanels::modeLine, null)
+            .readout(8, 36, 184, v -> M_DRIVE.get(PanelText.num(WeldingManipulatorBlockEntity.DRIVE_W / 1000.0, 1), v.raw(M_POWER_PCT)), null)
+            .bar(84, 52, 108, M_HANDLING, 10, 100, 0xFFE0E8FF, M_HANDLING_BAR.get(), null)
+            .readout(8, 66, 184, v -> LAST.get(result(v, M_LAST, M_LOF, M_POR)), null)
+            .readout(8, 80, 184, v -> M_SEAMS_LINE.get(v.raw(M_SEAMS)), null)
+            .lamp(8, 96, FLAGS, MF_AUTO, LampColor.GREEN, M_AUTO.get())
+            .lamp(58, 96, FLAGS, MF_RUN, LampColor.AMBER, M_RUN.get())
+            .lamp(100, 96, FLAGS, MF_NO_PAIR, LampColor.WHITE, M_NO_PAIR.get())
+            .lamp(150, 96, FLAGS, MF_FAULT, LampColor.RED, M_FAULT_LAMP.get())
+            .button(8, 114, 60, BUTTON_M_AUTO, M_AUTO.get(), M_AUTO_TIP.get())
+            .slot(8, 148, 0, Smithy::forgeable, PIECE_SLOT.get())
+            .slot(28, 148, 1, Smithy::forgeable, PIECE_SLOT.get())
+            .slot(48, 148, 2, Smithy::forgeable, PIECE_SLOT.get())
+            .slot(68, 148, 3, Smithy::forgeable, PIECE_SLOT.get())
+            .slot(100, 148, 4, s -> s.is(ManufacturingItems.WELDING_ELECTRODE.get()), ELECTRODE_SLOT.get())
+            .output(170, 148, 5, M_OUT_SLOT.get())
+            .build();
+
+    private static Component manipulatorState(PanelValues v) {
+        int s = v.raw(M_STATE);
+        if (s == ManipulatorState.FAULT.ordinal()) return STATES[s].get(result(v, M_FAULT, M_LOF, M_POR));
+        return s >= 0 && s < STATES.length ? STATES[s].get() : STATES[0].get();
+    }
+
     private static Component modeLine(PanelValues v) {
         return v.raw(W_MODE) == 0 ? ARC.get(v.raw(W_AMPS), v.raw(W_RATED_A), v.num(W_SPEED_MM10, 10, 1))
                 : GAS.get(v.raw(W_FLOW_LPH), v.num(W_BETA100, 100, 2));
@@ -126,13 +183,17 @@ public final class WeldingPanels {
     }
 
     private static Component result(PanelValues v) {
-        int r = v.raw(W_RESULT);
-        if (r == Result.DEFECTS.ordinal()) return DEFECTS.get(v.raw(W_LOF), v.raw(W_POR));
+        return result(v, W_RESULT, W_LOF, W_POR);
+    }
+
+    private static Component result(PanelValues v, int resultCh, int lofCh, int porCh) {
+        int r = v.raw(resultCh);
+        if (r == Result.DEFECTS.ordinal()) return DEFECTS.get(v.raw(lofCh), v.raw(porCh));
         return r >= 0 && r < RESULTS.length && RESULTS[r] != null ? RESULTS[r].get() : RESULTS[0].get();
     }
 
     /** Щиты сварки для регистрации меню. */
     public static java.util.List<PanelLayout> all() {
-        return java.util.List.of(GENERATOR, POST);
+        return java.util.List.of(GENERATOR, POST, MANIPULATOR);
     }
 }

@@ -1,0 +1,13 @@
+The welding manipulator has the type pc_welder.
+
+It stands next to a welding post, takes a matching pair of pieces from its own slots (fill them with Create funnels or hoppers), clamps it on the post, feeds electrodes, strikes the seam and puts the welded piece into its output. The seam itself is the post's: current, travel speed, flame and defects work as at the post's panel.
+
+setAuto(true | false)          run or stop the cycle (a redstone signal runs it too)
+toggleAuto()                   the Auto button of the panel
+setArc(amps, mmPerSecond)      arc at the post: 60-300 A, 1-8 mm/s
+setGas(litresPerHour, ratio)   flame at the post: 50-2000 L/h of acetylene, oxygen to acetylene 0.6-2.0
+getWeld() -> {state, auto, post, mode, amps, speed, flow, beta, welding, handling, seams, last, fault}
+
+state is OFF, IDLE, NO_POST, NO_PAIR, NO_POWER, LOADING, WELDING, OUTPUT_FULL or FAULT. A refused or failed seam stops the cycle (fault = REFUSED, NO_POWER, ELECTRODE_OUT, GAS_OUT, ...) until setAuto(true).
+setArc and setGas fail with E_BUSY while the post is welding.
+Striking the seam is hot work: near a flammable medium it needs an active HOT permit over the post.

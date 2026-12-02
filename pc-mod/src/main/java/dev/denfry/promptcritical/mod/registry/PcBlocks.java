@@ -1430,6 +1430,9 @@ public final class PcBlocks {
             dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.manufacturing.AcetyleneGeneratorBlockEntity::new));
     public static final DeferredBlock<PcDeviceBlock> WELDING_POST = device("welding_post", machine(), Spec.facing(),
             dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity::new));
+    // автоматическая ступень сварки (18 §18.7): колонна со стрелой у поста подаёт пары, электроды и начинает шов сама
+    public static final DeferredBlock<PcDeviceBlock> WELDING_MANIPULATOR = device("welding_manipulator", machine(), Spec.facing(),
+            dev.denfry.promptcritical.mod.foundry.FoundryBlock.with(dev.denfry.promptcritical.mod.manufacturing.WeldingManipulatorBlockEntity::new));
     // механизированная ступень (18 §18.7): молот и пресс на валу Create, волочильный стан, камерные печи
     public static final DeferredBlock<PcDeviceBlock> POWER_HAMMER = device("power_hammer", machine(), Spec.facing(PcProperties.RUNNING),
             KineticMachineBlock.with(ShaftSide.BACK, dev.denfry.promptcritical.mod.manufacturing.PowerHammerBlockEntity::hammer));

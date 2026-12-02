@@ -94,6 +94,7 @@ public final class PcLanguageProvider extends LanguageProvider {
         b("draw_plate", "Draw Plate", "Волочильная доска");
         b("acetylene_generator", "Acetylene Generator", "Ацетиленовый генератор");
         b("welding_post", "Welding Post", "Сварочный пост");
+        b("welding_manipulator", "Welding Manipulator", "Сварочный манипулятор");
         b("power_hammer", "Power Hammer", "Механический молот");
         b("crank_press", "Crank Press", "Кривошипный пресс");
         b("wire_mill", "Wire Drawing Mill", "Волочильный стан");

@@ -7,8 +7,12 @@ import dev.denfry.promptcritical.mod.grid.MachinePower;
 import dev.denfry.promptcritical.mod.manufacturing.AcetyleneGeneratorBlockEntity;
 import dev.denfry.promptcritical.mod.manufacturing.ManufacturingItems;
 import dev.denfry.promptcritical.mod.manufacturing.Smithy;
+import dev.denfry.promptcritical.mod.manufacturing.WeldingManipulatorBlockEntity;
+import dev.denfry.promptcritical.mod.manufacturing.WeldingPanels.ManipulatorState;
 import dev.denfry.promptcritical.mod.manufacturing.WeldingPanels.Result;
 import dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity;
+import dev.denfry.promptcritical.mod.ops.Lockouts;
+import dev.denfry.promptcritical.mod.ops.Permits;
 import dev.denfry.promptcritical.mod.registry.PcBlocks;
 import dev.denfry.promptcritical.mod.registry.PcFluids;
 import dev.denfry.promptcritical.mod.registry.PcItems;
@@ -17,23 +21,33 @@ import dev.denfry.promptcritical.sim.manufacturing.Workpiece;
 import dev.denfry.promptcritical.sim.metallurgy.HeatTreatState;
 import dev.denfry.promptcritical.sim.metallurgy.SteelFamily;
 import dev.denfry.promptcritical.sim.metallurgy.SteelGrade;
+import dev.denfry.promptcritical.sim.ops.PermitEnforcement;
+import dev.denfry.promptcritical.sim.ops.PermitRegistry;
+import dev.denfry.promptcritical.sim.ops.PermitType;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.material.Fluids;
+import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+import net.neoforged.neoforge.items.IItemHandler;
+import net.neoforged.neoforge.items.ItemHandlerHelper;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
-/** Сварка (18 §18.6.10): дуговой и газовый шов на посту, ацетиленовый генератор, карбид в рудно-термической печи. */
+/**
+ * Сварка (18 §18.6.10): дуговой и газовый шов на посту, ацетиленовый генератор, карбид в рудно-термической печи;
+ * сварочный манипулятор автоматической ступени (18 §18.7).
+ */
 @GameTestHolder(PromptCritical.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class WeldingGameTests {
     private static final String SMALL = "gametest/empty_3x3x3";
-    private static final BlockPos POST = new BlockPos(1, 1, 1), GEN = new BlockPos(2, 1, 1);
+    private static final BlockPos POST = new BlockPos(1, 1, 1), GEN = new BlockPos(2, 1, 1), MANIP = new BlockPos(1, 1, 2),
+            TANK = new BlockPos(1, 1, 0);
 
     private WeldingGameTests() {
     }
@@ -124,5 +138,76 @@ public final class WeldingGameTests {
         h.assertTrue(out[ElectronicsPanels.E_C] == 1, "the furnace is on carbide");
         h.assertTrue(out[ElectronicsPanels.E_A] == 30, "3.0 kWh per kg of carbide, got " + out[ElectronicsPanels.E_A]);
         h.succeed();
+    }
+
+    private static WeldingManipulatorBlockEntity manipulator(GameTestHelper h) {
+        h.setBlock(POST, PcBlocks.WELDING_POST.get().defaultBlockState());
+        h.setBlock(MANIP, PcBlocks.WELDING_MANIPULATOR.get().defaultBlockState());
+        return h.getBlockEntity(MANIP);
+    }
+
+    @GameTest(template = SMALL, timeoutTicks = 700)
+    public static void manipulatorWeldsAPairWithoutAPlayer(GameTestHelper h) {
+        WeldingManipulatorBlockEntity m = manipulator(h);
+        WeldingPostBlockEntity p = h.getBlockEntity(POST);
+        IItemHandler in = h.getLevel().getCapability(Capabilities.ItemHandler.BLOCK, h.absolutePos(MANIP), null);
+        h.assertTrue(in != null, "the manipulator is open to funnels and hoppers");
+        Workpiece bar = Workpiece.bar(iron(), Workpiece.Section.SQUARE, 0.008, 0.008, 0.1, 293.15);
+        long now = h.getLevel().getGameTime();
+        h.assertTrue(ItemHandlerHelper.insertItem(in, Smithy.stack(bar, now), false).isEmpty(), "the first bar goes in");
+        h.assertTrue(ItemHandlerHelper.insertItem(in, Smithy.stack(bar, now), false).isEmpty(), "the second bar goes in");
+        h.assertTrue(ItemHandlerHelper.insertItem(in, new ItemStack(ManufacturingItems.WELDING_ELECTRODE.get(), 3), false).isEmpty(),
+                "electrodes go in");
+        m.setAuto(true);
+        h.succeedWhen(() -> {
+            ItemStack out = m.panelItems().getStackInSlot(WeldingManipulatorBlockEntity.OUTPUT_SLOT);
+            h.assertFalse(out.isEmpty(), "no welded piece in the output yet: " + m.state());
+            Workpiece joined = Smithy.read(out, h.getLevel().getGameTime());
+            h.assertTrue(joined != null && Math.abs(joined.lengthM() - 0.2) < 1e-3, "one bar twice as long");
+            h.assertTrue(joined.severity(PartDefect.LACK_OF_FUSION) == 0, "no lack of fusion at the default current");
+            h.assertTrue(m.seams() == 1 && m.lastResult() == Result.SOUND, "one sound seam, got " + m.seams() + " " + m.lastResult());
+            h.assertTrue(m.fault() == Result.NONE, "no fault, got " + m.fault());
+            h.assertTrue(p.panelItems().getStackInSlot(0).isEmpty() && p.panelItems().getStackInSlot(1).isEmpty(), "the post table is clear");
+            h.assertTrue(m.state() == ManipulatorState.NO_PAIR, "waits for the next pair, got " + m.state());
+        });
+    }
+
+    @GameTest(template = SMALL, timeoutTicks = 100, batch = "weld_manipulator_permit_alone")
+    public static void manipulatorRefusesNearFlammablesWithoutPermit(GameTestHelper h) {
+        h.setBlock(TANK, com.simibubi.create.AllBlocks.FLUID_TANK.getDefaultState());
+        WeldingManipulatorBlockEntity m = manipulator(h);
+        WeldingPostBlockEntity p = h.getBlockEntity(POST);
+        h.runAfterDelay(2, () -> {
+            IFluidHandler cap = h.getLevel().getCapability(Capabilities.FluidHandler.BLOCK, h.absolutePos(TANK), null);
+            h.assertTrue(cap != null && cap.fill(new FluidStack(PcFluids.PROPANE.source.get(), 1000), IFluidHandler.FluidAction.EXECUTE) > 0,
+                    "propane in the tank");
+            BlockPos at = h.absolutePos(POST);
+            h.assertTrue(Permits.flammableNear(h.getLevel(), at, PermitRegistry.HOT_WORK_RADIUS_M), "propane within 11 m of the post");
+            // мир GameTest хранит наряды между прогонами: закрыть оставшийся наряд HOT над постом, если он есть
+            PermitRegistry reg = Permits.registry(h.getLevel());
+            long now = Permits.tick(h.getLevel());
+            for (int i = 0; i < 4; i++) {
+                PermitRegistry.Permit stale = reg.activeCovering(PermitType.HOT, Lockouts.key(at));
+                if (stale == null) break;
+                reg.addWork(stale.id(), stale.requiredWorkS());
+                reg.complete(stale.id(), now);
+                reg.close(stale.id(), false, now);
+            }
+            h.assertTrue(reg.activeCovering(PermitType.HOT, Lockouts.key(at)) == null, "no active HOT permit over the post");
+            Workpiece bar = Workpiece.bar(iron(), Workpiece.Section.SQUARE, 0.008, 0.008, 0.1, 293.15);
+            long t = h.getLevel().getGameTime();
+            m.panelItems().setStackInSlot(0, Smithy.stack(bar, t));
+            m.panelItems().setStackInSlot(1, Smithy.stack(bar, t));
+            m.panelItems().setStackInSlot(WeldingManipulatorBlockEntity.ELECTRODE_SLOT, new ItemStack(ManufacturingItems.WELDING_ELECTRODE.get(), 3));
+            m.setAuto(true);
+            m.runSeconds((int) Math.ceil(WeldingManipulatorBlockEntity.HANDLING_S) + 1, PermitEnforcement.ENFORCED);
+            h.assertTrue(m.fault() == Result.REFUSED && m.lastResult() == Result.REFUSED, "hot work refused without a permit, got " + m.fault());
+            h.assertTrue(m.state() == ManipulatorState.FAULT, "the cycle stops, got " + m.state());
+            h.assertFalse(p.welding(), "the post was not lit");
+            h.assertFalse(p.panelItems().getStackInSlot(0).isEmpty() || p.panelItems().getStackInSlot(1).isEmpty(),
+                    "the pair waits on the table");
+            h.assertTrue(m.panelItems().getStackInSlot(WeldingManipulatorBlockEntity.OUTPUT_SLOT).isEmpty() && m.seams() == 0, "nothing welded");
+            h.succeed();
+        });
     }
 }

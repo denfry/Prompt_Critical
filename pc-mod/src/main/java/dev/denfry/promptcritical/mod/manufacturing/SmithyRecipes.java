@@ -73,6 +73,12 @@ public final class SmithyRecipes extends RecipeProvider {
                 .pattern("PPP").pattern("CIC").pattern("S S").define('P', dev.denfry.promptcritical.mod.registry.PcItems.STEEL_PLATE.get())
                 .define('C', Items.COPPER_INGOT).define('I', Items.IRON_BLOCK).define('S', dev.denfry.promptcritical.mod.registry.PcItems.STEEL_INGOT.get())
                 .unlockedBy("has_plate", has(dev.denfry.promptcritical.mod.registry.PcItems.STEEL_PLATE.get())).save(out, id("welding_post"));
+        // сварочный манипулятор (18 §18.7): колонна и стрела из листа (≈ 0,7 т), реечный подъём на зубчатом колесе,
+        // привод от электродвигателя [BALANCE]
+        ShapedRecipeBuilder.shaped(RecipeCategory.MISC, PcBlocks.WELDING_MANIPULATOR.get())
+                .pattern("PPP").pattern("PGP").pattern("PMP").define('P', dev.denfry.promptcritical.mod.registry.PcItems.STEEL_PLATE.get())
+                .define('G', dev.denfry.promptcritical.mod.registry.PcItems.SPUR_GEAR.get()).define('M', PcBlocks.ELECTRIC_MOTOR.get())
+                .unlockedBy("has_post", has(PcBlocks.WELDING_POST.get())).save(out, id("welding_manipulator"));
         // напильник: насечённая закалённая полоса инструментальной стали на деревянной ручке (18 §18.7)
         ShapedRecipeBuilder.shaped(RecipeCategory.TOOLS, ManufacturingItems.FILE.get())
                 .pattern("  S").pattern(" S ").pattern("W  ").define('S', dev.denfry.promptcritical.mod.registry.PcItems.STEEL_INGOT.get())

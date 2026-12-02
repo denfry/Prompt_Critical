@@ -221,6 +221,8 @@ public final class MachineLoads {
         put(Load.ACTIVE_LV, OxygenLanceBlockEntity.class);
         // сварочный пост: трансформатор дуги от щита 0,4 кВ (пламя своего тепла не просит)
         put(Load.ACTIVE_LV, dev.denfry.promptcritical.mod.manufacturing.WeldingPostBlockEntity.class);
+        // сварочный манипулятор: приводы колонны, стрелы и каретки
+        put(Load.ACTIVE_LV, dev.denfry.promptcritical.mod.manufacturing.WeldingManipulatorBlockEntity.class);
         put(Load.ACTIVE_LV, PoweredRoofSupportBlockEntity.class);
         // семейство установок: номинал в ratedPowerW()
         put(Load.ACTIVE_LV, UraniumProcessBlockEntity.class);
