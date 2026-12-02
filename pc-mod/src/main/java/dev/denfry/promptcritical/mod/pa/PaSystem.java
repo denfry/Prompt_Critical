@@ -31,6 +31,7 @@ import net.minecraft.world.level.Level;
 import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.BlockEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.jetbrains.annotations.Nullable;
 
@@ -76,12 +77,14 @@ public final class PaSystem {
      * Переданное объявление (13 §13.3.4) — для события {@code pc_pa_announce}.
      *
      * @param seq      сквозной номер, растёт монотонно с 1
+     * @param gameTime игровое время передачи, тиков: по нему зонд отличает свежее объявление от переданного, пока
+     *                 компьютера не было
      * @param zone     зона; 0 — все зоны (каналы {@code EVAC} и {@code ALL})
      * @param message  имя предзаписанного сообщения ({@link PaMessage}) или {@code PAGE} у текстового вызова
      * @param text     текст вызова; у предзаписанного сообщения пустой
      * @param speakers сколько громкоговорителей его передали
      */
-    public record Announcement(long seq, ResourceKey<Level> dimension, @Nullable UUID team, int zone, PaChannel channel,
+    public record Announcement(long seq, long gameTime, ResourceKey<Level> dimension, @Nullable UUID team, int zone, PaChannel channel,
             String message, String text, Source by, int speakers) {
     }
 
@@ -111,6 +114,12 @@ public final class PaSystem {
     public static void register() {
         NeoForge.EVENT_BUS.addListener(PaSystem::onPlace);
         NeoForge.EVENT_BUS.addListener(PaSystem::onServerTick);
+        NeoForge.EVENT_BUS.addListener(PaSystem::onServerStopped);
+    }
+
+    /** История прошлого мира не должна совпасть по игровому времени с объявлениями следующего. */
+    private static synchronized void onServerStopped(ServerStoppedEvent e) {
+        HISTORY.clear();
     }
 
     static synchronized void add(Level level, BlockPos pos) {
@@ -206,7 +215,7 @@ public final class PaSystem {
         if (!on.isEmpty()) {
             int z = channel.allZones ? 0 : zone;
             String message = signal == null ? "PAGE" : signal.name(), typed = signal == null ? body.getString() : "";
-            remember(level.dimension(), team, z, channel, message, typed, by, on.size());
+            remember(now, level.dimension(), team, z, channel, message, typed, by, on.size());
             // объявления эвакуации и общие — в журнал станции (13 §13.3.4, 04d §4d.8)
             if (channel == PaChannel.EVAC || channel == PaChannel.ALL)
                 Stations.paAnnounce(level, on, channel.name() + " " + (z == 0 ? "all zones" : "zone " + z) + ": "
@@ -216,15 +225,10 @@ public final class PaSystem {
         return on.size();
     }
 
-    private static synchronized void remember(ResourceKey<Level> dim, @Nullable UUID team, int zone, PaChannel channel,
+    private static synchronized void remember(long gameTime, ResourceKey<Level> dim, @Nullable UUID team, int zone, PaChannel channel,
             String message, String text, Source by, int speakers) {
         if (HISTORY.size() >= HISTORY_SIZE) HISTORY.removeFirst();
-        HISTORY.addLast(new Announcement(++lastSeq, dim, team, zone, channel, message, text, by, speakers));
-    }
-
-    /** Номер последнего объявления; 0 — их ещё не было. */
-    public static synchronized long lastSeq() {
-        return lastSeq;
+        HISTORY.addLast(new Announcement(++lastSeq, gameTime, dim, team, zone, channel, message, text, by, speakers));
     }
 
     /** Объявления с номером больше {@code seq} из истории, по порядку. */

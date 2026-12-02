@@ -103,20 +103,26 @@ public final class PaProfile {
 
     /**
      * Событие {@code pc_pa_announce} (13 §13.3.4) на каждое объявление команды пульта в его измерении, переданное после
-     * подключения: первое наблюдение только запоминает номер последнего объявления.
+     * подключения. Зонд тикает, только пока к пульту подключён компьютер (или его слушает API аддонов), поэтому на
+     * первом тике и после перерыва он пропускает накопленное в истории и сообщает лишь объявления этого и прошлого
+     * тика: пропущенный тик может быть тиком подключения, а щит подаёт объявления между тиками сервера, с игровым
+     * временем прошлого тика. Объявление стартового скрипта, исполненное в том же тике до зонда, не теряется.
      */
     static final class AnnounceEvents implements DeviceProfile.Probe {
-        private long seen = -1;
+        /** Номер последнего просмотренного объявления. */
+        private long seen;
+        /** Игровое время прошлого тика зонда; −1 — зонд ещё не тикал. */
+        private long lastTick = -1;
 
         @Override
         public void tick(BlockEntity be, DeviceRuntime.Snapshot s, DeviceProfile.Emitter out) {
             if (!(be instanceof IntercomStationBlockEntity ic) || ic.getLevel() == null) return;
-            if (seen < 0) {
-                seen = PaSystem.lastSeq();
-                return;
-            }
+            long now = ic.getLevel().getGameTime();
+            boolean resumed = lastTick < 0 || now < lastTick || now - lastTick > 1;
+            lastTick = now;
             for (PaSystem.Announcement a : PaSystem.since(seen)) {
                 seen = a.seq();
+                if (resumed && a.gameTime() < now - 1) continue;
                 if (!a.dimension().equals(ic.getLevel().dimension()) || !Objects.equals(a.team(), ic.team())) continue;
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("zone", a.zone());

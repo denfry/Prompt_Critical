@@ -140,7 +140,9 @@ public final class PaGameTests {
     /**
      * {@code getPaStatus} и событие {@code pc_pa_announce} (13 §13.3.4): громкоговоритель без питания — неисправность,
      * объявление щита приходит в Lua с каналом, зоной и источником, а эвакуация (но не пожар в зоне) пишется в журнал
-     * станции (04d §4d.8). Своя партия: сообщения во все зоны слышат громкоговорители соседних тестов.
+     * станции (04d §4d.8). Зонд не пересылает объявления, переданные, пока он простаивал, но не теряет объявление,
+     * поданное в тике его первого запуска. Своя команда отделяет громкоговорители теста от оставшихся в мире от прошлых
+     * партий; своя партия не пускает эвакуацию соседних тестов в журнал станции этого теста.
      */
     @GameTest(template = LARGE, timeoutTicks = 200, batch = "pa_status_alone")
     public static void statusShowsFaultsAndAnnouncementsReachLua(GameTestHelper h) {
@@ -149,9 +151,26 @@ public final class PaGameTests {
         h.setBlock(station, PcBlocks.INTERCOM_STATION.get().defaultBlockState().setValue(facing, Direction.NORTH));
         h.setBlock(a, PcBlocks.PLANT_LOUDSPEAKER.get().defaultBlockState().setValue(facing, Direction.NORTH));
         h.setBlock(b, PcBlocks.PLANT_LOUDSPEAKER.get().defaultBlockState().setValue(facing, Direction.NORTH));
+        UUID team = UUID.randomUUID();
+        ((IntercomStationBlockEntity) h.getBlockEntity(station)).setTeam(team);
+        ((PlantLoudspeakerBlockEntity) h.getBlockEntity(a)).setTeam(team);
+        ((PlantLoudspeakerBlockEntity) h.getBlockEntity(b)).setTeam(team);
         // у рупора b питание по-настоящему: щита рядом нет, он обесточен
         MachinePower.strictArea(h.getLevel(), h.absolutePos(b), h.absolutePos(b));
         StationRegistry reg = StationRegistry.of(h.getLevel().getServer());
+        List<Map<String, Object>> events = new ArrayList<>();
+        DeviceProfile.Emitter out = new DeviceProfile.Emitter() {
+            @Override
+            public void emit(String event, Map<String, Object> payload) {
+                if ("pc_pa_announce".equals(event)) events.add(payload);
+            }
+
+            @Override
+            public boolean luaRequested(String channel, long ticks) {
+                return false;
+            }
+        };
+        DeviceProfile.Probe probe = DeviceProfiles.of(h.getBlockEntity(station)).probe.get();
         h.startSequence()
                 .thenWaitUntil(() -> h.assertFalse(((PlantLoudspeakerBlockEntity) h.getBlockEntity(b)).powered(), "loudspeaker b loses power"))
                 .thenExecute(() -> {
@@ -171,25 +190,10 @@ public final class PaGameTests {
                     reg.put(rec);
                     UUID id = rec.stationId();
                     try {
-                        List<Map<String, Object>> events = new ArrayList<>();
-                        DeviceProfile.Emitter out = new DeviceProfile.Emitter() {
-                            @Override
-                            public void emit(String event, Map<String, Object> payload) {
-                                if ("pc_pa_announce".equals(event)) events.add(payload);
-                            }
-
-                            @Override
-                            public boolean luaRequested(String channel, long ticks) {
-                                return false;
-                            }
-                        };
-                        DeviceProfile.Probe probe = p.probe.get();
-                        probe.tick(ic, null, out);
-                        h.assertValueEqual(events.size(), 0, "the first look only remembers the last announcement");
-
+                        // объявление в тике первого запуска зонда, до него, — как у стартового скрипта
                         h.assertValueEqual(ic.announce(1, PaMessage.FIRE, PaSystem.Source.PANEL), 1, "fire goes out of the powered loudspeaker");
                         probe.tick(ic, null, out);
-                        h.assertValueEqual(events.size(), 1, "one pc_pa_announce for the fire message");
+                        h.assertValueEqual(events.size(), 1, "the first look keeps the fire message of its own tick");
                         Map<String, Object> fire = events.get(0);
                         h.assertValueEqual(fire.get("channel"), "FIRE_GAS", "fire channel");
                         h.assertValueEqual(fire.get("zone"), 1, "fire zone");
@@ -218,6 +222,21 @@ public final class PaGameTests {
                     } finally {
                         reg.remove(id);
                     }
+                })
+                .thenExecute(() -> {
+                    probe.tick(h.getBlockEntity(station), null, out);
+                    h.assertValueEqual(PaSystem.announce(h.getLevel(), team, 1, PaMessage.EVACUATE), 1, "evacuation repeated");
+                })
+                // компьютер отключён: зонд не тикает, объявление остаётся в истории
+                .thenIdle(3)
+                .thenExecute(() -> {
+                    int before = events.size();
+                    probe.tick(h.getBlockEntity(station), null, out);
+                    h.assertValueEqual(events.size(), before, "no pc_pa_announce for what went out while the probe was idle");
+                    h.assertValueEqual(PaSystem.announce(h.getLevel(), team, 1, PaMessage.EVACUATE), 1, "evacuation after reconnecting");
+                    probe.tick(h.getBlockEntity(station), null, out);
+                    h.assertValueEqual(events.size(), before + 1, "the reconnected probe reports new announcements");
+                    h.assertValueEqual(events.get(before).get("by"), "AUTO", "the new one comes from automation");
                 })
                 .thenSucceed();
     }
