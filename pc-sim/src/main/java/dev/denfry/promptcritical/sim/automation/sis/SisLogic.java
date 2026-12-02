@@ -44,6 +44,12 @@ public final class SisLogic {
     /** Состояние защиты для щита и журнала. */
     public enum State { NORMAL, TRIPPED, BYPASSED, OFF }
 
+    /**
+     * Наибольшая длительность одного байпаса, с: смена, 8 ч (03d §3d.6.5, {@code sis.bypass_max_s = 28800} [BALANCE]).
+     * Дальше байпас просрочен: сигнализация P1 «БАЙПАС ПРОСРОЧЕН», но сам он не снимается — ключ держит (§3d.6.4).
+     */
+    public static final double BYPASS_MAX_S = 28800;
+
     /** Глубина регистратора последовательности событий и журнала проверок (03d §3d.14.2: {@code getEventLog(n)}, n ≤ 256). */
     public static final int SOE_SIZE = 256, PROOF_LOG_SIZE = 32;
 
@@ -73,7 +79,7 @@ public final class SisLogic {
      * {@code value} — ток канала, мА (CHANNEL, FAULT, TRIP по первопричине) или покрытие проверки PTC после этого
      * шага, 0…1 (TEST, см. {@link #PTC_SENSOR});
      * {@code code} — порядковый номер {@link ChannelState} (CHANNEL), {@link TripCause} (TRIP), {@link FaultKind}
-     * (FAULT), {@link ProofResult} (TEST), 1/0 — байпас вкл/выкл (BYPASS) и сброс принят/запрещён (RESET);
+     * (FAULT), {@link ProofResult} (TEST), 1/0/2 — байпас вкл/выкл/просрочен (BYPASS) и 1/0 — сброс принят/запрещён (RESET);
      * {@code step} — шаг проверки 03d §3d.6.8 (TEST), иначе 0.
      */
     public record SoeEntry(long seq, double t, SoeKind kind, int channel, double value, int code, int step) {
@@ -84,7 +90,7 @@ public final class SisLogic {
                 case TRIP -> name(TripCause.values(), code);
                 case FAULT -> name(FaultKind.values(), code);
                 case TEST -> name(ProofResult.values(), code);
-                case BYPASS -> code == 1 ? "ON" : "OFF";
+                case BYPASS -> code == 2 ? "EXPIRED" : code == 1 ? "ON" : "OFF";
                 case RESET -> code == 1 ? "ACCEPTED" : "DENIED";
             };
         }
@@ -103,6 +109,10 @@ public final class SisLogic {
 
     private boolean tripped, bypass;
     private double bypassS;
+    /** Текущий байпас: время с поворота ключа, с; просрочен ли; кто и каким ключом его поставил или снял (03c §3c.2.6). */
+    private double bypassOnS;
+    private boolean bypassOverdue;
+    private String bypassBy = "", bypassKey = "";
     private int trips;
     private final boolean[] channelFault = new boolean[CHANNELS], channelDemand = new boolean[CHANNELS];
     // периодическая проверка (03d §3d.6.8)
@@ -173,7 +183,14 @@ public final class SisLogic {
         } else if (resetEdge && tripped) {
             log(SoeKind.RESET, -1, 0, 0, 0); // «сброс запрещён»: условие ещё есть (§3d.6.4)
         }
-        if (bypass) bypassS += dtS;
+        if (bypass) {
+            bypassS += dtS;
+            bypassOnS += dtS;
+            if (!bypassOverdue && bypassOnS >= BYPASS_MAX_S) {
+                bypassOverdue = true; // P1, но ключ держит: байпас не снимается сам (03d §3d.6.4)
+                log(SoeKind.BYPASS, -1, bypassOnS, 2, 0);
+            }
+        }
         return !tripped || bypass;
     }
 
@@ -205,8 +222,42 @@ public final class SisLogic {
     }
 
     public void setBypass(boolean on) {
-        if (on != bypass) log(SoeKind.BYPASS, -1, 0, on ? 1 : 0, 0);
+        setBypass(on, "", "");
+    }
+
+    /**
+     * Байпас функции ключом (03c §3c.2.6, 03d §3d.6.5): {@code by} — кто повернул ключ, {@code key} — номер ключа.
+     * Новый байпас начинает свой отсчёт {@link #BYPASS_MAX_S} заново; снятие гасит просрочку.
+     */
+    public void setBypass(boolean on, String by, String key) {
+        if (on != bypass) {
+            log(SoeKind.BYPASS, -1, 0, on ? 1 : 0, 0);
+            bypassOnS = 0;
+            bypassOverdue = false;
+        }
         bypass = on;
+        bypassBy = by == null ? "" : by;
+        bypassKey = key == null ? "" : key;
+    }
+
+    /** Время текущего байпаса, с (0 — байпаса нет). */
+    public double bypassOnSeconds() {
+        return bypass ? bypassOnS : 0;
+    }
+
+    /** Байпас стоит дольше {@link #BYPASS_MAX_S}: сигнализация P1, ключ всё ещё держит его. */
+    public boolean bypassOverdue() {
+        return bypass && bypassOverdue;
+    }
+
+    /** Кто последним поставил или снял байпас (пусто — с щита или из теста). */
+    public String bypassBy() {
+        return bypassBy;
+    }
+
+    /** Номер ключа последнего байпаса (пусто — без ключа). */
+    public String bypassKey() {
+        return bypassKey;
     }
 
     public boolean bypass() {
@@ -545,6 +596,10 @@ public final class SisLogic {
         w.putBoolean("tripped", tripped);
         w.putBoolean("bypass", bypass);
         w.putDouble("bypass_s", bypassS);
+        w.putDouble("bypass_on_s", bypassOnS);
+        w.putBoolean("bypass_overdue", bypassOverdue);
+        w.putString("bypass_by", bypassBy);
+        w.putString("bypass_key", bypassKey);
         w.putInt("trips", trips);
         w.putDouble("since_test_h", sinceTestH);
         w.putInt("proof_tests", proofTests);
@@ -603,6 +658,10 @@ public final class SisLogic {
         tripped = r.getBoolean("tripped");
         bypass = r.getBoolean("bypass");
         bypassS = r.optDouble("bypass_s", 0);
+        bypassOnS = r.optDouble("bypass_on_s", 0);
+        bypassOverdue = r.optInt("bypass_overdue", 0) != 0;
+        bypassBy = r.optString("bypass_by", "");
+        bypassKey = r.optString("bypass_key", "");
         trips = r.optInt("trips", 0);
         sinceTestH = r.optDouble("since_test_h", 0);
         proofTests = r.optInt("proof_tests", 0);

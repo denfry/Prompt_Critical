@@ -378,6 +378,16 @@ public final class ProtectionSystem {
         return true;
     }
 
+    /**
+     * Голосование причины с каналами измерения — для ключа-байпаса шкафа (03c §3c.2.6): по нему видно, сколько
+     * каналов у группы и можно ли вывести один ({@link Voting#allowsBypass}). {@code null} — причина не настроена или
+     * задаётся дискретным сигналом.
+     */
+    public Voting voting(TripReason r) {
+        TripSetpoint sp = setpoint[r.ordinal()];
+        return sp == null || r.isDiscrete() ? null : sp.voting();
+    }
+
     /** Ужесточение уставки на шкафу; ослабить сверх конфига нельзя (§1.11.3). */
     public boolean tightenSetpoint(TripReason r, double value) {
         TripSetpoint sp = setpoint[r.ordinal()];

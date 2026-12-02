@@ -80,6 +80,50 @@ class SisLogicTest {
         assertThat(step(s, Voting.ONE_OO_ONE, 17, 12, 12)).as("bypass off with the demand still there").isFalse();
     }
 
+    /** 03d §3d.6.4–3d.6.5: после смены (28 800 с) байпас просрочен, но ключ его держит; снятие гасит просрочку. */
+    @Test
+    void aBypassLongerThanAShiftIsOverdueButTheKeyStillHoldsIt() {
+        SisLogic s = new SisLogic();
+        s.setBypass(true, "Ivanov", "BK-0001");
+        double dt = 60; // минутный шаг: 480 шагов — ровно смена
+        double[] ma = {17, 17, 17};
+        for (int i = 0; i < 479; i++) s.step(dt, true, ma, Voting.TWO_OO_THREE, true, SP, false);
+        assertThat(s.bypassOnSeconds()).isCloseTo(SisLogic.BYPASS_MAX_S - dt, within(1e-6));
+        assertThat(s.bypassOverdue()).isFalse();
+        assertThat(s.step(dt, true, ma, Voting.TWO_OO_THREE, true, SP, false)).as("the key still holds the output").isTrue();
+        assertThat(s.bypassOverdue()).isTrue();
+        for (int i = 0; i < 100; i++) s.step(dt, true, ma, Voting.TWO_OO_THREE, true, SP, false);
+        assertThat(s.bypass()).as("never cleared by the timer").isTrue();
+        assertThat(s.state(true)).isEqualTo(SisLogic.State.BYPASSED);
+        assertThat(s.eventLog(SisLogic.SOE_SIZE)).filteredOn(e -> e.kind() == SisLogic.SoeKind.BYPASS)
+                .extracting(SisLogic.SoeEntry::detail).containsExactly("ON", "EXPIRED");
+        assertThat(s.bypassBy()).isEqualTo("Ivanov");
+        assertThat(s.bypassKey()).isEqualTo("BK-0001");
+        s.setBypass(false, "Petrov", "BK-0001");
+        assertThat(s.bypassOverdue()).isFalse();
+        assertThat(s.bypassOnSeconds()).isZero();
+        assertThat(s.bypassBy()).as("who took it off").isEqualTo("Petrov");
+        assertThat(s.step(dt, true, ma, Voting.TWO_OO_THREE, true, SP, false)).as("the demand trips at once").isFalse();
+        s.setBypass(true, "Ivanov", "BK-0001");
+        s.step(dt, true, ma, Voting.TWO_OO_THREE, true, SP, false);
+        assertThat(s.bypassOnSeconds()).as("a new bypass starts its own clock").isCloseTo(dt, within(1e-9));
+        assertThat(s.bypassSeconds()).as("total time in bypass keeps adding up").isCloseTo(SisLogic.BYPASS_MAX_S + 101 * dt, within(1e-6));
+    }
+
+    @Test
+    void bypassClockSurvivesSaveAndLoad() {
+        SisLogic s = new SisLogic();
+        s.setBypass(true, "Ivanov", "BK-0002");
+        for (int i = 0; i < 481; i++) s.step(60, true, new double[] {12, 12, 12}, Voting.TWO_OO_THREE, true, SP, false);
+        dev.denfry.promptcritical.sim.core.MutableStateTree tree = new dev.denfry.promptcritical.sim.core.MutableStateTree();
+        s.save(new dev.denfry.promptcritical.sim.core.TreeStateWriter(tree));
+        SisLogic t = new SisLogic();
+        t.load(new dev.denfry.promptcritical.sim.core.TreeStateReader(tree));
+        assertThat(t.bypassOverdue()).isTrue();
+        assertThat(t.bypassOnSeconds()).isCloseTo(481 * 60.0, within(1e-6));
+        assertThat(t.bypassKey()).isEqualTo("BK-0002");
+    }
+
     @Test
     void pfdAvgFollowsIec61508SimplifiedEquations() {
         double lambda = 1e-6, ti = 8760, beta = 0.1; // λ_DU 1e-6 1/ч, испытания раз в год

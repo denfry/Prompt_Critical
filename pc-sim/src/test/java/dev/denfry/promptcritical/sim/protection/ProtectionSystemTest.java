@@ -118,6 +118,10 @@ class ProtectionSystemTest {
         // Второй байпас той же причины и байпас в логике 2 из 2 запрещены.
         assertThat(d.ps.setBypass(TripReason.HIGH_FLUX, 2, true)).isFalse();
         assertThat(d.ps.setBypass(TripReason.TURBINE_TRIP, 0, true)).isFalse();
+        // ключ-байпас видит это заранее по голосованию причины (03c §3c.2.6)
+        assertThat(d.ps.voting(TripReason.HIGH_FLUX).allowsBypass()).isTrue();
+        assertThat(d.ps.voting(TripReason.TURBINE_TRIP).allowsBypass()).isFalse();
+        assertThat(d.ps.voting(TripReason.MANUAL)).as("a discrete cause has no channels").isNull();
 
         d.in.set(TripReason.HIGH_FLUX, 1.2, 1.2, 1.2);
         d.step();
