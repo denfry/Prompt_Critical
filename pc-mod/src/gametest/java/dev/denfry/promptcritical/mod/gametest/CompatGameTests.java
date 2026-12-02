@@ -170,6 +170,10 @@ public final class CompatGameTests {
                 ResourceLocation.fromNamespaceAndPath("accessories", "hat"))), "cap lamp in accessories:hat");
         h.assertTrue(PcItems.GAS_MASK.get().getDefaultInstance().is(TagKey.create(Registries.ITEM,
                 ResourceLocation.fromNamespaceAndPath("accessories", "face"))), "gas mask in accessories:face");
+        h.assertTrue(PcItems.RESPIRATOR.get().getDefaultInstance().is(TagKey.create(Registries.ITEM,
+                ResourceLocation.fromNamespaceAndPath("accessories", "face"))), "half mask in accessories:face");
+        h.assertTrue(PcItems.FULL_FACE_RESPIRATOR.get().getDefaultInstance().is(TagKey.create(Registries.ITEM,
+                ResourceLocation.fromNamespaceAndPath("accessories", "face"))), "full-face mask in accessories:face");
         h.assertTrue(PcItems.HEATED_SUIT.get().getDefaultInstance().is(TagKey.create(Registries.ITEM,
                 ResourceLocation.fromNamespaceAndPath("toughasnails", "heating_armor"))), "heated suit in toughasnails:heating_armor");
         h.assertFalse(dev.denfry.promptcritical.mod.compat.CompatSwitch.bodyTemperatureIsExternal(),

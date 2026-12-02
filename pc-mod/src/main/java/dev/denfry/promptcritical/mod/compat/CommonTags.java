@@ -46,7 +46,8 @@ public final class CommonTags {
         slot(tag, "accessories", "belt", PcItems.DOSIMETER.get(), PcItems.PATROL_READER.get());
         slot(tag, "curios", "head", PcItems.CAP_LAMP.get());
         slot(tag, "accessories", "hat", PcItems.CAP_LAMP.get());
-        slot(tag, "accessories", "face", PcItems.GAS_MASK.get());
+        // слот лица есть только у Accessories (у Curios его нет): противогаз и радиационные маски 04b §4b.7
+        slot(tag, "accessories", "face", PcItems.GAS_MASK.get(), PcItems.RESPIRATOR.get(), PcItems.FULL_FACE_RESPIRATOR.get());
     }
 
     private static void slot(Function<TagKey<Item>, IntrinsicTagAppender<Item>> tag, String mod, String slot, Item... items) {

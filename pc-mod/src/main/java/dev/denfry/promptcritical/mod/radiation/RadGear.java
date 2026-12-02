@@ -3,6 +3,7 @@ package dev.denfry.promptcritical.mod.radiation;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import dev.denfry.promptcritical.mod.PromptCritical;
+import dev.denfry.promptcritical.mod.compat.WornGear;
 import dev.denfry.promptcritical.mod.safety.PpeItem;
 import dev.denfry.promptcritical.mod.safety.SafetyComponents;
 import dev.denfry.promptcritical.sim.ops.Ppe;
@@ -87,7 +88,10 @@ public final class RadGear {
         return PpeItem.is(s, PpeItem.Kind.RESPIRATOR) || PpeItem.is(s, PpeItem.Kind.FULL_FACE_RESPIRATOR);
     }
 
-    /** Маска игрока: на голове или вставкой в каске; {@code null} — нет. */
+    /**
+     * Маска игрока: на голове, вставкой в каске или в слоте лица Accessories (16 §16.9); {@code null} — нет. Вставка —
+     * копия из компонента каски, изменения в неё возвращает {@link #storeMask}.
+     */
     @Nullable
     public static ItemStack radMask(Player p) {
         ItemStack head = p.getItemBySlot(EquipmentSlot.HEAD);
@@ -96,7 +100,18 @@ public final class RadGear {
             ItemStack insert = SafetyComponents.insert(head);
             if (insert != null && isRadMask(insert)) return insert;
         }
-        return null;
+        ItemStack worn = WornGear.find(p, EquipmentSlot.HEAD, RadGear::isRadMask);
+        return worn.isEmpty() ? null : worn;
+    }
+
+    /**
+     * Вернуть изменённую маску {@link #radMask} на место. На голове и в слоте снаряжения стек живой, писать некуда;
+     * вставка каски хранится копией и записывается обратно.
+     */
+    public static void storeMask(Player p, ItemStack mask) {
+        ItemStack head = p.getItemBySlot(EquipmentSlot.HEAD);
+        if (head != mask && PpeItem.is(head, PpeItem.Kind.HARD_HAT) && !WornGear.inAccessorySlot(p, mask))
+            SafetyComponents.setInsert(head, mask);
     }
 
     /** Остаток йодного патрона маски, физ. с. */

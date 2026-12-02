@@ -523,14 +523,16 @@ public final class RadiationService {
         }
     }
 
-    /** Секунда йодного патрона полнолицевой маски в воздухе с I-131 (вставка каски хранится копией — пишем обратно). */
+    /**
+     * Секунда йодного патрона полнолицевой маски в воздухе с I-131. Вставка каски хранится копией — пишем обратно; маска
+     * на голове и в слоте лица Accessories (16 §16.9) — живой стек.
+     */
     private static void cartridge(ServerPlayer p) {
         net.minecraft.world.item.ItemStack m = dev.denfry.promptcritical.mod.radiation.RadGear.radMask(p);
         if (m == null || dev.denfry.promptcritical.mod.radiation.RadGear.cartridge(m) <= 0) return;
         double left = Math.max(0, dev.denfry.promptcritical.mod.radiation.RadGear.cartridge(m) - 20 * GAME_S_PER_TICK);
         m.set(dev.denfry.promptcritical.mod.radiation.RadGear.IODINE_CARTRIDGE.get(), left);
-        net.minecraft.world.item.ItemStack head = p.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD);
-        if (head != m) dev.denfry.promptcritical.mod.safety.SafetyComponents.setInsert(head, m);
+        dev.denfry.promptcritical.mod.radiation.RadGear.storeMask(p, m);
         if (left == 0) p.displayClientMessage(dev.denfry.promptcritical.mod.radiation.RadGearText.msg("cartridge_spent").withStyle(ChatFormatting.GOLD), true);
     }
 

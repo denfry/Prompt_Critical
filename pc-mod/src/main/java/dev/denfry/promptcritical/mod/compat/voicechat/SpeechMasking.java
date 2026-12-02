@@ -4,6 +4,8 @@ import dev.denfry.promptcritical.mod.acoustics.NoiseService;
 import dev.denfry.promptcritical.mod.compat.CompatSwitch;
 import dev.denfry.promptcritical.mod.config.ServerConfig;
 import dev.denfry.promptcritical.mod.gear.ElectricGearItem;
+import dev.denfry.promptcritical.mod.gear.ElectricGearService;
+import dev.denfry.promptcritical.mod.radiation.RadGear;
 import dev.denfry.promptcritical.mod.safety.PpeItem;
 import dev.denfry.promptcritical.mod.safety.PpeService;
 import dev.denfry.promptcritical.sim.acoustics.SpeechRange;
@@ -52,11 +54,15 @@ public final class SpeechMasking {
             SPEAKERS.put(p.getUUID(), new Speaker(NoiseService.lastLevelDb(p), mask(p)));
     }
 
-    /** Маска глушит владельца: противогаз и респираторы ×0,6, изолирующий аппарат с мембраной ×0,8. */
-    static double mask(ServerPlayer p) {
+    /**
+     * Маска глушит владельца (16 §16.4): противогаз, радиационные полумаска и полнолицевая маска 04b (на голове, в каске
+     * или в слоте лица 16 §16.9), респираторы с принудительной подачей ×0,6; изолирующий аппарат с мембраной ×0,8.
+     */
+    public static double mask(ServerPlayer p) {
         if (PpeItem.is(p.getItemBySlot(EquipmentSlot.CHEST), PpeItem.Kind.SCBA)) return SpeechRange.SCBA_FACTOR;
-        if (PpeService.wearsGasMask(p) || p.getItemBySlot(EquipmentSlot.CHEST).getItem() instanceof ElectricGearItem g
-                && g.kind() == ElectricGearItem.Kind.RESPIRATOR) return SpeechRange.MASK_FACTOR;
+        if (PpeService.wearsGasMask(p) || RadGear.radMask(p) != null
+                || ElectricGearService.worn(p, ElectricGearItem.Kind.RESPIRATOR) != null
+                || ElectricGearService.worn(p, ElectricGearItem.Kind.PAPR) != null) return SpeechRange.MASK_FACTOR;
         return 1;
     }
 

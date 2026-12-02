@@ -10,6 +10,7 @@ import dev.denfry.promptcritical.mod.radiation.ZoneControllerBlockEntity;
 import dev.denfry.promptcritical.mod.registry.PcBlocks;
 import dev.denfry.promptcritical.mod.registry.PcItems;
 import dev.denfry.promptcritical.mod.safety.PpeService;
+import dev.denfry.promptcritical.mod.safety.SafetyComponents;
 import dev.denfry.promptcritical.sim.radiation.Emitter;
 import dev.denfry.promptcritical.sim.radiation.LeadApron;
 import dev.denfry.promptcritical.sim.radiation.RadRespirator;
@@ -63,6 +64,56 @@ public final class RadProtectionGameTests {
             h.assertTrue(Math.abs(PpeService.aerosolFraction(p) - 1 / 2000.0) < 1e-12, "suit on a hose " + PpeService.aerosolFraction(p));
             p.moveTo(port.getX() + 30.5, port.getY(), port.getZ() + 0.5);
             h.assertTrue(!RadGear.hoseConnected(p), "hose reaches 30 m");
+        } finally {
+            SafetyGameTests.strip(p);
+        }
+        h.succeed();
+    }
+
+    /**
+     * Маска 04b считается на голове и вставкой в каске (слот лица Accessories, 16 §16.9, без мода не проверить); патрон
+     * вставки пишется обратно в каску, а на чужой шлем и пустую голову ничего не пишется. Маска глушит речь (16 §16.4).
+     */
+    @GameTest(template = LARGE)
+    public static void radMaskIsReadWhereverWornAndOnlyTheHardHatInsertIsWrittenBack(GameTestHelper h) {
+        FakePlayer p = SafetyGameTests.bare(h);
+        try {
+            h.assertTrue(RadGear.radMask(p) == null, "bare head has a mask");
+            h.assertTrue(dev.denfry.promptcritical.mod.compat.voicechat.SpeechMasking.mask(p) == 1, "bare face muffles speech");
+
+            p.setItemSlot(EquipmentSlot.HEAD, new ItemStack(PcItems.RESPIRATOR.get()));
+            h.assertTrue(RadGear.respirator(p).equals(RadRespirator.HALF_MASK_P3), "half mask on head " + RadGear.respirator(p));
+            h.assertTrue(dev.denfry.promptcritical.mod.compat.voicechat.SpeechMasking.mask(p)
+                    == dev.denfry.promptcritical.sim.acoustics.SpeechRange.MASK_FACTOR, "half mask does not muffle speech");
+
+            // маска прямо на голове — живой стек: каской она не становится
+            ItemStack full = new ItemStack(PcItems.FULL_FACE_RESPIRATOR.get());
+            full.set(RadGear.IODINE_CARTRIDGE.get(), RadRespirator.IODINE_CARTRIDGE_PHYS_S);
+            p.setItemSlot(EquipmentSlot.HEAD, full);
+            h.assertTrue(RadGear.radMask(p) == p.getItemBySlot(EquipmentSlot.HEAD), "head mask is not the live stack");
+            RadGear.storeMask(p, RadGear.radMask(p));
+            h.assertTrue(SafetyComponents.insert(p.getItemBySlot(EquipmentSlot.HEAD)) == null, "mask on head got an insert");
+
+            // вставка каски — копия: израсходованный патрон возвращается в каску
+            ItemStack hat = new ItemStack(PcItems.HARD_HAT.get());
+            SafetyComponents.setInsert(hat, full);
+            p.setItemSlot(EquipmentSlot.HEAD, hat);
+            ItemStack insert = RadGear.radMask(p);
+            h.assertTrue(insert != null && insert != p.getItemBySlot(EquipmentSlot.HEAD), "insert mask not found");
+            h.assertTrue(RadGear.respirator(p).equals(RadRespirator.FULL_FACE_IODINE), "insert mask " + RadGear.respirator(p));
+            insert.set(RadGear.IODINE_CARTRIDGE.get(), 1.0);
+            RadGear.storeMask(p, insert);
+            h.assertTrue(RadGear.cartridge(SafetyComponents.insert(p.getItemBySlot(EquipmentSlot.HEAD))) == 1.0,
+                    "spent cartridge did not return to the hard hat");
+
+            // маска не с головы (так выглядит слот лица): на шлем и на пустую голову вставка не пишется
+            ItemStack loose = new ItemStack(PcItems.FULL_FACE_RESPIRATOR.get());
+            p.setItemSlot(EquipmentSlot.HEAD, new ItemStack(net.minecraft.world.item.Items.IRON_HELMET));
+            RadGear.storeMask(p, loose);
+            h.assertTrue(SafetyComponents.insert(p.getItemBySlot(EquipmentSlot.HEAD)) == null, "mask written into an iron helmet");
+            p.setItemSlot(EquipmentSlot.HEAD, ItemStack.EMPTY);
+            RadGear.storeMask(p, loose);
+            h.assertTrue(SafetyComponents.insert(ItemStack.EMPTY) == null, "mask written into ItemStack.EMPTY");
         } finally {
             SafetyGameTests.strip(p);
         }
